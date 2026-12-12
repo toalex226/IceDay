@@ -83,7 +83,24 @@ function publicSettings() {
   const s = Object.assign({}, store.settings);
   s.jmPassSet = !!(store.settings.jmUser && store.settings.jmPass);
   delete s.jmPass;
+  // 和谐模式的密码与密保答案只留在本机校验，不下发前端；只回状态与展示用配置。
+  s.harmonyPassSet = !!store.settings.harmonyPass;
+  s.harmonySecuritySet = (store.settings.harmonySecurityAnswers || []).some(x => String(x || '').trim());
+  delete s.harmonyPass;
+  delete s.harmonySecurityAnswers;
   return s;
+}
+
+/** 和谐模式密码归一化：pin 只留 4–12 位数字；gesture 留 4–9 个不重复的 1–9 序列。非法返回空串。 */
+function normalizeHarmonyPass(raw, type) {
+  const v = String(raw ?? '').trim();
+  if (type === 'gesture') {
+    const seq = v.split(/[-\s,，、]+/).filter(Boolean);
+    if (seq.length < 4 || seq.length > 9 || seq.some(x => !/^[1-9]$/.test(x))) return '';
+    if (new Set(seq).size !== seq.length) return '';
+    return seq.join('-');
+  }
+  return /^\d{4,12}$/.test(v) ? v : '';
 }
 
 function bootstrapPayload() {
@@ -780,9 +797,24 @@ function clampHistoryLimit(v) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(1, Math.min(500, Math.round(n))) : 50;
 }
+/** 和谐模式豁免：任一四类元数据字段命中 exemptTags 就不模糊（合集按成员并集判断）。 */
+function isHarmonyExempt(c) {
+  const keys = new Set((store.settings.harmonyExemptTags || [])
+    .map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+  if (!keys.size || !c) return false;
+  const o = store.withBundleTags(c);
+  for (const f of ['tags', 'authors', 'characters', 'works']) {
+    for (const v of (Array.isArray(o[f]) ? o[f] : [])) {
+      if (keys.has(String(v).trim().toLowerCase())) return true;
+    }
+  }
+  return false;
+}
+
 function publicComic(c, withPages = false) {
   // 合集的标签/作者/登场人物/作品继承自全部成员（并集），普通作品原样返回。
   const o = Object.assign({}, store.withBundleTags(c));
+  o.harmonyExempt = isHarmonyExempt(c);
   delete o.pages;
   // 双语名只在输出时派生：中文名当主标题，日文原名另给一行副标题，磁盘 title 保持原样。
   const bilingual = splitBilingualTitle(o.title);
@@ -2447,9 +2479,53 @@ async function handle(req, res, u) {
       if (h.length > 64 || !/^[A-Za-z0-9+]*$/.test(h)) return sendJson(res, 400, { error: '快捷键格式无效' });
       body[k] = h;
     }
+    // 和谐模式：默认开关、密码类型/密码、密保答案、豁免标签。
+    if ('harmonyDefaultOn' in body) body.harmonyDefaultOn = !!body.harmonyDefaultOn;
+    if ('harmonyPassType' in body) {
+      if (!['pin', 'gesture'].includes(body.harmonyPassType)) return sendJson(res, 400, { error: '密码类型无效' });
+      body.harmonyPassType = String(body.harmonyPassType);
+    }
+    const passType = 'harmonyPassType' in body ? body.harmonyPassType : store.settings.harmonyPassType;
+    if (body.clearHarmonyPass) { delete body.clearHarmonyPass; body.harmonyPass = ''; }
+    else if ('harmonyPass' in body) {
+      const p = normalizeHarmonyPass(body.harmonyPass, passType);
+      if (!p) return sendJson(res, 400, { error: passType === 'gesture' ? '手势密码需连接 4–9 个不重复的点' : '数字密码需为 4–12 位数字' });
+      body.harmonyPass = p;
+    }
+    if ('harmonySecurityAnswers' in body) {
+      const arr = Array.isArray(body.harmonySecurityAnswers) ? body.harmonySecurityAnswers : [];
+      const prev = store.settings.harmonySecurityAnswers || ['', '', ''];
+      // 留空表示保留该题原答案（前端不下发明文），至少最终要有一题非空。
+      const answers = Array.from({ length: 3 }, (_, i) =>
+        String(arr[i] ?? '').trim().toLowerCase().slice(0, 80) || String(prev[i] ?? ''));
+      if (!answers.some(Boolean)) return sendJson(res, 400, { error: '至少填写一道密保问题的答案' });
+      body.harmonySecurityAnswers = answers;
+    }
+    if ('harmonyExemptTags' in body) {
+      const arr = Array.isArray(body.harmonyExemptTags) ? body.harmonyExemptTags : [];
+      body.harmonyExemptTags = [...new Set(arr.map(x => String(x ?? '').trim()).filter(Boolean))].slice(0, 50);
+    }
     Object.assign(store.settings, body);
     store.save();
     return sendJson(res, 200, { settings: publicSettings() });
+  }
+
+  // 和谐模式密码校验：密码只留本机，前端拿不到明文，只能把输入送回来比对。
+  if (p === '/api/harmony/verify' && method === 'POST') {
+    const saved = String(store.settings.harmonyPass || '');
+    if (!saved) return sendJson(res, 200, { ok: true, noPass: true });
+    const type = store.settings.harmonyPassType === 'gesture' ? 'gesture' : 'pin';
+    const input = normalizeHarmonyPass(body.pass, type);
+    return sendJson(res, 200, { ok: !!input && input === saved });
+  }
+
+  // 设置/修改和谐模式密码前的安全校验：三道预留问题答对任意一道即可。
+  if (p === '/api/harmony/security-check' && method === 'POST') {
+    const saved = (store.settings.harmonySecurityAnswers || []).map(x => String(x || '').trim().toLowerCase());
+    if (!saved.some(Boolean)) return sendJson(res, 200, { ok: false, notSet: true });
+    const answers = Array.isArray(body.answers) ? body.answers : [];
+    const ok = saved.some((v, i) => v && String(answers[i] ?? '').trim().toLowerCase() === v);
+    return sendJson(res, 200, { ok });
   }
 
   // 禁漫登录测试：先看「抓取窗口」里的登录态（不依赖 Python），再用设置里的账号走 jmcomic 校验。

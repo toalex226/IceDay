@@ -77,6 +77,9 @@ const state = {
   homeRecentRows: 4, // 首页「最近添加」当前显示的行数；「查看更多」每次 +2 行
   batchIncludeManual: false, // 重抓全库时是否连手动标注的作品一起覆写（只是界面勾选，不写进设置文件）
   moveTarget: 'default',
+  // 和谐模式：null=尚未初始化，首次 bootstrap 时按设置里的「默认打开」决定；之后只改界面态，不被后续 bootstrap 重置。
+  harmony: null,
+  harmonySettingCat: 'security', // 设置页左侧分区当前选中项（默认落在安全设置，方便找到和谐模式）
   bundleDraft: null // 制作编辑弹窗的暂存选择
 };
 /** 标签搜索可指定的字段；key 与后端 TAG_FIELD_KEYS 一致。 */
@@ -91,6 +94,193 @@ function visibleMeta(arr, field) {
 function coverState(c) {
   const r = Number(c?.coverRotate);
   return { rot: [0, 90, 180, 270].includes(r) ? r : 0, mirror: !!c?.coverMirror };
+}
+
+/* ---------------- 和谐模式 ---------------- */
+/** 三道预留密保问题：答对任意一道才能设置/修改和谐模式密码。 */
+const HARMONY_QUESTIONS = [
+  '你第一只宠物（或最熟悉的小动物）叫什么？',
+  '你出生城市的名字是什么？',
+  '你初中同桌姓什么？'
+];
+function normalizeHarmonyInput(raw, type) {
+  const v = String(raw ?? '').trim();
+  if (type === 'gesture') {
+    const seq = v.split(/[-\s,，、]+/).filter(Boolean);
+    if (seq.length < 4 || seq.length > 9 || seq.some(x => !/^[1-9]$/.test(x))) return '';
+    if (new Set(seq).size !== seq.length) return '';
+    return seq.join('-');
+  }
+  return /^\d{4,12}$/.test(v) ? v : '';
+}
+/** 九宫格手势输入：pointer 按下起点、拖动依次经过的点，抬起结束。返回 "1-2-5-6" 序列。 */
+function gesturePadHtml(id) {
+  const pct = [16.6667, 50, 83.3333];
+  return `<div class="gesture-pad" id="${id}"><svg class="gesture-lines" viewBox="0 0 300 300"><polyline points=""></polyline></svg>`
+    + Array.from({ length: 9 }, (_, i) => `<span class="gdot" data-dot="${i + 1}" style="left:${pct[i % 3]}%;top:${pct[Math.floor(i / 3)]}%"></span>`).join('') + `</div>`;
+}
+function initGesturePad(el) {
+  const pts = [[50, 50], [150, 50], [250, 50], [50, 150], [150, 150], [250, 150], [50, 250], [150, 250], [250, 250]];
+  const seq = [];
+  let drawing = false;
+  const redraw = () => {
+    el.querySelector('polyline').setAttribute('points', seq.map(n => pts[n - 1].join(',')).join(' '));
+    el.querySelectorAll('.gdot').forEach(d => d.classList.toggle('on', seq.includes(Number(d.dataset.dot))));
+  };
+  const add = dot => {
+    const n = Number(dot);
+    if (!n || seq.includes(n)) return;
+    seq.push(n); redraw();
+  };
+  const move = e => {
+    if (!drawing) return;
+    const t = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.gdot');
+    if (t && el.contains(t)) add(t.dataset.dot);
+  };
+  const up = () => {
+    if (!drawing) return;
+    drawing = false;
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+  };
+  el.addEventListener('pointerdown', e => {
+    const d = e.target.closest('.gdot');
+    if (!d) return;
+    e.preventDefault(); up(); seq.length = 0; drawing = true; add(d.dataset.dot);
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  });
+  return { value: () => seq.join('-'), clear: () => { seq.length = 0; redraw(); }, destroy: up };
+}
+/** 把和谐模式状态同步到 body、开关按钮与提示。 */
+function applyHarmony() {
+  const on = !!state.harmony;
+  document.body.classList.toggle('harmony-mode', on);
+  const t = $('#harmonyToggle');
+  if (!t) return;
+  t.classList.toggle('on', on);
+  t.setAttribute('aria-checked', String(on));
+  t.title = on ? '和谐模式已开启：点击退出（已设密码时需校验）' : '和谐模式已关闭：点击进入（已设密码时需校验）';
+}
+/** 进出和谐模式：没设密码直接切；设了密码就先校验，进和出都要校验。 */
+async function toggleHarmony() {
+  const next = !state.harmony;
+  if (state.boot?.settings?.harmonyPassSet) {
+    const ok = await askHarmonyPass(next ? '进入和谐模式' : '退出和谐模式');
+    if (!ok) return;
+  }
+  state.harmony = next;
+  applyHarmony();
+  toast(next ? '已进入和谐模式' : '已退出和谐模式');
+}
+/** 密码校验弹窗（数字 / 手势）。 */
+function askHarmonyPass(title) {
+  return new Promise(resolve => {
+    const type = state.boot?.settings?.harmonyPassType === 'gesture' ? 'gesture' : 'pin';
+    const body = type === 'gesture'
+      ? `<div class="hint" style="margin:0 0 10px">在下方九宫格上连线画出密码</div>${gesturePadHtml('harmonyUnlockGesture')}`
+      : `<div class="form-row"><label>数字密码</label><input type="password" inputmode="numeric" id="harmonyUnlockPin" maxlength="12" autocomplete="off"></div><div class="hint">4–12 位数字</div>`;
+    modal(title, body, `<span class="spacer"></span><button class="btn" data-close id="harmonyUnlockCancel">取消</button><button class="btn primary" id="harmonyUnlockOk">确定</button>`, true);
+    const pad = type === 'gesture' ? initGesturePad($('#harmonyUnlockGesture')) : null;
+    const done = ok => { if (pad) pad.destroy(); closeModal(); resolve(ok); };
+    const submit = async () => {
+      const raw = type === 'gesture' ? pad.value() : ($('#harmonyUnlockPin')?.value || '');
+      if (!normalizeHarmonyInput(raw, type)) return toast(type === 'gesture' ? '请画出至少 4 个点' : '请输入 4–12 位数字');
+      try {
+        const r = await api('/api/harmony/verify', { method: 'POST', body: { pass: raw } });
+        if (!r.ok) return toast('密码不正确');
+        done(true);
+      } catch (e) { toast(e.message); }
+    };
+    $('#harmonyUnlockOk').onclick = submit;
+    $('#harmonyUnlockCancel').onclick = () => done(false);
+    document.querySelector('.modal-close').onclick = () => done(false);
+    if (type === 'pin') {
+      $('#harmonyUnlockPin').onkeydown = e => { if (e.key === 'Enter') submit(); };
+      $('#harmonyUnlockPin').focus();
+    }
+  });
+}
+/** 设置/修改密码前的密保校验：三题答对任一题即可。 */
+function askHarmonySecurity() {
+  return new Promise(resolve => {
+    if (!state.boot?.settings?.harmonySecuritySet) {
+      toast('请先在安全设置里保存三道密保问题的答案');
+      return resolve(false);
+    }
+    const body = HARMONY_QUESTIONS.map((q, i) =>
+      `<div class="form-row"><label>${esc(q)}</label><input type="text" id="harmonySec${i}" autocomplete="off" placeholder="答对任意一题即可"></div>`).join('')
+      + '<div class="hint">三题只需答对一题；答案不区分大小写与首尾空格。</div>';
+    modal('密保校验', body, `<span class="spacer"></span><button class="btn" data-close id="harmonySecCancel">取消</button><button class="btn primary" id="harmonySecOk">校验并继续</button>`, true);
+    const done = v => { closeModal(); resolve(v); };
+    $('#harmonySecCancel').onclick = () => done(false);
+    document.querySelector('.modal-close').onclick = () => done(false);
+    $('#harmonySecOk').onclick = async () => {
+      const answers = HARMONY_QUESTIONS.map((_, i) => $('#harmonySec' + i).value);
+      try {
+        const r = await api('/api/harmony/security-check', { method: 'POST', body: { answers } });
+        if (!r.ok) return toast(r.notSet ? '还没有设置密保答案' : '三题都不正确');
+        done(true);
+      } catch (e) { toast(e.message); }
+    };
+    $('#harmonySec0').focus();
+  });
+}
+/** 保存三道密保答案；留空=保留该题原答案。 */
+async function saveHarmonyQa() {
+  const answers = [0, 1, 2].map(i => String($('#harmonyQ' + i)?.value || ''));
+  if (!answers.some(x => x.trim())) return toast('至少填写一道密保问题的答案');
+  try {
+    await api('/api/settings', { method: 'POST', body: { harmonySecurityAnswers: answers } });
+    await bootstrap(true);
+    [0, 1, 2].forEach(i => { const el = $('#harmonyQ' + i); if (el) el.value = ''; });
+    toast('密保答案已保存；设置密码时三题答对任意一题即可');
+  } catch (e) { toast(e.message); }
+}
+/** 密保校验通过后，设置数字 / 九宫格密码（两次输入一致）。 */
+async function openHarmonyPasswordSetup() {
+  if (!state.boot?.settings?.harmonySecuritySet) return toast('请先在安全设置里保存密保答案');
+  if (!await askHarmonySecurity()) return;
+  const type = $('#harmonyPassType')?.value === 'gesture' ? 'gesture' : 'pin';
+  return new Promise(resolve => {
+    const body = type === 'gesture'
+      ? `<div class="hint" style="margin:0 0 10px">画两次同样的手势，至少连接 4 个点</div>
+         ${gesturePadHtml('harmonySetGesture1')}<div class="hint">再画一次确认</div>${gesturePadHtml('harmonySetGesture2')}`
+      : `<div class="form-row"><label>数字密码</label><input type="password" inputmode="numeric" id="harmonySetPin1" maxlength="12" autocomplete="off"></div>
+         <div class="form-row"><label>确认密码</label><input type="password" inputmode="numeric" id="harmonySetPin2" maxlength="12" autocomplete="off"></div>
+         <div class="hint">4–12 位数字</div>`;
+    modal('设置和谐模式密码', body,
+      `<span class="spacer"></span><button class="btn" data-close id="harmonySetCancel">取消</button><button class="btn primary" id="harmonySetOk">保存密码</button>`, true);
+    const pads = type === 'gesture' ? [initGesturePad($('#harmonySetGesture1')), initGesturePad($('#harmonySetGesture2'))] : [];
+    const cancel = () => { pads.forEach(p => p.destroy()); closeModal(); resolve(false); };
+    $('#harmonySetCancel').onclick = cancel;
+    document.querySelector('.modal-close').onclick = cancel;
+    $('#harmonySetOk').onclick = async () => {
+      const a = type === 'gesture' ? pads[0].value() : ($('#harmonySetPin1').value || '');
+      const b = type === 'gesture' ? pads[1].value() : ($('#harmonySetPin2').value || '');
+      const v = normalizeHarmonyInput(a, type);
+      if (!v) return toast(type === 'gesture' ? '请画出至少 4 个点' : '请输入 4–12 位数字');
+      if (v !== normalizeHarmonyInput(b, type)) return toast(type === 'gesture' ? '两次手势不一致' : '两次密码不一致');
+      pads.forEach(p => p.destroy()); closeModal();
+      try {
+        await api('/api/settings', { method: 'POST', body: { harmonyPassType: type, harmonyPass: v } });
+        await bootstrap(true);
+        toast(type === 'gesture' ? '手势密码已设置' : '数字密码已设置');
+        resolve(true);
+      } catch (e) { toast(e.message); resolve(false); }
+    };
+  });
+}
+async function clearHarmonyPassword() {
+  const ok = await askConfirm('清除和谐模式密码',
+    '清除后进/出和谐模式不再需要密码，密保答案仍保留。', '确认清除');
+  if (!ok) return;
+  try {
+    await api('/api/settings', { method: 'POST', body: { clearHarmonyPass: true } });
+    if (state.harmony) { state.harmony = false; applyHarmony(); }
+    await bootstrap(true);
+    toast('和谐模式密码已清除');
+  } catch (e) { toast(e.message); }
 }
 function coverClass(c) {
   const s = coverState(c);
@@ -135,6 +325,9 @@ async function bootstrap(keepScroll = false) {
   // 否则正在调代理或站点地址时会突然被弹回页首。
   const keep = keepScroll ? ($('#content')?.scrollTop || 0) : 0;
   state.boot = await api('/api/bootstrap');
+  // 只在首次加载按「默认打开」决定；之后用户在顶栏切过态，不被 bootstrap 反复重置。
+  if (state.harmony === null) state.harmony = !!state.boot.settings.harmonyDefaultOn;
+  applyHarmony();
   const name = state.boot.user.name || '本地用户';
   $('#avatar').textContent = name.slice(0, 1).toUpperCase();
   applyPerRow(); applyHash(true); renderNav(); renderTags();
@@ -594,6 +787,7 @@ async function render() {
   $('#moveBtn').classList.toggle('active-mode', state.selectMode && state.selectKind === 'move');
   if (state.selectMode) content.insertAdjacentHTML('afterbegin',
     state.selectKind === 'move' ? moveBar() : state.selectKind === 'failed' ? failedSelectBar() : deleteBar());
+  if (v === 'settings') applySettingsCategory();
   setupCoverLoading();
   setupRecommendCarousel();
   setupBundleCarousel();
@@ -655,7 +849,7 @@ function card(c, subText, subTitle, fromRec = false) {
     : `<button class="card-fav ${c.favorite ? 'on' : ''}" data-fav="${c.id}" title="${c.favorite ? '取消收藏' : '收藏'}">${c.favorite ? '♥' : '♡'}</button>
       <button class="card-del" data-delcomic="${c.id}" title="删除作品">×</button>
       <button class="card-detail" data-detail="${c.id}">详情</button>`;
-  return `<div class="card ${coverClass(c)} ${c.lost ? 'lost' : ''} ${c.isBundle ? 'bundle' : ''} ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''}" style="${coverStyle(c)}" ${attrs}>
+  return `<div class="card ${coverClass(c)} ${c.lost ? 'lost' : ''} ${c.isBundle ? 'bundle' : ''} ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''} ${c.harmonyExempt ? 'harmony-exempt' : ''}" style="${coverStyle(c)}" ${attrs}>
     <div class="card-cover">${cover}${controls}${c.inFailed ? '<span class="card-flag">抓取失败</span>' : ''}</div>
     <div class="card-title" title="${esc(c.fullTitle || c.title)}">${esc(c.title)}</div>
     ${c.altTitle ? `<div class="card-alt" title="${esc(c.altTitle)}">${esc(c.altTitle)}</div>` : ''}
@@ -1330,7 +1524,7 @@ function viewDetail() {
   const bundlePart = c.isBundle ? `<div class="bundle-parts" id="bundleParts">
       <div class="bundle-parts-head">选择第几部（共 ${bundleItems.length} 部）<span class="hint">横向滑动查看，点封面进入</span></div>
       <div class="bundle-part-viewport" id="bundleViewport">${bundleItems.length ? bundleItems.map(m =>
-        `<button class="bundle-part ${coverClass(m)}" style="${coverStyle(m)}" data-bundlepart="${esc(m.id)}"><span class="bp-cover">${m.coverUrl ? `<img loading="lazy" src="${m.coverUrl}" alt="">` : '<span class="bp-ph">无封面</span>'}<span class="bp-no">${m.order}</span></span><span class="bp-text"><b>${esc(m.title)}</b><small>${m.pages || 0} 页${m.code ? ' · 禁漫号 ' + esc(m.code) : ''}</small></span></button>`).join('')
+        `<button class="bundle-part ${coverClass(m)} ${m.harmonyExempt ? 'harmony-exempt' : ''}" style="${coverStyle(m)}" data-bundlepart="${esc(m.id)}"><span class="bp-cover">${m.coverUrl ? `<img loading="lazy" src="${m.coverUrl}" alt="">` : '<span class="bp-ph">无封面</span>'}<span class="bp-no">${m.order}</span></span><span class="bp-text"><b>${esc(m.title)}</b><small>${m.pages || 0} 页${m.code ? ' · 禁漫号 ' + esc(m.code) : ''}</small></span></button>`).join('')
         : '<div class="hint" style="margin:8px 0">分册暂不可用，可在合集设置里编辑。</div>'}</div>
       ${bundleItems.length ? `<div class="bundle-nav" id="bundleNav" style="display:none">
         <button class="rec-arrow" id="bundlePrev" title="上一部">‹</button>
@@ -1386,7 +1580,7 @@ function viewDetail() {
     <div class="detail-head-actions">${editToggle}${favBtn}</div></div>
   ${c.lost ? `<div class="lost-banner">关联漫画已失联：本地文件夹已移入回收站，评分与书评保留。可在左栏「回收站」一键还原，或彻底清空释放磁盘空间。</div>` : ''}
   ${inBundle}
-  <div class="detail ${coverClass(c)}${c.isBundle ? ' has-bundle' : ''}${editing ? ' editing' : ''}${effW ? ' custom-w' : ''}" style="${coverStyle(c)}${widthStyle}">
+  <div class="detail ${coverClass(c)}${c.isBundle ? ' has-bundle' : ''}${editing ? ' editing' : ''}${effW ? ' custom-w' : ''}${c.harmonyExempt ? ' harmony-exempt' : ''}" style="${coverStyle(c)}${widthStyle}">
     <div class="detail-cover">${c.lost ? '<div class="detail-lost">关联漫画已失联</div>'
       : c.isBundle ? (() => {
         const imgs = (c.bundleCovers || []).slice(0, 5);
@@ -3528,36 +3722,66 @@ function ignoredTagChips() {
   return items.map(t => `<span class="chip ign-chip" title="${esc(ignFieldLabel(t.field))} · ${esc(t.name)}"><b>${esc(ignFieldLabel(t.field))}</b>${esc(t.name)}<button type="button" class="ign-del" data-ignfield="${esc(t.field)}" data-igndel="${esc(t.name)}" title="从无效标签库移除（不再自动清理，下次抓取会重新写回）">×</button></span>`).join('');
 }
 
+/** 设置页左侧分类：用 body 上的 data 属性控制显示哪一组，类似 Windows 设置的分区导航。 */
+function applySettingsCategory() {
+  const cat = state.harmonySettingCat || 'security';
+  document.body.dataset.settingsCat = cat;
+  document.querySelectorAll('.settings-cat').forEach(b => b.classList.toggle('active', b.dataset.settingscat === cat));
+}
 function viewSettings() {
   const s = state.boot.settings, dh = habitById(s.defaultHabitId);
   return `<div class="settings-page">
-  <div class="page-head"><h1>设置</h1><span class="sub">常规、抓取与书库维护都在这里；修改后记得点右上角保存</span></div>
+  <div class="page-head"><h1>设置</h1><span class="sub">安全、个性化与通用设置分区管理；修改后记得点顶部保存</span></div>
   <div class="settings-savebar"><span class="hint" style="margin:0">显示、阅读、快捷键等改动点「保存设置」即可；禁漫账号填完离开输入框会自动保存</span><span class="spacer"></span><button class="btn primary small" id="saveSettings">保存设置</button></div>
-  <section class="set-card" id="setGeneral"><h2>常规</h2>
+  <div class="settings-layout">
+    <nav class="settings-cats" aria-label="设置分类">
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>和谐模式 · 密保 · 无效标签</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>阅读习惯 · 背景主题</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>显示 · 快捷键 · 抓取与书库</small></button>
+    </nav>
+    <div class="settings-groups">
+  <section class="set-card" id="setHarmony" data-setcat="security"><h2>和谐模式</h2>
+    <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setHarmonyDefault" ${s.harmonyDefaultOn ? 'checked' : ''}>启动时默认开启和谐模式</label>
+    <div class="hint" style="margin:0 0 12px">开启后所有封面、作品名与标签都会模糊；<b>未设置密码时可自由进出</b>，设置后进/出都需要校验。带豁免标签的作品不打码。</div>
+    <div class="form-row"><label>密码类型</label>
+      <select id="harmonyPassType"><option value="pin" ${s.harmonyPassType !== 'gesture' ? 'selected' : ''}>纯数字密码</option><option value="gesture" ${s.harmonyPassType === 'gesture' ? 'selected' : ''}>九宫格手势</option></select>
+      <button class="btn small primary" id="harmonySetPass">设置 / 修改密码</button>
+      <button class="btn small danger" id="harmonyClearPass" ${s.harmonyPassSet ? '' : 'disabled'}>清除密码</button>
+      <span class="hint" style="margin:0">${s.harmonyPassSet ? '已设置密码' : '未设置密码'}</span></div>
+    <div class="security-qa" id="harmonyQa">
+      ${HARMONY_QUESTIONS.map((q, i) => `<div class="form-row"><label>${esc(q)}</label><input type="text" id="harmonyQ${i}" autocomplete="off" placeholder="${s.harmonySecuritySet ? '已设置，留空表示不修改' : '填写答案'}"></div>`).join('')}
+      <div class="form-row"><label>&nbsp;</label><button class="btn small" id="harmonySaveQa">保存密保答案</button>
+        <span class="hint" style="margin:0">至少填一题；设置/修改密码时三题答对任意一题即可</span></div>
+    </div>
+    <div class="form-row" style="margin-top:14px"><label>豁免标签</label><input type="text" id="harmonyExempt" value="${esc((s.harmonyExemptTags || []).join(', '))}" placeholder="逗号分隔，如：全年龄, 已打码"></div>
+    <div class="hint" style="margin:0">预留接口：命中这些标签（分类 / 作者 / 人物 / 原作任一字段）的作品不会被和谐模糊；合集按成员标签并集判断。</div>
+  </section>
+  <section class="set-card" id="setGeneral" data-setcat="general"><h2>常规</h2>
   <div class="form-row"><label>显示名称</label><input type="text" id="setName" value="${esc(state.profile.user.name)}"><button class="btn small" id="saveName">保存</button></div>
   <div class="form-row"><label>每行本数</label><select id="setPerRow">${Array.from({length:11},(_,i)=>i+2).map(n=>`<option value="${n}" ${n===(Number(s.perRow)||8)?'selected':''}>${n} 本</option>`).join('')}</select>
     <span class="hint" style="margin:0">选择后立即生效；封面等比缩放，默认 8 本</span></div>
   <div class="form-row"><label>阅读历史保留</label><input type="number" id="setHistoryLimit" min="1" max="500" step="1" value="${historyCap()}">
     <span class="hint" style="margin:0">最近读过的作品保留几本（1–500，默认 50）。只存阅读记录，不影响运行速度</span></div>
   </section>
-  <section class="set-card" id="setHabit"><h2>阅读习惯</h2>
+  <section class="set-card" id="setHabit" data-setcat="personal"><h2>阅读习惯</h2>
     <div class="hint" style="margin:0 0 10px">默认组合：<b id="habitCurrent">${esc(dh.name)}</b>；阅读页可为某部作品单独设置，单独设置优先</div>
     <div class="hint" style="margin:0;font-weight:600;color:#555">每屏页数</div>
     <div class="habit-opts">${HABIT_PAGES.map(([id, , name]) => `<button class="habit-opt ${String(dh.pages) === id ? 'active' : ''}" data-defaulthabitpages="${id}">${name}</button>`).join('')}</div>
     <div class="hint" style="margin:0;font-weight:600;color:#555">阅读方向</div>
     <div class="habit-opts">${HABIT_DIRS.map(([id, name]) => `<button class="habit-opt ${dh.direction === id ? 'active' : ''}" data-defaulthabitdir="${id}">${name}</button>`).join('')}</div>
   </section>
-  <section class="set-card" id="setIgnored"><h2>无效标签库</h2>
+  <section class="set-card" id="setIgnored" data-setcat="security"><h2>无效标签库</h2>
     <div class="hint" style="margin:0 0 10px">有人乱填标签会让作品定位失准。加进来之后，系统会<b>只在该字段内</b>搜索全库同名标签并删除（不区分大小写，不做包含匹配）：例如把「登场人物 · 恶心黄毛」设为无效，只清理各作品的登场人物，不影响分类标签里的同名项。<b>之后无论自动抓取、手工添加还是合集编辑，都不会再写回；详情、卡片和标签库也不再显示。</b></div>
     <div class="form-row"><label>添加无效标签</label>
       <select id="ignField">${IGN_FIELDS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
       <input type="text" id="ignName" placeholder="要屏蔽的标签名，如：恶心黄毛" maxlength="60">
       <button class="btn primary small" id="ignAdd">加入并清理</button></div>
-    <div class="ign-list" id="ignList">${ignoredTagChips()}</div>
+    <details class="ign-details"><summary>已屏蔽标签（<b>${(state.boot.ignoredTags || []).length}</b> 条，点开查看/解除）</summary>
+      <div class="ign-list" id="ignList">${ignoredTagChips()}</div></details>
     <div class="form-row" style="margin-top:12px"><label>&nbsp;</label><button class="btn small" id="ignPurge">按清单重新清理全库</button>
-      <span class="hint" id="ignMsg" style="margin:0">已设置 <b>${(state.boot.ignoredTags || []).length}</b> 条</span></div>
+      <span class="hint" id="ignMsg" style="margin:0">已设置 <b>${(state.boot.ignoredTags || []).length}</b> 条 · 展开上方清单可逐条解除</span></div>
   </section>
-  <section class="set-card clip-section" id="setClip"><h2>数据爬取（推荐）</h2>
+  <section class="set-card clip-section" id="setClip" data-setcat="general"><h2>数据爬取（推荐）</h2>
     <div class="clip-steps">
       <span><b>1</b> 在浏览器打开作品详情页，等真正加载出内容（别停在 Cloudflare 验证页）</span>
       <span><b>2</b> 按 <kbd>Ctrl</kbd> + <kbd>A</kbd> 全选，再按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制</span>
@@ -3568,11 +3792,11 @@ function viewSettings() {
       <button class="btn small" id="clipHelpBtn">复制不到？看详细用法</button>
       <span class="hint" style="margin:0">可连续导入：结果窗口先别关，切去浏览器复制下一部，回来再按一次快捷键</span></div>
   </section>
-  <section class="set-card" id="setHotkeys"><h2>快捷键</h2>
+  <section class="set-card" id="setHotkeys" data-setcat="general"><h2>快捷键</h2>
     <div class="hint" style="margin:0 0 10px">点右侧按钮后按下任意按键或组合键即可录入（按 Esc 取消）；「默认」恢复初始值，「清除」后该动作不再响应快捷键。同一组合被两个动作占用时会自动清掉旧的那个，避免按了没反应。</div>
     <div class="hk-list">${hotkeyRowsHtml()}</div>
   </section>
-  <section class="set-card" id="setTheme"><h2>阅读背景颜色</h2>
+  <section class="set-card" id="setTheme" data-setcat="personal"><h2>阅读背景颜色</h2>
     <label class="opt-row"><input type="checkbox" id="setReaderBgOn" ${s.readerBgEnabled ? 'checked' : ''}>自定义阅读背景（关闭时使用黑色）</label>
     <div class="color-picker">
       <div class="cp-wheel" id="cpWheel"><span class="cp-dot" id="cpDot"></span></div>
@@ -3584,7 +3808,7 @@ function viewSettings() {
     <div class="form-row" style="margin-top:16px"><label>方案名称</label><input type="text" id="themeName" placeholder="给当前背景起个名字"><button class="btn small" id="saveTheme">保存当前方案</button></div>
     <div class="theme-list" id="themeList">${themeChips()}</div>
   </section>
-  <details class="advanced-net set-card" id="setFetch">
+  <details class="advanced-net set-card" id="setFetch" data-setcat="general">
     <summary>自动抓取设置（直连 + 软件内抓取窗口）</summary>
     <div class="advanced-body">
       <div class="hint" style="margin:0 0 10px">自动抓取先走软件内置网络直连；站点用 Cloudflare 拦住（「Just a moment」/403）时，会自动用<b>软件内抓取窗口</b>打开页面取一次。窗口里过一次验证就够了，不需要退出浏览器或配置任何参数。遇到镜像域名失效或网络中断会<b>立即停止整批</b>，不会把整批作品误判为失败。</div>
@@ -3628,7 +3852,7 @@ function viewSettings() {
         <span class="hint" id="browserDetail" style="margin:0"></span></div>
     </div>
   </details>
-  <section class="set-card" id="setBatch"><h2>批量抓取元数据</h2>
+  <section class="set-card" id="setBatch" data-setcat="general"><h2>批量抓取元数据</h2>
     <div class="hint" style="margin:0 0 8px">按禁漫号从禁漫天堂抓取标签、作者、作品（角色出处）、登场人物、简介等；<b>已抓取过的作品自动跳过</b>，没有禁漫号的也会跳过，<b>你自己打过标签的作品同样跳过</b>（不覆盖你的标注，需要时可在作品详情里单独点抓取）。直连被 Cloudflare 拦住时会自动借软件内抓取窗口抓取；站点验证、镜像域名失效或网络中断会立即停止整批并保留已抓到的部分，不会把整批误判为失败。</div>
     <div class="form-row"><label>抓取范围</label><select id="batchScope">
       <option value="pending">待抓取作品（跳过已抓取与失败库）</option>
@@ -3640,22 +3864,24 @@ function viewSettings() {
     <div class="form-row"><label>&nbsp;</label><button class="btn primary small" id="batchFetchBtn">开始批量抓取</button><button class="btn small danger" id="batchCancelBtn" hidden>取消抓取</button><button class="btn small" id="failedListBtn">打开失败名单</button><button class="btn small" id="failedOpenBtn">打开名单位置</button></div>
     <div class="hint" id="batchStatus" style="margin:0"></div>
   </section>
-  <section class="set-card" id="setDuplicates"><h2>重复作品</h2>
+  <section class="set-card" id="setDuplicates" data-setcat="general"><h2>重复作品</h2>
     <div class="hint" style="margin:0 0 10px">名称或禁漫号相同的作品会被视为重复。确认后把重复的那份移入左栏「重复检视库」，可在那里把正主与重复件<b>并排比对</b>，误判可一键移回原书库；正主数据不受影响。检视库就是普通书库，可像其他书库一样点开浏览。</div>
     <div class="hint" style="margin:0 0 10px">待处理：<b id="dupPendingCount">—</b> 个 · 检视库中：<b id="dupMovedCount">—</b> 部</div>
     <div class="form-row"><label>&nbsp;</label><button class="btn small" id="dupScanBtn">检测并处理重复</button><button class="btn small" id="dupOpenBtn">打开检视库文件夹</button></div>
   </section>
-  <section class="set-card" id="setLost"><h2>失联作品</h2>
+  <section class="set-card" id="setLost" data-setcat="general"><h2>失联作品</h2>
     <div class="hint" style="margin:0 0 10px">书库里记录的作品，若本地文件夹已被删除或移走，点「刷新」后会自动标为失联并从列表隐藏；评分、书评、收藏与阅读进度都保留。文件夹放回来后再次刷新即可自动恢复。</div>
     <div class="hint" style="margin:0 0 10px">当前失联：<b id="lostCount">—</b> 部</div>
     <div class="form-row"><label>&nbsp;</label><button class="btn small danger" id="purgeLostBtn">清理全部失联记录</button></div>
   </section>
-  <section class="set-card" id="setFolders"><h2>已添加的书库</h2>
+  <section class="set-card" id="setFolders" data-setcat="general"><h2>已添加的书库</h2>
   <div class="hint" style="margin:0 0 10px">左侧书库列表可<b>长按 0.1 秒后拖动</b>调整顺序：拖到目标书库的上半部会插到它前面、下半部插到它后面；顺序自动保存，重启后不变。</div>
   ${state.boot.folders.length ? state.boot.folders.map(f => `<div class="preview-row"><div class="pinfo"><div class="ptitle">${esc(f.path)}${f.exists ? '' : ' <span class="missing-tag">书库缺失</span>'}</div>
     <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${f.exists ? '' : ' · 点顶栏「刷新」可移除'}</div></div><button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`).join('')
     : '<div class="hint">尚未添加书库</div>'}
   </section>
+    </div>
+  </div>
   <div class="settings-foot">IceDay v0.34 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
   </div>`;
 }
@@ -4726,6 +4952,16 @@ document.addEventListener('click', async e => {
   const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag]');
   if (!btn) { closeMenus(); return; }
   const d = btn.dataset;
+  if (btn.id === 'harmonyToggle') return toggleHarmony();
+  if (d.settingscat) {
+    state.harmonySettingCat = d.settingscat;
+    applySettingsCategory();
+    if ($('#content')) $('#content').scrollTop = 0;
+    return;
+  }
+  if (btn.id === 'harmonySaveQa') return saveHarmonyQa();
+  if (btn.id === 'harmonySetPass') return openHarmonyPasswordSetup();
+  if (btn.id === 'harmonyClearPass') return clearHarmonyPassword();
   if (btn.id === 'detailEditToggle') return toggleDetailEdit();
   if (btn.id === 'detailEditSave') return saveDetailEdit();
   if (btn.id === 'detailPickAll') return togglePickAll();
@@ -5065,9 +5301,16 @@ document.addEventListener('click', async e => {
     const historyLimit = clampHistoryLimit($('#setHistoryLimit')?.value);
     const jmUser = $('#setJmUser') ? $('#setJmUser').value.trim() : '';
     const jmPass = $('#setJmPass') ? $('#setJmPass').value : '';
-    await api('/api/settings', { method: 'POST', body: { onlineMetadata: $('#setOnline').checked, metadataBaseUrl: $('#setBase').value.trim(), metadataSearchPath: $('#setPath').value.trim(), proxy: proxyVal, perRow: Number($('#setPerRow').value), browserFetch, historyLimit, jmUser, jmPass } });
+    const harmonyDefaultOn = $('#setHarmonyDefault') ? $('#setHarmonyDefault').checked : !!state.boot.settings.harmonyDefaultOn;
+    const harmonyExemptTags = String($('#harmonyExempt')?.value || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
+    const passType = $('#harmonyPassType')?.value || state.boot.settings.harmonyPassType;
+    const body = { onlineMetadata: $('#setOnline').checked, metadataBaseUrl: $('#setBase').value.trim(), metadataSearchPath: $('#setPath').value.trim(), proxy: proxyVal, perRow: Number($('#setPerRow').value), browserFetch, historyLimit, jmUser, jmPass, harmonyDefaultOn, harmonyExemptTags };
+    // 改密码类型而没重新设密码时，旧密码按旧格式存着会永远校验不过，直接清掉。
+    if (passType !== state.boot.settings.harmonyPassType) { body.harmonyPassType = passType; body.clearHarmonyPass = true; }
+    await api('/api/settings', { method: 'POST', body });
     // 代理改动立即生效，不必重启客户端。
     try { await api('/api/proxy/apply', { method: 'POST', body: { proxy: proxyVal } }); } catch (_) {}
+    if (harmonyDefaultOn && !state.harmony) { state.harmony = true; applyHarmony(); }
     await bootstrap(true); return toast('设置已保存，网络代理已同步');
   }
   if (btn.id === 'proxyApplyBtn') return applyProxySetting();

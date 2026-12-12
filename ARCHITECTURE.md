@@ -109,6 +109,7 @@ start.bat / npm start
 | `id` | 由文件夹路径/名称派生的稳定 ID；改名时尽量保留，避免引用失效 |
 | `title` / `folderName` / `path` / `folderRoot` | 展示名、磁盘文件夹名、绝对路径、所属书库根 |
 | `altTitle` / `fullTitle`（接口派生） | 双语名用 `splitBilingualTitle()` 在 `publicComic()` 读时拆：竖线分隔且恰有一段含假名时，中文名作 `title`、日文原名作 `altTitle`，`fullTitle` 保留完整原名；磁盘 `title` 与文件夹名一律不改。卡片/详情标题下多一行日文原名 |
+| `harmonyExempt`（接口派生） | `publicComic()` 按 `harmonyExemptTags` 在四类元数据字段上派生；和谐模式下带豁免标记的作品封面/名称/标签不模糊 |
 | `code` | 禁漫号（支持 `JM123456` / 纯数字 / 下划线约定） |
 | `cover` / `pageCount` / `chapters` | 封面文件路径、页数、章节分组（由 `scanRoot()/collectPages()` 派生） |
 | `coverRotate` / `coverMirror` | 封面方向：旋转 0/90/180/270 与左右镜像；所有封面展示处统一套用 |
@@ -154,6 +155,8 @@ start.bat / npm start
 | `bookMode` | false | 书卷模式开关 |
 | `browserFetch` | true | 站点拦截时是否借软件内抓取窗口 |
 | `jmUser` / `jmPass` | '' / '' | 禁漫账号。填了就**以登录为前提抓取**（登录失败直接报错，不退回匿名抓）；密码存本机 `data/library.json`，`publicSettings()`/bootstrap 仍不下发、只回 `jmPassSet`，设置页改用 `GET /api/jm/account` 单独回填（输入框默认明文 + 小眼睛切换掩码） |
+| `harmonyDefaultOn` / `harmonyPass` / `harmonyPassType` | false / '' / 'pin' | 和谐模式默认开关、密码（`pin` 4–12 位数字；`gesture` 九宫格连线 `1-2-5-6`）；密码不下发 bootstrap，只回 `harmonyPassSet` / `harmonyPassType` |
+| `harmonySecurityAnswers` / `harmonyExemptTags` | ['','',''] / [] | 三道预留密保答案（答对任一题才能设置/改密码，留空=保留原答案）；豁免标签命中任一元数据字段时该作品不模糊，接口派生 `harmonyExempt` |
 
 | `onlineMetadata` / `metadataProvider` / `metadataBaseUrl` / `metadataSearchPath` | 见 `DEFAULT()` | 在线元数据配置，站点地址可填多个 |
 | `proxy` | '' | `off` / `auto` / `system` / `http://host:port` |
@@ -353,7 +356,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 5.8 设置与个人中心
 
-- 设置页：卡片式分组（常规 / 阅读习惯 / 无效标签库 / 剪贴板导入 / 快捷键 / 阅读背景 / 自动抓取 / 批量抓取 / 重复作品 / 失联作品 / 已添加书库），`<section class="set-card">` 统一留白与标题条；保存按钮移到顶部 `.settings-savebar` 常驻条，滚动到任意分组都能点，账号区仍保留即时保存说明。
+- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 通用设置**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主；保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（默认开关、数字/九宫格密码、三道密保、豁免标签）与无效标签库；个性化组含阅读习惯、背景；通用组含常规、快捷键、剪贴板导入、自动抓取、批量抓取、重复、失联、书库。无效标签清单默认折叠在 `<details class="ign-details">` 里，只显示条数，展开后才逐条显示与解除。
 - 保存设置走 `/api/settings`，校验 `defaultHabitId`、`autoReadInterval`、`historyLimit` 与所有 `hotkey*`；保存后 `bootstrap(true)` 保持滚动位置。
 - 个人中心：`/api/profile` 汇总收藏、书评、统计；统计只算可见作品，但书评保留失联作品的。
 
@@ -389,7 +392,9 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | POST | `/api/flush` | — | 节流中的进度立即落盘；`{flushed}` |
 | GET | `/api/home` | `pool=<id,id,...>`、`recent=<条数>`、`random=<条数>` 可选 | `topRated / newlyAdded / favorites / random / recentTotal`；每行 `perRow` 本，`newlyAdded` 默认 4 行、`random` 默认 1 行（其余 1 行）；`recent` 按前端 `homeRecentRows` 行数请求，钳到 `recentTotal=可见未失联作品总数`，始终按 `addedAt` 降序；随机池缓存，仅刷新/换一批时换。首页「最近添加」右下角显示最后一部作品的入库时间（`YYYY-MM.DD`，本地时区）与「查看更多」，点击 `homeRecentRows += 2` 后**只把新增两行的卡片追加到 `#homeRecentGrid`、刷新 `#homeRecentFoot`**（不整页重绘，保留已解码封面/滚动位置/`content-visibility` 状态）；**返回前把本次显示作品与合集前 5 张成员封面排进高优缩略图预热队列**，避免滚动到附近时 `/thumb` 同步解码大图 |
 | GET | `/api/profile` | — | `user / favorites / reviews / stats` |
-| POST | `/api/settings` | 任意 `settings` 字段 | 校验后 `Object.assign(store.settings, body)` 并保存 |
+| POST | `/api/settings` | 任意 `settings` 字段 | 校验后 `Object.assign(store.settings, body)` 并保存；和谐模式字段另行校验密码格式、密保答案与豁免标签，密码/答案不下发 |
+| POST | `/api/harmony/verify` | `pass` | 校验和谐模式密码；没设密码回 `{ok:true,noPass:true}`，密码只在服务端比对 |
+| POST | `/api/harmony/security-check` | `answers[3]` | 三道预留密保答对任一题即 `{ok:true}`；未设置答案回 `notSet:true` |
 | POST | `/api/user` | `name / avatar` | 更新本地用户资料并保存 |
 | GET | `/api/reader-themes` | — | `{themes}` |
 | POST | `/api/reader-themes` | `name, color(#RRGGBB)` | 同名覆盖，返回 `{themes, theme}` |

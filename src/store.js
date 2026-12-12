@@ -32,7 +32,13 @@ const DEFAULT = () => ({
     // 抓取相关开关：browserFetch=直连被反爬拦住时借抓取窗口。
     // 禁漫账号：填了就以登录态抓取（登录后能看到未登录隐藏的标签/人物/原作），
     // 密码只留在本地 library.json，不下发前端（见 api.js 的 publicSettings）。
-    browserFetch: true, jmUser: '', jmPass: '' },
+    browserFetch: true, jmUser: '', jmPass: '',
+    // 和谐模式：默认是否开启；密码只存本机 library.json，不下发 bootstrap。
+    // passType=pin（4–12 位数字）或 gesture（九宫格连线，存 "1-5-2-3" 这类序列）。
+    // securityAnswers 存三道预留问题的答案（归一化后），设置/修改密码前需答对其中一题。
+    // exemptTags 里的标签（任一元数据字段命中）不被和谐模糊，留作接口。
+    harmonyDefaultOn: false, harmonyPass: '', harmonyPassType: 'pin',
+    harmonySecurityAnswers: ['', '', ''], harmonyExemptTags: [] },
   createdAt: nowISO()
 });
 
@@ -140,6 +146,10 @@ class Store {
       const d = Object.assign(DEFAULT(), raw);
       d.settings = Object.assign(DEFAULT().settings, raw.settings || {});
       if (!HABIT_IDS.has(d.settings.defaultHabitId)) d.settings.defaultHabitId = DEFAULT_HABIT_ID;
+      if (!Array.isArray(d.settings.harmonySecurityAnswers)) d.settings.harmonySecurityAnswers = ['', '', ''];
+      if (!Array.isArray(d.settings.harmonyExemptTags)) d.settings.harmonyExemptTags = [];
+      if (!['pin', 'gesture'].includes(d.settings.harmonyPassType)) d.settings.harmonyPassType = 'pin';
+      d.settings.harmonyDefaultOn = !!d.settings.harmonyDefaultOn;
       if (!Array.isArray(d.readerThemes)) d.readerThemes = [];
       if (!Array.isArray(d.bookmarks)) d.bookmarks = [];
       // 无效标签库：只保留合法字段名，防止旧数据/手改把清理逻辑带偏。
