@@ -12,7 +12,7 @@ const { sameWork, sequelInfo, isSequelPair, findDuplicates, moveDuplicates, list
 const { FAILED_DIR, LIST_FILE: FAILED_LIST_FILE, inFailedDir, ensureFolder: ensureFailedFolder, writeFailureList, markFailed, restoreFailed, listFailed, failedStatus } = require('./failed');
 const { HABITS, HABIT_IDS } = require('./habits');
 const { recommend } = require('./recommend');
-const { thumbUrl, thumbPath, queueThumbs, makeThumb } = require('./thumbs');
+const { thumbUrl, thumbPath, queueThumbs } = require('./thumbs');
 const { applyProxy, detectSystemProxy, detectProxyAuto, normalize: normalizeProxy, probe: probeProxy } = require('./proxy');
 const archive = require('./archive');
 
@@ -195,7 +195,7 @@ function batchStatus() {
 /**
  * 抓取结果落库：先合并字段，再立刻按「无效标签库」清理这一部作品。
  * 所有抓取入口（批量重抓、单部抓取、压缩包导入、HTML/剪贴板导入）都走这里，
- * 保证抓回来的无效标签当场删掉，并登记进 excludedMeta，之后不会再被抓回来。
+ * 保证抓回来的无效标签当场删掉；全局 ignoredTags 会在后续每次写回时继续拦截。
  */
 function applyFetched(comic, meta, source, options = { replaceLists: true }) {
   applyMetadata(comic, meta, source, options);
@@ -352,7 +352,7 @@ async function runBatchFetch(targets) {
   };
   const finish = () => {
     batchFetch.current = ''; batchFetch.running = false;
-    // 抓取会把网站标签重新写进作品（新记录没有 excludedMeta 保护），收尾统一清一次。
+    // 抓取会把网站标签重新写进作品（新记录没有旧版逐部排除登记），收尾统一清一次。
     const p = store.purgeIgnoredAll();
     batchFetch.purged = p.removed;
     flush(true);
@@ -1017,7 +1017,15 @@ function sortComics(list, sort) {
     case 'rating': return a.sort((x, y) => (y.rating || 0) - (x.rating || 0) || str(y.addedAt).localeCompare(str(x.addedAt)));
     case 'pages': return a.sort((x, y) => (y.pageCount || 0) - (x.pageCount || 0));
     case 'views': return a.sort((x, y) => (y.views || 0) - (x.views || 0));
-    case 'random': return a.sort(() => Math.random() - 0.5);
+    case 'random': {
+      // Fisher–Yates：sort(() => Math.random() - 0.5) 的比较器不一致，分布明显偏向原顺序，
+      // 「换一批」容易反复出现同一批前排作品。洗牌才是等概率排列。
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const t = a[i]; a[i] = a[j]; a[j] = t;
+      }
+      return a;
+    }
     case 'oldest': return a.sort((x, y) => str(x.addedAt).localeCompare(str(y.addedAt)));
     default: return a.sort((x, y) => str(y.addedAt).localeCompare(str(x.addedAt)));
   }
@@ -1948,7 +1956,7 @@ async function handle(req, res, u) {
       if (heal.repairedCovers || heal.promoted || heal.droppedLost) changed = true;
     } catch (e) { result.errors.push('检视库自愈失败：' + e.message); }
 
-    // 新扫进来的作品可能自带无效标签（老记录没有 excludedMeta 保护），统一清一次。
+    // 新扫进来的作品可能自带无效标签（老记录没有旧版逐部排除登记），统一清一次。
     const purged = store.purgeIgnoredAll();
     if (purged.removed) { changed = true; result.purged = purged.removed; }
     if (indexChanged) changed = true;
@@ -2667,9 +2675,9 @@ function serveThumb(res, u) {
   if (!fs.existsSync(fp)) {
     let c = store.comic(id);
     healStaleCover(c);
-    if (c && !c.lost && c.cover && fs.existsSync(c.cover)) {
-      try { makeThumb(c); } catch (_) {}
-    }
+    // 缺缓存时绝不在请求里同步解码大图：那会卡住整个服务进程，首页/列表一屏几十张就掉帧。
+    // 改为排进高优队列后台生成，本次先回退原图（流式发送、由浏览器解码），下次请求即命中缓存。
+    if (c && !c.lost && c.cover && fs.existsSync(c.cover)) queueThumbs([c], true);
     // 生成失败（例如浏览器模式无 Electron nativeImage）：直接回退原图，保证封面不裂
     if (!fs.existsSync(fp)) {
       c = store.comic(id);
