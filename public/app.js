@@ -1,4 +1,4 @@
-/* IceDay v0.34 — 原生前端 */
+/* IceDay v0.35 — 原生前端 */
 'use strict';
 
 const $ = s => document.querySelector(s);
@@ -3882,7 +3882,7 @@ function viewSettings() {
   </section>
     </div>
   </div>
-  <div class="settings-foot">IceDay v0.34 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
+  <div class="settings-foot">IceDay v0.35 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
   </div>`;
 }
 function openSortMenu() {
