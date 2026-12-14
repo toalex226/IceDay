@@ -18,11 +18,14 @@ const DEFAULT = () => ({
   folders: [],       // 已添加的书库根目录
   collections: [{ id: 'default', name: '默认收藏夹', builtin: true }], // 收藏夹（default 为内置）
   shelfTags: [],     // 左栏用户自建的筛选标签
+  pinTags: [],       // 左栏快捷入口：从详情页拖来的标签 [{ tag, field }]，field 决定按哪个字段筛
   ignoredTags: [],   // 无效标签库：[{ field, name, createdAt }]，添加后立刻从全库对应字段里清除
   readerThemes: [],  // 保存的阅读背景方案
   bookmarks: [],     // 书签：{ id, comicId, page, reason, createdAt, updatedAt }
   user: { name: '本地用户', avatar: '' },
   settings: { metadataProvider: 'local', onlineMetadata: false, perRow: 8, historyLimit: 50,
+    // 软件整体背景：default=内置浅色，color=纯色，image=本地图片（文件存 data/ 下）
+    appBgMode: 'default', appBgColor: '#f4f6fa', appBgImage: '',
     readerBg: '#1c1c1c', readerBgEnabled: false, readerThemeId: '', autoReadInterval: 5,
     autoReadHotkey: 'Ctrl+Shift+KeyA', defaultHabitId: DEFAULT_HABIT_ID, bookMode: false,
     // 通用快捷键面板（hotkeyAutoRead 故意不设默认值：老数据靠 autoReadHotkey 兼容，
@@ -152,6 +155,11 @@ class Store {
       d.settings.harmonyDefaultOn = !!d.settings.harmonyDefaultOn;
       if (!Array.isArray(d.readerThemes)) d.readerThemes = [];
       if (!Array.isArray(d.bookmarks)) d.bookmarks = [];
+      // 左栏快捷标签：只留合法字段与名称，按 tag+field 去重；旧数据没有就是空。
+      d.pinTags = (Array.isArray(d.pinTags) ? d.pinTags : [])
+        .filter(t => t && META_FIELDS.includes(t.field) && String(t.tag || '').trim())
+        .map(t => ({ tag: String(t.tag).trim(), field: t.field }))
+        .filter((t, i, arr) => arr.findIndex(x => x.field === t.field && x.tag.toLowerCase() === t.tag.toLowerCase()) === i);
       // 无效标签库：只保留合法字段名，防止旧数据/手改把清理逻辑带偏。
       d.ignoredTags = (Array.isArray(d.ignoredTags) ? d.ignoredTags : [])
         .filter(t => t && META_FIELDS.includes(t.field) && String(t.name || '').trim())
@@ -357,10 +365,12 @@ class Store {
       c[field] = arr.filter(x => String(x).trim().toLowerCase() !== key);
       comics++; removed += drop.length;
     }
-    // 自建标签栏也不能再留着这个标签。
+    // 自建标签栏与左栏快捷入口也不能再留着这个标签（否则点开是个死入口）。
     if (field === 'tags') {
       this.data.shelfTags = (this.data.shelfTags || []).filter(t => String(t).trim().toLowerCase() !== key);
     }
+    this.data.pinTags = (this.data.pinTags || [])
+      .filter(x => !(x.field === field && String(x.tag).trim().toLowerCase() === key));
     return { comics, removed };
   }
 
@@ -395,6 +405,9 @@ class Store {
       const keys = byField.get('tags');
       this.data.shelfTags = (this.data.shelfTags || []).filter(t => !keys.has(String(t).trim().toLowerCase()));
     }
+    // 左栏快捷入口同步清掉：按字段+名称匹配，避免留下点开没作品的死入口。
+    this.data.pinTags = (this.data.pinTags || [])
+      .filter(x => !(byField.has(x.field) && byField.get(x.field).has(String(x.tag).trim().toLowerCase())));
     return { comics, removed };
   }
 
@@ -708,6 +721,23 @@ class Store {
 
   removeShelfTag(tag) {
     this.data.shelfTags = this.data.shelfTags.filter(t => t.toLowerCase() !== tag.toLowerCase());
+    this.save();
+  }
+
+  /** 左栏快捷标签：同一 tag+field 只留一条（不同字段可同名，如「作者A」与「标签A」）。 */
+  addPinTag(tag, field) {
+    const t = String(tag || '').trim();
+    if (!t || !META_FIELDS.includes(field)) return false;
+    if (this.isIgnoredTag(field, t)) return false;
+    if ((this.data.pinTags || []).some(x => x.field === field && String(x.tag).toLowerCase() === t.toLowerCase())) return false;
+    this.data.pinTags = [...(this.data.pinTags || []), { tag: t, field }];
+    this.save();
+    return true;
+  }
+
+  removePinTag(tag, field) {
+    this.data.pinTags = (this.data.pinTags || [])
+      .filter(x => !(x.field === field && String(x.tag).toLowerCase() === String(tag || '').toLowerCase()));
     this.save();
   }
 
