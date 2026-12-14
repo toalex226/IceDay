@@ -700,10 +700,13 @@ async function tryOneBase(raw, base, settings) {
   const wantId = idMatch ? idMatch[1] : '';
   if (wantId) {
     try {
-      const html = await requestHtml(base + '/album/' + wantId, base);
-      // 站点自己说「没有这部」（错误页）：不必再解析，直接按搜不到处理。
+      let html = await requestHtml(base + '/album/' + wantId, base);
+      // 匿名直连常被导到 album_missing：登录后才可见的作品也会这样，不能就此判「不存在」。
+      // 先用抓取窗口（带登录 Cookie）复核同一页，确认登录态也没有才当作作品不存在。
       if (isAlbumMissingPage(html)) {
-        throw softError(`站点上搜不到禁漫号 ${wantId}（站点返回作品不存在提示页），未填写作品名`);
+        const viaBrowser = await browserHtml(base + '/album/' + wantId);
+        if (viaBrowser && !isAlbumMissingPage(viaBrowser)) html = viaBrowser;
+        else throw softError(`站点上搜不到禁漫号 ${wantId}（站点返回作品不存在提示页），未填写作品名`);
       }
       // parse18ComicHtml 内部会校验「这页到底是不是作品详情页」：
       // 200 但只是镜像首页（换域名/路由失效）时会抛站点级错误，不再落到下面判成「搜不到」。
@@ -733,10 +736,13 @@ async function tryOneBase(raw, base, settings) {
   const searchUrl = base + (tpl.includes('{code}')
     ? tpl.replace(/\{code\}/g, encodeURIComponent(raw))
     : tpl + encodeURIComponent(raw));
-  const searchHtml = await requestHtml(searchUrl, base);
-  // 搜索页也被站点导到「作品不存在」页：同样是可信的搜不到，不是镜像故障。
+  let searchHtml = await requestHtml(searchUrl, base);
+  // 搜索页被导到 album_missing 时先登录复核：匿名看不到、登录能搜到的作品很常见，
+  // 直接判「不存在」会把这些作品全标进失败库（用户明明在抓取窗口里搜得到）。
   if (isAlbumMissingPage(searchHtml)) {
-    throw softError(wantId
+    const viaBrowser = await browserHtml(searchUrl);
+    if (viaBrowser && !isAlbumMissingPage(viaBrowser)) searchHtml = viaBrowser;
+    else throw softError(wantId
       ? `站点上搜不到禁漫号 ${wantId}（搜索页也提示作品不存在），未填写作品名`
       : '未找到对应作品，请检查禁漫号或站点地址');
   }
@@ -747,7 +753,13 @@ async function tryOneBase(raw, base, settings) {
     throw siteError(`站点地址 ${base} 的搜索页没有返回任何作品链接（镜像域名可能已更换或页面改版），请更新站点地址`, 502);
   }
   // 只有搜索结果里的禁漫号与目标完全一致才认；绝不拿「第一条结果」顶替，那正是失联作品被乱填名字的根源。
-  const hit = wantId ? (links.includes(wantId) ? wantId : '') : (links[0] || '');
+  let hit = wantId ? (links.includes(wantId) ? wantId : '') : (links[0] || '');
+  if (!hit && wantId && browserEnabled) {
+    // 匿名搜索结果里没有这个号：登录态可能才有（部分作品仅登录可见）。用抓取窗口复核一次。
+    const viaBrowser = await browserHtml(searchUrl);
+    const bLinks = viaBrowser ? [...viaBrowser.matchAll(/href=["'](?:https?:\/\/[^"']*?)?\/album\/(\d+)/gi)].map(m => m[1]) : [];
+    if (bLinks.includes(wantId)) { hit = wantId; searchHtml = viaBrowser; }
+  }
   if (!hit) {
     throw softError(wantId
       ? `站点上搜不到禁漫号 ${wantId}（站点地址或搜索路径可能已变更），未填写作品名`
@@ -1159,24 +1171,10 @@ async function fetchOnline(code, settings = {}, options = {}) {
   let meta = null;
   if (jmTask) {
     const jmReady = jmTask.promise.then(v => (v && (v.title || (v.tags || []).length)) ? { jm: v } : new Promise(() => {}));
-    // 登录失败跟站点无关，也没必要再等直连慢慢试完（账号错了直连就算通也少了字段）：
-    // 一旦兜底明确报「登录失败」，立刻停下并把这个原因交给用户。
-    // 例外：抓取窗口里的登录态是好的 —— 那就别让 Python 的账号问题阻断抓取。
-    const jmFail = jmTask.promise.then(v => {
-      const err = jmTask.getError ? jmTask.getError() : '';
-      if (v || !/登录失败/.test(err)) return new Promise(() => {});
-      const cached = browserLoginCache.value;
-      if (cached && cached.loggedIn) return new Promise(() => {});
-      return { loginError: err };
-    });
-    const winner = await Promise.race([directP.then(m => ({ meta: m })), jmReady, jmFail]);
-    if (winner.loginError) {
-      jmTask.cancel();
-      const err = new Error(winner.loginError
-        + '。请到「设置 → 禁漫账号」检查账号密码，或点「打开抓取窗口」在窗口里登录禁漫后再抓');
-      err.siteFailure = false;
-      throw err;
-    }
+    // 登录只是可选增强，不是抓取前提：jmcomic 登录失败不该让整部作品抓不到。
+    // 直连 / 抓取窗口（匿名或已登录 Cookie）继续跑，拿到什么就用什么；登录失败只记进
+    // lastBrowserError 供提示，不再中断这一部。jmTask 内部已缓存失败结论，不会每部重试。
+    const winner = await Promise.race([directP.then(m => ({ meta: m })), jmReady]);
     if (winner.jm) return winner.jm;
     meta = winner.meta;
     // 直连是匿名的：站点对未登录用户常常不显示作者 / 人物 / 原作。
