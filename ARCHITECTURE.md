@@ -43,7 +43,7 @@ IceDay 是**本地单机**漫画书库与阅读器，无账号、无云端、无
 ```
 start.bat / npm start
   └─ desktop/main.js
-       ├─ 单实例锁 requestSingleInstanceLock()
+       ├─ 单实例锁 requestSingleInstanceLock()（second-instance 先判 win 是否 isDestroyed，失效则重建；主窗口 closed 时把 win 置空，避免对已销毁对象调 focus/isMinimized 抛「Object has been destroyed」打崩主进程）
        ├─ server.start(0)  ── 创建 http 服务，绑定 127.0.0.1:<动态端口>
        │    └─ src/api.js#handle()   ── 所有 /api/* 请求
        ├─ BrowserWindow 加载 http://127.0.0.1:<port>
@@ -91,6 +91,7 @@ start.bat / npm start
   folders: [],         // 已添加书库：{ path, name, level, isDuplicates?, isFailed? }
   collections: [],     // 收藏夹，内置 default
   shelfTags: [],       // 左栏「我的标签」
+  pinTags: [],         // 左栏快捷入口：[{ tag, field }]，详情长按拖来，按字段筛作品
   ignoredTags: [],     // 无效标签库：[{ field, name, createdAt }]
   readerThemes: [],    // 阅读背景方案：[{ id, name, color, createdAt }]
   bookmarks: [],       // [{ id, comicId, page, reason, createdAt, updatedAt }]
@@ -154,8 +155,8 @@ start.bat / npm start
 | `hotkey*` | 见 `DEFAULT()` | 导入元数据、抓取、全屏、返回等快捷键，按 `e.code` 组合校验 |
 | `bookMode` | false | 书卷模式开关 |
 | `browserFetch` | true | 站点拦截时是否借软件内抓取窗口 |
-| `jmUser` / `jmPass` | '' / '' | 禁漫账号。填了就**以登录为前提抓取**（登录失败直接报错，不退回匿名抓）；密码存本机 `data/library.json`，`publicSettings()`/bootstrap 仍不下发、只回 `jmPassSet`，设置页改用 `GET /api/jm/account` 单独回填（输入框默认明文 + 小眼睛切换掩码） |
-| `harmonyDefaultOn` / `harmonyPass` / `harmonyPassType` | false / '' / 'pin' | 和谐模式默认开关、密码（`pin` 4–12 位数字；`gesture` 九宫格连线 `1-2-5-6`）；密码不下发 bootstrap，只回 `harmonyPassSet` / `harmonyPassType` |
+| `jmUser` / `jmPass` | '' / '' | 禁漫账号。**登录是可选增强、不是前提**：填了就带登录态抓（字段更全），登不上（VPN 不通 / 密码错 / 本机没 jmcomic）照常退回匿名 / 抓取窗口，不中断抓取，只在状态栏记一句本次未登录；`optionalJmLogin()` 预检失败不返回 400，`loginNote` 随批量状态回传。密码存本机 `data/library.json`，`publicSettings()`/bootstrap 仍不下发、只回 `jmPassSet`，设置页改用 `GET /api/jm/account` 单独回填（输入框默认明文 + 小眼睛切换掩码） |
+| `harmonyDefaultOn` / `harmonyPass` / `harmonyPassType` | false / '' / 'pin' | 和谐模式开关状态（**顶栏一键切换后写回，退出软件再进仍是上次状态**；设置页 checkbox 与顶栏开关共用此字段、双向同步）、密码（`pin` 4–12 位数字；`gesture` 九宫格连线 `1-2-5-6`）；密码不下发 bootstrap，只回 `harmonyPassSet` / `harmonyPassType` |
 | `harmonySecurityAnswers` / `harmonyExemptTags` | ['','',''] / [] | 三道预留密保答案（答对任一题才能设置/改密码，留空=保留原答案）；豁免标签命中任一元数据字段时该作品不模糊，接口派生 `harmonyExempt` |
 
 | `onlineMetadata` / `metadataProvider` / `metadataBaseUrl` / `metadataSearchPath` | 见 `DEFAULT()` | 在线元数据配置，站点地址可填多个 |
@@ -289,8 +290,11 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
    - 严格校验页面身份：首页冒充详情页、Cloudflare 验证页、站点错误页都不能串名；
    - 403/429 走 `browserHtml()`：优先软件内 `fetch-window`，回退外部 CDP；
    - **直连第一次失败就并行启动本地 jmcomic 兜底**（`startJmcomicFallback()`）：Node 只维护**一个常驻 worker**（`python jmcomic_fetch.py --serve`，stdin/stdout 逐行 JSON 收发），域名探测与登录各做一次，之后每部只发一个 API 请求（1~2 秒）；直连先拿到数据时 `cancel()` 只让 worker 丢弃还没开始的请求（`discard`），不杀进程、不丢登录态。**绝不用 `spawnSync`**——站点被墙时一次调用要几十秒，会把整个 Node 事件循环（含页面请求）堵住。worker 空闲 3 分钟自动退出，账号改了自动重启，同账号登录失败/环境不可用后不再每部都白等一分钟。Python 解释器按 `python → py → python3` 逐个尝试并记住能用的（桌面端 PATH 与终端不同，`python` 可能是 Microsoft Store 空壳）。脚本内部先并发探测 API 域名、按可达和快慢重排、关掉 jmcomic 的自动换域名（换来的列表常含失效地址），并给每个请求加 10 秒硬超时；stdin/stdout 两端都显式 UTF-8（Windows 管道默认 cp936 会让中文标题变乱码）；无 Python/jmcomic 时静默跳过；
-   - **登录态抓取**：设置里存了禁漫账号就把凭据通过环境变量（`ICEDAY_JM_USER/PASS`，不走命令行参数以免出现在进程列表）传给脚本，worker 启动时 `login_with_option_auth()` 登录一次，登录态 cookie 常驻在这个进程的客户端里，后续每部直接复用——以前每部单起进程要重新登录，几百部下来既慢又容易被站点当成异常。**登录失败不降级成匿名抓**：直接抛「禁漫登录失败：…」并在直连还没跑完时就短路，否则用户会拿到一份看起来成功、实际缺标签的数据。批量抓取与失败库重抓在开跑前用 `testJmLogin(settings, { reuse: true })` 预检：worker 已登录就复用，失败直接拦下整批。设置页「测试登录」走 `POST /api/jm/login-test`，会清掉上次结论、强制重登一次；
+   - **登录态抓取（可选增强）**：设置里存了禁漫账号就把凭据通过环境变量（`ICEDAY_JM_USER/PASS`，不走命令行参数以免出现在进程列表）传给脚本，worker 启动时 `login_with_option_auth()` 登录一次，登录态 cookie 常驻在这个进程的客户端里，后续每部直接复用——以前每部单起进程要重新登录，几百部下来既慢又容易被站点当成异常。**登录只是可选增强、不是抓取前提**：登不上（VPN 不通 / 密码错 / 本机没 jmcomic）不再抛错短路，也不拦下整批，照常退回匿名 / 抓取窗口继续抓，只在批量状态的 `loginNote` 与状态栏记一句「本次未登录、部分字段可能缺失」，账号或网络恢复后再抓一次补齐。批量与失败库重抓开跑前 `optionalJmLogin()` 预检失败也照常开跑（预检结论由 worker 短路缓存，不会每部重试登录）；单部抓取的 `jmFail` 竞速已移除，不再因登录失败中断整部。设置页「测试登录」走 `POST /api/jm/login-test`，会清掉上次结论、强制重登一次；
    - **浏览器通道登录态**（不依赖 Python）：`testJmLogin()` 先查软件内抓取窗口——`fetch-window.loginState()` 用页面上的登出入口（`sign/out`、`<a>登出</a>`）判定；读不到可靠页面痕迹时才看本机 session 的 **IPB 登录凭据 `ipb_member_id`（非 0）**（`judgeLoginCookie()`），`ipb_pass_hash` 只作佐证（登出后可能残留为 0）。**`igneous` / `avs` 是站点反爬签名 Cookie，匿名访问也会下发，绝不能当登录凭据**——早期把它们算进白名单，导致窗口未登录也报「登录态可用：已通过 Cookie 确认」。判定为已登录时返回 `{ ok, via:'browser', note }`，`note` 说明依据（页面/ Cookie），不再因为 `No module named 'jmcomic'` 报「登录失败」。直连是匿名的、站点不给未登录用户显示作者/人物/原作：直连结果缺作者且抓取窗口开着并已登录时，`browserDetailFor()` 用窗口再取一次详情页并 `mergeMeta()` 合并。Python 侧「没有 jmcomic / 没有 Python」归类为环境不可用（`code:'no_jmcomic'`），与「账号密码错」区分，提示用户改走抓取窗口登录；批量预检在浏览器登录态可用时不再被 Python 账号问题拦下；
+   - **album_missing 先用登录窗口复核**：匿名直连的作品页 / 搜索页被站点导到 `/error/album_missing` 时，旧版直接判「作品不存在」并 `softError` 标进失败库——但部分作品**仅登录可见**，用户在抓取窗口里明明搜得到却被误标（失败名单里连续多部同一句「搜索页也提示作品不存在」就是这么来的）。现在 `tryOneBase()` 在判不存在前先用 `browserHtml()`（抓取窗口登录态）复核同一页：登录页能拿到真实作品就解析返回，登录也确认 missing 才判不存在；匿名搜索结果里没有目标号时也用登录搜索页复核一次。复核才请求的窗口，搜得到的作品不再被误杀；
+   - **抓取窗口秒显**：窗口 `show:false` 创建后不再等 `ready-to-show`（那个事件要等远程站点首次绘制，VPN 慢 / Cloudflare 验证页下几秒到十几秒才触发，表现为「点了打开却半天弹不出窗口」），而是创建后立即 `showInactive()`，页面在已显示的窗口里继续加载；`ready-to-show` 仅作幂等兜底。
+   - **抓取窗口崩溃自愈**：VPN 切换 / 站点访问错误常让 Chromium 渲染进程崩溃，但 `BrowserWindow` 对象还在（`isDestroyed()=false`），旧版 `alive()` 只查这一项 → 状态报「已打开」、`open()` 复用坏窗口、`loadURL` 打在崩溃页面上没效果，用户卡在「显示已打开却打不开、无法重开」。现在 `alive()` 同时查 `webContents.isCrashed()`；`render-process-gone` / `crashed` 事件一崩就把 `win` 置空并关掉残留白窗口框架；`ensureWindow()` 每次先 `discardDeadWindow()` 回收崩溃/失联实例再决定复用还是新建。即使事件丢失，`open()` 也会因 `isCrashed()` 判死而重建。前端打开后回读一次真实状态纠正状态栏；
    - **登录测试必须有上界**：`testJmLogin()` 整体 40 秒封顶（浏览器通道读页面 ≈15s + Python 首次启动最长 60s，两条串起来原本能让人等到以为卡死）；`fetch-window.js` 里所有页面读取走 `jsEval(w, code, ms)`，因为站点被墙/卡在验证页时 Electron 的 `executeJavaScript` 会永不 resolve——`loginState()`、`peek()`、`fetchHtml()` 的轮询全部套上硬超时，`loadURL` 也用 `Promise.race` 封顶，否则一次网络卡死会把测试登录和整批抓取一起挂住；前端「测试登录」另有 45 秒 `AbortController` 兜底，并按秒显示已等时间、锁住按钮；
    - **字段完整度合并**：直连是静态 HTML，字段可能不全（典型是少作者、少人物/原作）。直连先返回时用 `isRichMeta()` 判一下（有作者且标签 ≥ 5 才算够全），不够就再等兜底最多 9 秒，用 `mergeMeta()` 取数组字段并集；不会让「先到但缺字段的那份」把更完整的 API 结果挡掉；
    - `cleanList()` 字符校验扩展为「中日文汉字 + 假名 + 拉丁字母」都算有效，避免纯平/片假名作者（如 `かろちー`）或日文汉字名字被当纯符号误过滤；
@@ -329,6 +333,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | 能力 | 入口 | 实现 |
 | --- | --- | --- |
 | 左栏「我的标签」快速添加 | `openTagPicker()` | `/api/shelf-tags`，5×10 网格、搜索；先按分类标签/作者/登场人物/原作切换类型（facets 四类），再搜索；默认单选，「批量选择」进入多选，「全选」按当前筛选结果全选/取消；大小写变体按原文精确区分 |
+| 详情页标签 → 左栏快捷入口 | 详情 chip 长按 0.4 秒拖到左栏「我的标签」 | `pinTags: [{tag, field}]`（field = tags/authors/characters/works）存顶层、`bootstrap` 下发；`POST/DELETE /api/pin-tags` 增删（按 tag+field 去重，不同字段可同名）；左栏 chip 带字段前缀、点击按对应 `tagField` 筛出所有作品（作者/人物/原作不走 tags），× 移除；拖重用自管 pointer（mousedown 长按 + mousemove 高亮 `#tagSection` + mouseup 落点），未长按需移动就取消以便 chip 正常点开搜索；无效标签登记/全库重清时同步清掉对应字段的 pin，避免死入口 |
 | 一键改名 | 标签库「一键修改」 | `/api/tags/rename` → `store.renameTag()`，全库按字段改名、大小写不敏感去重、保留目标写法，同步 shelfTags |
 | 无效标签库 | 标签库「无效标签」/ 设置页 / 详情删除标签时勾选 | `/api/ignored-tags` 支持 `names[]`，全库清理；写回拦截统一由全局 `ignoredTags` 负责（抓取收尾 `stripIgnoredFrom()`、手工/合集 `isIgnoredTag()`），**不再给每部作品抄一份 `excludedMeta`**；启动时 `compactExcludedMeta()` 清掉旧版冗余登记。详情/卡片/标签库/我的标签统一隐藏；`releaseIgnoredTag()` 解除。详情单颗 × / 合集 × / 编辑模式「删除选中」统一走 `askDeleteTagOptions()` 弹窗，勾选「标记为无效标签，并应用到全库其他作品」时改调 `markTagsIgnored()`；登记/解除/全库重清后都跑 `refreshBundleSnapshots()` 同步合集快照 |
 | 相关推荐 | 详情标签字段 `+` 弹窗 | `/api/tags/suggest` → `store.suggestTags()`，以本作其它字段为线索找相似作品，推荐目标字段值；点一下即添加 |
@@ -388,7 +393,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 | 方法 | 路径 | 主要参数 | 返回 / 副作用 |
 | --- | --- | --- | --- |
-| GET | `/api/bootstrap` | — | 书库树、收藏夹、shelfTags、ignoredTags、facets、user、settings、readerThemes、bookmarks、readerHabits、stats |
+| GET | `/api/bootstrap` | — | 书库树、收藏夹、shelfTags、pinTags（详情拖来的快捷入口）、ignoredTags、facets、user、settings、readerThemes、bookmarks、readerHabits、stats |
 | POST | `/api/flush` | — | 节流中的进度立即落盘；`{flushed}` |
 | GET | `/api/home` | `pool=<id,id,...>`、`recent=<条数>`、`random=<条数>` 可选 | `topRated / newlyAdded / favorites / random / recentTotal`；每行 `perRow` 本，`newlyAdded` 默认 4 行、`random` 默认 1 行（其余 1 行）；`recent` 按前端 `homeRecentRows` 行数请求，钳到 `recentTotal=可见未失联作品总数`，始终按 `addedAt` 降序；随机池缓存，仅刷新/换一批时换。首页「最近添加」右下角显示最后一部作品的入库时间（`YYYY-MM.DD`，本地时区）与「查看更多」，点击 `homeRecentRows += 2` 后**只把新增两行的卡片追加到 `#homeRecentGrid`、刷新 `#homeRecentFoot`**（不整页重绘，保留已解码封面/滚动位置/`content-visibility` 状态）；**返回前把本次显示作品与合集前 5 张成员封面排进高优缩略图预热队列**，避免滚动到附近时 `/thumb` 同步解码大图 |
 | GET | `/api/profile` | — | `user / favorites / reviews / stats` |
@@ -430,6 +435,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `cover` | `rotate?`, `mirror?`, `width?` | 封面方向（0/90/180/270 + 镜像）与编辑模式宽度（160–1200px，`null` 恢复默认）；前端所有封面处统一套用方向，宽度仅作用于详情封面 |
 | `refresh` | — | 重扫页数/章节/封面 |
 | `shelfTag` | `tag, remove?` | 作品级 shelfTags 增删 |
+| GET/POST/DELETE | `/api/pin-tags` | `tag, field` | 左栏快捷入口增删（详情长按拖来，按字段筛作品） |
 | `habit` | `habitId` | 本部阅读习惯；空串恢复默认 |
 | `fetch-metadata` | — | 单部抓取；成功后一键按作品名重命名本地文件夹（显示仅名称、目录为「作品名_禁漫号」），返回 `renameNote/codeNote/renamedFolder` |
 
@@ -535,6 +541,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | POST | `/api/browser/close` | — | 关闭抓取窗口 |
 | GET | `/api/metadata/batch-status` | — | 批量状态、速度、ETA、失败数、跳过数 |
 | POST | `/api/metadata/batch-fetch` | `scope?=pending\|failed\|all, ids?, includeManual?` | 启动批量抓取（all=重抓全库，合集成员按个体抓）；重复启动 409 |
+  - 前端重抓反馈：点「开始批量抓取 / 重抓失败作品」先即时写状态栏「正在检查禁漫登录态…（可选，登不上也会照常匿名抓取）」，登录预检（VPN 不通时最长 ~16 秒）期间不再静默；开跑后状态栏显示后端回传的 `loginNote`（本次是否未登录、为何），取消确认框复位状态栏。
 | POST | `/api/metadata/batch-cancel` | — | 请求取消，当前这部完成后停 |
 | POST | `/api/metadata/clipboard` | 见 `importFromClipboard()` | 读剪贴板 HTML，识别作品并写回 |
 | POST | `/api/metadata/import` | `id, html` | 粘贴页面 HTML 离线导入到指定作品 |
