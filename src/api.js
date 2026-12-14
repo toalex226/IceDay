@@ -15,6 +15,7 @@ const { recommend } = require('./recommend');
 const { thumbUrl, thumbPath, queueThumbs } = require('./thumbs');
 const { applyProxy, detectSystemProxy, detectProxyAuto, normalize: normalizeProxy, probe: probeProxy } = require('./proxy');
 const archive = require('./archive');
+const pluginManager = require('./plugin-manager');
 
 const previewRoots = new Set();
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
@@ -91,6 +92,14 @@ function publicSettings() {
   return s;
 }
 
+/** 软件背景图片固定存在 data/ 下，文件名只由后端生成，避免任意路径读写。 */
+function appBgImagePath() {
+  const name = String(store.settings.appBgImage || '');
+  if (!/^app-background\.[a-z0-9]{3,5}$/i.test(name)) return '';
+  const fp = path.join(APP_ROOT, 'data', name);
+  return isUnder(fp, path.join(APP_ROOT, 'data')) ? fp : '';
+}
+
 /** 和谐模式密码归一化：pin 只留 4–12 位数字；gesture 留 4–9 个不重复的 1–9 序列。非法返回空串。 */
 function normalizeHarmonyPass(raw, type) {
   const v = String(raw ?? '').trim();
@@ -117,6 +126,7 @@ function bootstrapPayload() {
         })),
         collections: collectionsPayload(),
         shelfTags: store.shelfTags,
+        pinTags: store.data.pinTags || [],
         ignoredTags: store.ignoredTags,
         facets: store.facets(),
         user: store.data.user,
@@ -140,75 +150,6 @@ function bootstrapPayload() {
   };
 }
 
-/** 批量抓取：只处理有禁漫号、且尚未从禁漫天堂抓取过的作品。 */
-const batchFetch = { running: false, total: 0, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0, bundled: 0, ignoredStripped: 0, refreshMissed: 0, errors: [], startedAt: '', startedMs: 0, aborted: '', canceled: false, cancelRequested: false, scope: 'pending', current: '', recent: [], prevFailed: [] };
-/** 用户自己打过标签的作品：以他的标签为准，批量抓取不再覆盖（单部「抓取元数据」仍可手动执行）。 */
-function manualTagged() {
-  return store.comics.filter(c => !c.lost && !c.inFailed && !c.inBundleId && c.code
-    && !c.metaFetchedAt && c.metaSource === 'manual' && (c.tags || []).length);
-}
-function batchPending() {
-  // 失联作品的文件夹已不存在；已归到失败栏的等用户处理完再说，不必重复抓。
-  // 合集成员也不批量抓：它们已在合集里整合，抓失败会同时挂进失败栏，状态反而乱。
-  // 自己打过标签的作品跳过：用户的标注优先，自动抓取会把网站标签写回来把这批标注冲掉。
-  // 例外：压缩包导入件虽然 metaSource=online，但 title 仍是纯禁漫号（补名失败），必须允许重抓补名。
-  const codeTitle = c => /^(?:JM)?[0-9]{4,9}$/i.test(String(c.title || '').trim());
-  return store.comics.filter(c => !c.lost && !c.inFailed && !c.inBundleId && c.code && !c.metaFetchedAt
-    && (c.metaSource !== 'online' || codeTitle(c))
-    && !(c.metaSource === 'manual' && (c.tags || []).length));
-}
-/** 失败库里可重抓的作品：含被软件错误（站点地址失效等）误标的，只要有禁漫号就能重抓。 */
-function batchFailedTargets() {
-  return store.comics.filter(c => c.inFailed && !c.lost && c.code);
-}
-/** 「自己打过标签」的作品：自动抓取默认不覆盖用户的标注。 */
-function manualTaggedAny() {
-  return store.comics.filter(c => !c.lost && !c.inFailed && !c.isBundle && c.code
-    && !c.metaFetchedAt && c.metaSource === 'manual' && (c.tags || []).length);
-}
-/**
- * 重抓全库：所有有禁漫号的作品，包括已经抓过的、以及合集里的成员。
- * 合集只是「把几部作品合并显示」的虚拟记录，成员始终是各自独立的作品，
- * 所以这里不会跳过 inBundleId，也不会动合集记录本身（bundle 没有禁漫号，天然被排除）。
- * 失败库里的作品走「抓取失败库里的作品」那条路，不混在这里。
- * @param {boolean} includeManual 是否连用户手工标注过的作品一起覆写（默认跳过，保护用户标注）
- */
-function batchAllTargets(includeManual = false) {
-  // 检视库里的重复件不动：那是等用户自己处置的候选，刷新标签没有意义。
-  return store.comics.filter(c => !c.lost && !c.inFailed && !c.isBundle && !c.inDuplicates && c.code
-    && (includeManual || !(c.metaSource === 'manual' && (c.tags || []).length)));
-}
-function batchStatus() {
-  // 实时速度/预计剩余：让用户看清「在动、还要多久」，不再只看到停滞的数字。
-  const elapsedMs = batchFetch.running && batchFetch.startedMs ? Date.now() - batchFetch.startedMs : 0;
-  const speed = elapsedMs > 2000 && batchFetch.done ? batchFetch.done / (elapsedMs / 1000) : 0;
-  const remaining = speed > 0 && batchFetch.total > batchFetch.done
-    ? Math.ceil((batchFetch.total - batchFetch.done) / speed) : 0;
-  return {
-    running: batchFetch.running, total: batchFetch.total, done: batchFetch.done,
-    updated: batchFetch.updated, failed: batchFetch.failed,
-    markedFailed: batchFetch.markedFailed,
-    returnedToFailed: batchFetch.returnedToFailed || 0,
-    bundled: batchFetch.bundled || 0,
-    errors: batchFetch.errors.slice(-5), startedAt: batchFetch.startedAt,
-    aborted: batchFetch.aborted || '', canceled: batchFetch.canceled,
-    scope: batchFetch.scope || 'pending',
-    purged: batchFetch.purged || 0,
-    current: batchFetch.current || '', recent: batchFetch.recent.slice(-6),
-    elapsedMs, speed: Number(speed.toFixed(2)), etaSec: remaining,
-    pending: batchPending().length, failedPending: batchFailedTargets().length, listFile: FAILED_LIST_FILE,
-    // 重抓全库：可重抓数量 + 因「手动静止标注」默认跳过的数量
-    allPending: batchAllTargets(false).length,
-    allPendingWithManual: batchAllTargets(true).length,
-    // 本次重抓顺手清掉的无效标签条数 / 重抓全库时这次没抓到、保留原数据的部数
-    ignoredStripped: batchFetch.ignoredStripped || 0,
-    refreshMissed: batchFetch.refreshMissed || 0,
-    // 自己打过标签、被批量抓取跳过的数量：让用户知道「这部没抓」是有意的
-    manualSkipped: manualTagged().length,
-    // 左栏徽标读的是启动时的 boot 快照，抓取中失败数会变；随进度一起回传，前端实时同步。
-    failedCount: store.comics.filter(c => c.inFailed).length
-  };
-}
 /**
  * 抓取结果落库：先合并字段，再立刻按「无效标签库」清理这一部作品。
  * 所有抓取入口（批量重抓、单部抓取、压缩包导入、HTML/剪贴板导入）都走这里，
@@ -217,35 +158,9 @@ function batchStatus() {
 function applyFetched(comic, meta, source, options = { replaceLists: true }) {
   applyMetadata(comic, meta, source, options);
   const removed = store.stripIgnoredFrom(comic);
-  if (removed) batchFetch.ignoredStripped = (batchFetch.ignoredStripped || 0) + removed;
+  // 批量插件通过 onIgnored 自己记数；主程序里不再保留批量抓取状态。
+  if (removed && typeof options.onIgnored === 'function') options.onIgnored(removed);
   return comic;
-}
-
-function startBatch(targets, scope = 'pending', extra = {}) {
-  Object.assign(batchFetch, {
-    running: true, total: targets.length, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0, bundled: 0,
-    ignoredStripped: 0, refreshMissed: 0,
-    purged: 0, errors: [], startedAt: nowISO(), startedMs: Date.now(), aborted: '', canceled: false, cancelRequested: false,
-    scope, current: '', recent: [],
-    // 失败库重抓：记住这些作品原本的失败原因，中途断网/取消时原样放回失败库。
-    prevFailed: Array.isArray(extra.prevFailed) ? extra.prevFailed : []
-  });
-  runBatchFetch(targets).catch(e => {
-    batchFetch.running = false;
-    batchFetch.errors.push({ error: e.message || '批量抓取异常' });
-  });
-  return { started: true, total: targets.length, scope };
-}
-/** 只重抓失败库里指定的作品（缺省为全部）：先清标记，再抓这一批，不掺入全库待抓取件。 */
-function startFailedRetry(ids) {
-  const allFailed = batchFailedTargets();
-  const want = new Set((Array.isArray(ids) && ids.length ? ids : allFailed.map(c => c.id)).map(String));
-  const targets = allFailed.filter(c => want.has(String(c.id)));
-  if (!targets.length) return { started: false, total: 0, scope: 'failed', message: '失败库里没有可重抓的作品' };
-  // 先记下原失败原因：restoreFailed 会清掉 failedReason，中途中断时靠它原样打回失败库。
-  const prevFailed = targets.map(c => ({ id: c.id, reason: c.failedReason || '抓取失败' }));
-  const r = restoreFailed(targets.map(c => c.id));
-  return { ...startBatch(targets, 'failed', { prevFailed }), restored: r.restored.length };
 }
 
 /**
@@ -306,180 +221,6 @@ function renameComicFolderToTitle(c, title) {
     console.error('重命名文件夹失败（元数据已保存）', c.id, e.message);
     return false;
   }
-}
-
-async function runBatchFetch(targets) {
-  let consecutiveNotFound = 0;  // 连续「搜不到禁漫号」计数：站点坏掉时整批都会这样
-  let consecutiveError = 0;     // 连续「其它错误」计数：断网/代理挂掉常以非 404 的形式出现，也要能熔断
-  let nextProbeAt = 5;           // 连续失败到这个数就做一次站点复核，之后每 15 部复核一次
-  // 本轮已归入失败栏、但还没经过「站点复核」确认的 id：只有这些才在站点级故障/断网时撤销。
-  // 断网不该把一部「真下架」的作品重新变回待抓取，否则下次又白抓一遍。
-  let unverifiedMarked = [];
-  let siteConfirmed = false;     // 本轮探针确认过站点在线：确认后的「搜不到」可信，断网时不再撤销
-  const succeeded = new Set();   // 本轮抓成功的 id：失败库重抓回滚时据此跳过
-  // 探针候选：库里最近抓成功过的作品。连续「搜不到」时拿它们复核一次，
-  // 就能分清「这几部真下架了」还是「站点地址失效/改版」——不然会永远卡在开头几部不存在的作品上。
-  const probeCodes = store.comics
-    .filter(c => c.code && c.metaFetchedAt && !c.lost && !c.inFailed)
-    .sort((a, b) => String(b.metaFetchedAt || '').localeCompare(String(a.metaFetchedAt || '')))
-    .slice(0, 3).map(c => c.code);
-  const siteAlive = async () => {
-    for (const code of probeCodes) {
-      try { if (await fetchOnline(code, store.settings, { strict: true, force: true })) return true; }
-      catch (_) { /* 这一个探针也被下架了，换下一个 */ }
-    }
-    return false;
-  };
-  let lastSaveAt = Date.now();
-  // 3MB 的 library.json 每部全量重写是主要卡顿源；改为按时间合并落盘，结束/中止时兜底强写。
-  const flush = force => {
-    if (force || Date.now() - lastSaveAt >= 1500) { store.save(); lastSaveAt = Date.now(); }
-  };
-  /**
-   * 站点级故障（断网、梯子断线、地址失效）时撤销「未确认」的失败标记。
-   * 只有本轮还没跑过站点复核时才撤：复核过了就说明这些「搜不到」是站点正常响应得出的结论，
-   * 保留在失败库里更符合事实 —— 否则一断网就把真下架的作品放回待抓取，下次还得重抓一遍。
-   */
-  const dropUnverified = () => {
-    if (!unverifiedMarked.length) return 0;
-    let n = 0;
-    if (!siteConfirmed) {
-      try { n = restoreFailed(unverifiedMarked).restored.length; } catch (e) { console.error('撤销误标失败', e.message); }
-      batchFetch.markedFailed = Math.max(0, (batchFetch.markedFailed || 0) - n);
-    }
-    unverifiedMarked = [];
-    return n;
-  };
-  /**
-   * 失败库重抓被断网/取消打断时，把还没抓成功的作品原样打回失败库。
-   * 重抓开始时已清掉标记，若不回滚，它们会漂回待抓取列表，下次批量抓取又要从头抓一遍。
-   */
-  const rollbackFailedRetry = () => {
-    const prev = new Map((batchFetch.prevFailed || []).map(p => [String(p.id), p.reason]));
-    if (!prev.size) return 0;
-    let back = 0;
-    for (const c of targets) {
-      if (succeeded.has(String(c.id))) continue;   // 抓成功了的不回滚
-      const reason = prev.get(String(c.id));
-      if (reason === undefined || c.inFailed) continue;
-      try { markFailed([c.id], reason, { deferred: true }); back++; } catch (e) { console.error('回滚失败库重抓失败', e.message); }
-    }
-    batchFetch.returnedToFailed = back;
-    return back;
-  };
-  const finish = () => {
-    batchFetch.current = ''; batchFetch.running = false;
-    // 抓取会把网站标签重新写进作品（新记录没有旧版逐部排除登记），收尾统一清一次。
-    const p = store.purgeIgnoredAll();
-    batchFetch.purged = p.removed;
-    flush(true);
-    // 失败标记在循环里是延迟落盘的（逐部写 3MB 太慢），收尾统一重写失败名单，保证文件与内存一致。
-    try { writeFailureList(); } catch (e) { console.error('重写失败名单出错', e.message); }
-    // 借浏览器抓过页面的，收尾关掉抓取窗口与常驻标签，不给用户留垃圾窗口。
-    try { require('./fetch-window').close(); } catch (_) { /* 没用内置窗口 */ }
-    try { require('./browser-cdp').releaseWorker(); } catch (_) { /* 没用调试端口通道 */ }
-  };
-  for (const c of targets) {
-    // 每部之间检查一次取消请求：不打断正在进行的单个请求，但不会再抓下一部。
-    if (batchFetch.cancelRequested) {
-      batchFetch.canceled = true;
-      batchFetch.aborted = '已手动取消';
-      rollbackFailedRetry();
-      finish();
-      return;
-    }
-    const label = c.title || c.folderName || c.code;
-    batchFetch.current = `${label}（${c.code}）`;
-    const startedMs = Date.now();
-    try {
-      const remote = await fetchOnline(c.code, store.settings, { strict: true, force: true, batch: true });
-      if (!remote) throw new Error('未解析到作品信息');
-      applyFetched(c, remote, 'online', { replaceLists: true });
-      c.metaFetchedAt = nowISO(); // 标记为已抓取，批量抓取据此跳过，手工编辑来源后也不重复抓
-      if (remote.publishDate) c.publishDate = remote.publishDate;
-      if (remote.code) c.code = remote.code;
-      // 失败库重抓 / 压缩包导入件成功后，把本地文件夹重命名为抓到的作品名。
-      // 失败库重抓 / 压缩包导入件成功后改名。重抓全库不动文件夹：成员文件夹一旦改名，
-      // 合集/收藏里记着的路径就对不上，而这次本来只想补标签。
-      if (batchFetch.scope !== 'all' && (batchFetch.scope === 'failed' || c.archiveImported) && remote.title) {
-        const renamed = renameComicFolderToTitle(c, remote.title);
-        if (renamed) {
-          c.archiveImported = true;
-          // 界面只显示作品名（不带禁漫号），磁盘文件夹才是「作品名_禁漫号」。
-          c.title = displayTitleOf(remote.title, c.code) || c.title;
-        }
-      }
-      batchFetch.updated++;
-      succeeded.add(String(c.id));
-      consecutiveNotFound = 0;    // 有一部成功，说明站点是通的
-      // 站点把旧编号跳到新编号时说明一句，避免用户以为抓错了作品。
-      const reNote = remote.redirectedFrom && remote.albumId ? `（站点已改号：${remote.redirectedFrom} → ${remote.albumId}）` : '';
-      batchFetch.recent.push({ ok: true, title: label, code: c.code, ms: Date.now() - startedMs, detail: (remote.title || '已抓到字段') + reNote });
-    } catch (e) {
-      batchFetch.failed++;
-      const err = e.message || '抓取失败';
-      batchFetch.errors.push({ id: c.id, title: c.title || c.folderName, code: c.code, error: err });
-      batchFetch.recent.push({ ok: false, title: label, code: c.code, ms: Date.now() - startedMs, detail: err });
-      const siteLevel = !!e.siteFailure || /HTTP 403|请求超时|被拦截|站点暂不可达|Cloudflare|触发了验证|不是作品页|没有返回任何作品链接|网络不可用/i.test(err);
-      const notFound = /搜不到禁漫号|没有禁漫号.*详情页/i.test(err);
-      // 站点本身不可达（403 / 超时 / 断网 / 验证页）：这不是作品不存在，撤销未确认的标记并中止整批。
-      if (siteLevel) {
-        const dropped = dropUnverified();
-        const back = rollbackFailedRetry();
-        const netDown = /网络|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|fetch failed|请求超时|不可达/i.test(err);
-        batchFetch.aborted = netDown
-          ? `网络中断（或站点暂时不可达），已停止本次抓取：${err.slice(0, 120)}。已抓到并保存的部分都保留，没抓到的作品仍在待抓取列表，网络恢复后再点「开始批量抓取」会从中断处继续。`
-            + (dropped ? `另有 ${dropped} 部因站点中断尚未确认的失败件已放回待抓取列表。` : '')
-            + (back ? `本次从「抓取失败库」重抓的 ${back} 部未完成，已原样放回失败库。` : '')
-          : err;
-        finish();
-        return;
-      }
-      if (notFound) { consecutiveNotFound++; consecutiveError = 0; }
-      else { consecutiveNotFound = 0; consecutiveError++; }
-      // 连续多部「搜不到」时不再盲目中止：先拿库里抓成功过的作品探一次。
-      // 探针通 → 站点没问题，这几部就是真不存在，记入失败库后继续往后抓（否则永远突破不了）；
-      // 探针也不通 → 才是站点地址失效/改版/断网，撤销本次标记并停止。
-      // 复核是周期性的：首次 5 部，之后每连续 15 部一次 —— 长批次跑到一半站点被限流也能及时停下。
-      // 「其它错误」（断网时常见）连续 3 部就复核一次，避免一路把整库都标成失败。
-      const probeDue = (notFound && consecutiveNotFound >= nextProbeAt) || (!notFound && consecutiveError >= 3);
-      if (probeDue) {
-        if (await siteAlive()) {
-          consecutiveNotFound = 0;
-          consecutiveError = 0;
-          nextProbeAt = 15;
-          siteConfirmed = true;
-          // 站点确认在线：这些「搜不到」是站点正常响应得出的结论，固化进失败库，后面断网也不再撤销。
-          unverifiedMarked = [];
-          batchFetch.recent.push({ ok: true, title: '站点复核', code: '', ms: 0,
-            detail: '已抓成功的作品复核通过：站点可访问，连续失败的作品按「不存在」记入失败库，继续往后抓' });
-        } else {
-          const streak = notFound ? `最近 ${consecutiveNotFound} 部都提示「站点上搜不到禁漫号」` : `最近 ${consecutiveError} 部连续抓取失败`;
-          dropUnverified();
-          rollbackFailedRetry();
-          batchFetch.aborted = `连续抓取失败（${streak}），且用库里已抓成功的作品复核也不通，判断为网络中断、站点地址失效或页面改版，已停止。网络/站点恢复后（或在「设置 → 站点地址」换成浏览器能打开的域名）再点「开始批量抓取」即可。`;
-          finish();
-          return;
-        }
-      }
-      // 单部确实找不到：只打标记归到左栏「抓取失败库」，文件夹留在原书库；名单收尾时统一重写。
-      // 重抓全库例外：这些作品原本抓得好好的，这次没抓到就保留原数据（临时改版/限流很常见），
-      // 不能因为一次重抓把整库打进失败栏；只计数，让用户知道有几部没刷新成功。
-      if (batchFetch.scope === 'all') {
-        batchFetch.refreshMissed = (batchFetch.refreshMissed || 0) + 1;
-      } else {
-        try {
-          const r = markFailed([c.id], err, { deferred: true });
-          batchFetch.markedFailed += r.marked.length;
-          unverifiedMarked.push(c.id);
-        } catch (markErr) { console.error('归类失败件失败', markErr.message); }
-      }
-    }
-    batchFetch.done++;
-    if (batchFetch.recent.length > 12) batchFetch.recent = batchFetch.recent.slice(-12);
-    flush(); // 合并落盘：中途退出最多丢 1.5 秒内的进度，结束时会强写一次
-  }
-  finish();
 }
 
 /**
@@ -1145,6 +886,38 @@ async function handle(req, res, u) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
   const body = method === 'POST' || method === 'PATCH' || method === 'PUT' ? await readBody(req) : {};
+
+  /* ---------------- 额外功能插件包 ---------------- */
+  if (p === '/api/plugins' && method === 'GET') {
+    return sendJson(res, 200, pluginManager.status());
+  }
+  if (p === '/api/plugins/extra-fetch/install' && method === 'POST') {
+    try { return sendJson(res, 200, await pluginManager.install()); }
+    catch (e) { return sendJson(res, 502, { error: e.message || '插件安装失败' }); }
+  }
+  if (p === '/api/plugins/extra-fetch' && method === 'DELETE') {
+    try { return sendJson(res, 200, pluginManager.uninstall()); }
+    catch (e) { return sendJson(res, 500, { error: e.message || '插件删除失败' }); }
+  }
+  if (p === '/api/plugins/extra-fetch/asset' && method === 'GET') {
+    const name = String(u.searchParams.get('file') || '');
+    const buf = pluginManager.asset(name);
+    if (!buf) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, {
+      'Content-Type': name.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8',
+      'Content-Length': buf.length, 'Cache-Control': 'no-cache'
+    });
+    return res.end(buf);
+  }
+  // 批量抓取 / 失败重抓接口由插件提供：没装插件就明确 404，不再有隐藏入口。
+  if (p.startsWith('/api/metadata/batch-') || p === '/api/failed/retry') {
+    const plugin = pluginManager.handler();
+    if (!plugin || typeof plugin.handle !== 'function') {
+      return sendJson(res, 404, { error: '批量抓取 / 自动抓取插件未安装，请在「额外设置」里安装插件包' });
+    }
+    const out = await plugin.handle(req, res, u, body);
+    if (out) return out;
+  }
 
   if (p === '/api/bootstrap' && method === 'GET') {
     return sendJson(res, 200, bootstrapPayload());
@@ -2350,6 +2123,21 @@ async function handle(req, res, u) {
     return sendJson(res, 200, { shelfTags: store.shelfTags });
   }
 
+  // 左栏快捷标签：从详情页长按拖来，记住字段，点击按对应字段筛出所有作品。
+  if (p === '/api/pin-tags' && method === 'POST') {
+    const tag = String(body.tag || '').trim();
+    const field = String(body.field || '').trim();
+    if (!tag || !['tags', 'authors', 'characters', 'works'].includes(field)) {
+      return sendJson(res, 400, { error: '标签或字段无效' });
+    }
+    const added = store.addPinTag(tag, field);
+    return sendJson(res, 200, { pinTags: store.data.pinTags || [], added });
+  }
+  if (p === '/api/pin-tags' && method === 'DELETE') {
+    store.removePinTag(u.searchParams.get('tag') || '', u.searchParams.get('field') || '');
+    return sendJson(res, 200, { pinTags: store.data.pinTags || [] });
+  }
+
   // 无效标签库：加一条（或批量 names）→ 立刻按字段把全库同名字段值清掉，并记住排除，抓取不会写回。
   if (p === '/api/ignored-tags' && method === 'POST') {
     const field = String(body.field || '').trim();
@@ -2462,6 +2250,16 @@ async function handle(req, res, u) {
       body.autoReadInterval = Math.round(n);
     }
     if ('historyLimit' in body) body.historyLimit = clampHistoryLimit(body.historyLimit);
+    // 软件背景：只允许三种模式与合法 hex 颜色；图片由专用接口写入，设置里只保存文件名。
+    if ('appBgMode' in body) {
+      if (!['default', 'color', 'image'].includes(body.appBgMode)) return sendJson(res, 400, { error: '软件背景模式无效' });
+      body.appBgMode = String(body.appBgMode);
+    }
+    if ('appBgColor' in body) {
+      const c = String(body.appBgColor || '').trim();
+      if (!/^#[0-9a-f]{6}$/i.test(c)) return sendJson(res, 400, { error: '背景颜色格式应为 #RRGGBB' });
+      body.appBgColor = c.toLowerCase();
+    }
     // 禁漫账号：密码会回填到设置页（本机应用，密码本来就明文存本机），
     // 空密码仍当「没改」处理，只有显式 clearJmPass 才清空。
     if ('jmUser' in body) body.jmUser = String(body.jmUser || '').trim().slice(0, 80);
@@ -2510,6 +2308,46 @@ async function handle(req, res, u) {
     return sendJson(res, 200, { settings: publicSettings() });
   }
 
+  /* ---------- 软件背景图片：选择 / 读取 / 清除 ---------- */
+  if (p === '/api/settings/bg-image' && method === 'POST') {
+    const picked = await pickDialog('image');
+    if (picked.canceled || !picked.path) return sendJson(res, 200, { canceled: true });
+    const ext = path.extname(picked.path).toLowerCase();
+    if (!MIME[ext] || !['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif'].includes(ext)) {
+      return sendJson(res, 400, { error: '请选择 jpg / png / webp / gif / bmp / avif 图片' });
+    }
+    let size = 0;
+    try { size = fs.statSync(picked.path).size; } catch (_) { return sendJson(res, 400, { error: '无法读取该图片' }); }
+    if (size > 20 * 1024 * 1024) return sendJson(res, 400, { error: '图片超过 20MB，请换一张小一些的' });
+    const name = `app-background${ext === '.jpeg' ? '.jpg' : ext}`;
+    const dest = path.join(APP_ROOT, 'data', name);
+    try {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(picked.path, dest);
+    } catch (e) { return sendJson(res, 500, { error: '保存背景图片失败：' + e.message }); }
+    store.settings.appBgImage = name;
+    store.settings.appBgMode = 'image';
+    store.save();
+    return sendJson(res, 200, { canceled: false, image: name, settings: publicSettings() });
+  }
+  if (p === '/api/settings/bg-image' && method === 'GET') {
+    const fp = appBgImagePath();
+    if (!fp || !fs.existsSync(fp)) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(fp).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': 'no-cache'
+    });
+    return fs.createReadStream(fp).pipe(res);
+  }
+  if (p === '/api/settings/bg-image' && method === 'DELETE') {
+    const fp = appBgImagePath();
+    if (fp) { try { fs.unlinkSync(fp); } catch (_) {} }
+    store.settings.appBgImage = '';
+    if (store.settings.appBgMode === 'image') store.settings.appBgMode = 'default';
+    store.save();
+    return sendJson(res, 200, { settings: publicSettings() });
+  }
+
   // 和谐模式密码校验：密码只留本机，前端拿不到明文，只能把输入送回来比对。
   if (p === '/api/harmony/verify' && method === 'POST') {
     const saved = String(store.settings.harmonyPass || '');
@@ -2552,10 +2390,6 @@ async function handle(req, res, u) {
     return sendJson(res, 200, { user: store.data.user });
   }
 
-  if (p === '/api/metadata/batch-status' && method === 'GET') {
-    return sendJson(res, 200, batchStatus());
-  }
-
   // 浏览器抓取通道：站点被 Cloudflare 挡住时，在软件内开一个抓取窗口取页面。
   if (p === '/api/browser/status' && method === 'GET') {
     let mod = null, cdp = null;
@@ -2596,56 +2430,6 @@ async function handle(req, res, u) {
     catch (e) { return sendJson(res, 200, { closed: false, error: e.message }); }
   }
 
-  if (p === '/api/metadata/batch-fetch' && method === 'POST') {
-    if (batchFetch.running) return sendJson(res, 409, { error: '批量抓取正在进行中' });
-    // 配了禁漫账号就以登录为前提：开跑前先登录一次，失败直接拦下。
-    // 否则密码错/账号被封会让几千部逐一失败，用户只看到「一直在跑、一部都没成」。
-    if (store.settings.jmUser && store.settings.jmPass) {
-      // reuse：worker 已经登录着就直接复用，不为了「预检」把登录态扔掉重新登录一次。
-      const lg = await testJmLogin(store.settings, { reuse: true });
-      // 原因原样交给用户：可能是账号密码错，也可能是本机没装 jmcomic —— 后者跟密码无关，
-      // 拼一句「禁漫登录失败」会把人引到错误的方向。
-      if (!lg || !lg.ok) return sendJson(res, 400, { error: (lg && lg.loginError) || '禁漫登录态不可用，原因未知', code: (lg && lg.code) || '' });
-    }
-    // scope=failed：只抓失败库里的作品（含软件错误误标的），先清标记再抓这一批，不掺入全库待抓取件。
-    if (body.scope === 'failed') return sendJson(res, 200, startFailedRetry(body.ids));
-    // scope=all：重抓全库（含已抓取过的、合集成员），用于修「以前抓少了标签」的作品。
-    // 合集成员单独抓、不碰合集记录本身；批量抓失败时保留原数据，不会把好作品打进失败库。
-    if (body.scope === 'all') {
-      const targets = batchAllTargets(!!body.includeManual);
-      if (!targets.length) {
-        return sendJson(res, 200, {
-          started: false, total: 0, scope: 'all',
-          message: '没有可重抓的作品（没有禁漫号、失联、失败库里的作品都跳过；手动标注的默认也跳过）'
-        });
-      }
-      return sendJson(res, 200, startBatch(targets, 'all'));
-    }
-    const targets = batchPending();
-    if (!targets.length) return sendJson(res, 200, { started: false, total: 0, scope: 'pending', message: '没有需要抓取的作品（已抓取过的、以及你自己打过标签的都自动跳过）' });
-    return sendJson(res, 200, startBatch(targets));
-  }
-
-  // 失败栏一键重抓：只抓失败库里的作品，先清掉 inFailed 标记再重抓这一批。
-  // 换好站点地址后点它即可，不必先手动「全部移出失败栏」再回设置页。
-  if (p === '/api/failed/retry' && method === 'POST') {
-    if (batchFetch.running) return sendJson(res, 409, { error: '批量抓取正在进行中，请稍候' });
-    if (store.settings.jmUser && store.settings.jmPass) {
-      // reuse：worker 已经登录着就直接复用，不为了「预检」把登录态扔掉重新登录一次。
-      const lg = await testJmLogin(store.settings, { reuse: true });
-      // 原因原样交给用户：可能是账号密码错，也可能是本机没装 jmcomic —— 后者跟密码无关，
-      // 拼一句「禁漫登录失败」会把人引到错误的方向。
-      if (!lg || !lg.ok) return sendJson(res, 400, { error: (lg && lg.loginError) || '禁漫登录态不可用，原因未知', code: (lg && lg.code) || '' });
-    }
-    return sendJson(res, 200, startFailedRetry(body.ids));
-  }
-
-  if (p === '/api/metadata/batch-cancel' && method === 'POST') {
-    if (!batchFetch.running) return sendJson(res, 200, { canceled: false, message: '当前没有正在进行的批量抓取' });
-    batchFetch.cancelRequested = true;
-    return sendJson(res, 200, { canceled: true, message: '已请求取消，当前这一部抓完后即停止' });
-  }
-
   // 剪贴板导入：浏览器复制页面 → 软件自动认出作品并写回，不经过网络，不受 Cloudflare 影响。
   if (p === '/api/metadata/clipboard' && method === 'POST') {
     return sendJson(res, 200, importFromClipboard(body));
@@ -2671,10 +2455,15 @@ async function pickDialog(kind) {
   if (!el.dialog) return { error: '系统文件夹选择器仅在桌面客户端可用' };
   const opts = kind === 'folder'
     ? { title: '选择本地书库文件夹', buttonLabel: '选择文件夹', properties: ['openDirectory'] }
-    : {
-        title: '打开本地文件', buttonLabel: '打开', properties: ['openFile'],
-        filters: [{ name: '漫画文件', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'cbz', 'cbr', 'cb7', 'epub', 'zip'] }, { name: '所有文件', extensions: ['*'] }]
-      };
+    : kind === 'image'
+      ? {
+          title: '选择软件背景图片', buttonLabel: '用作背景', properties: ['openFile'],
+          filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'] }, { name: '所有文件', extensions: ['*'] }]
+        }
+      : {
+          title: '打开本地文件', buttonLabel: '打开', properties: ['openFile'],
+          filters: [{ name: '漫画文件', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'cbz', 'cbr', 'cb7', 'epub', 'zip'] }, { name: '所有文件', extensions: ['*'] }]
+        };
   const win = el.BrowserWindow?.getAllWindows?.()[0];
   const r = win ? await el.dialog.showOpenDialog(win, opts) : await el.dialog.showOpenDialog(opts);
   if (r.canceled || !r.filePaths?.length) return { canceled: true, path: '' };
@@ -2779,4 +2568,8 @@ function serveThumb(res, u) {
   fs.createReadStream(fp).pipe(res);
 }
 
-module.exports = { handle, serveMedia, serveThumb };
+module.exports = {
+  handle, serveMedia, serveThumb,
+  // 插件通过这里复用主程序共用的底层能力，避免复制文件夹改名/元数据写回逻辑。
+  helpers: { applyFetched, renameComicFolderToTitle, displayTitleOf, testJmLogin, fetchOnline }
+};
