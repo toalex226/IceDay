@@ -66,7 +66,7 @@ const state = {
   recBatches: {}, // { [comicId]: { batch:number, pool:Array, items:Array } }
   recPenalty: {}, // { [comicId]: string[] } 从来源批次带过来的「已见未选」作品，本批 -10
   recVisited: [], // 最近进入过的详情 id 栈，用于阻止返回时把已访问批次重新洗牌
-  backStack: [], restoreScroll: 0, reviewDraft: '', reviewDraftFor: '', pageMemory: {}, pendingResume: null,
+  backStack: [], restoreScroll: 0, scrollMemory: {}, reviewDraft: '', reviewDraftFor: '', pageMemory: {}, pendingResume: null,
   recReading: null, recLast: null, recReturn: null,
   leavingDetailGuard: null,
   showAllTags: false, sidebar: false, expanded: { library: true, favorites: true },
@@ -80,6 +80,8 @@ const state = {
   // 和谐模式：null=尚未初始化，首次 bootstrap 时按设置里的「默认打开」决定；之后只改界面态，不被后续 bootstrap 重置。
   harmony: null,
   harmonySettingCat: 'security', // 设置页左侧分区当前选中项（默认落在安全设置，方便找到和谐模式）
+  plugin: null, // 额外功能插件包状态：未安装时批量/自动抓取入口都不显示
+  extraFetchLoaded: false,
   bundleDraft: null // 制作编辑弹窗的暂存选择
 };
 /** 标签搜索可指定的字段；key 与后端 TAG_FIELD_KEYS 一致。 */
@@ -169,9 +171,16 @@ async function toggleHarmony() {
     const ok = await askHarmonyPass(next ? '进入和谐模式' : '退出和谐模式');
     if (!ok) return;
   }
+  // 开关状态持久化：写回设置后，退出软件再进来仍是上次的状态。只存布尔，密码仍留本机。
+  try {
+    await api('/api/settings', { method: 'POST', body: { harmonyDefaultOn: next } });
+  } catch (e) {
+    return toast('保存和谐模式状态失败：' + (e.message || '未知错误'));
+  }
+  if (state.boot?.settings) state.boot.settings.harmonyDefaultOn = next;
   state.harmony = next;
   applyHarmony();
-  toast(next ? '已进入和谐模式' : '已退出和谐模式');
+  toast(next ? '已进入和谐模式（下次启动保持）' : '已退出和谐模式（下次启动保持）');
 }
 /** 密码校验弹窗（数字 / 手势）。 */
 function askHarmonyPass(title) {
@@ -276,8 +285,8 @@ async function clearHarmonyPassword() {
     '清除后进/出和谐模式不再需要密码，密保答案仍保留。', '确认清除');
   if (!ok) return;
   try {
-    await api('/api/settings', { method: 'POST', body: { clearHarmonyPass: true } });
-    if (state.harmony) { state.harmony = false; applyHarmony(); }
+    await api('/api/settings', { method: 'POST', body: { clearHarmonyPass: true, harmonyDefaultOn: false } });
+    state.harmony = false; applyHarmony(); // 清除密码即退出并落盘，避免下次启动又恢复成开启
     await bootstrap(true);
     toast('和谐模式密码已清除');
   } catch (e) { toast(e.message); }
@@ -325,6 +334,8 @@ async function bootstrap(keepScroll = false) {
   // 否则正在调代理或站点地址时会突然被弹回页首。
   const keep = keepScroll ? ($('#content')?.scrollTop || 0) : 0;
   state.boot = await api('/api/bootstrap');
+  applyAppBackground();
+  state.plugin = await api('/api/plugins').catch(() => null);
   // 只在首次加载按「默认打开」决定；之后用户在顶栏切过态，不被 bootstrap 反复重置。
   if (state.harmony === null) state.harmony = !!state.boot.settings.harmonyDefaultOn;
   applyHarmony();
@@ -341,6 +352,14 @@ async function bootstrap(keepScroll = false) {
       setTimeout(() => { if (c.scrollTop < keep) c.scrollTop = keep; }, 120);
     }
   }
+}
+/** 只刷新启动快照里的派生数据（左栏快捷标签、标签库候选、统计徽标），不动导航栈/历史/页码。
+ *  作品标签增删改后必须调一次：详情本身会由 render() 重拉，但 state.boot.facets/shelfTags
+ *  是打开软件时的旧快照，不刷新就只能退出重进才在标签库里看到新标签。 */
+async function refreshBootMeta() {
+  state.boot = await api('/api/bootstrap');
+  applyPerRow(); renderNav(); renderTags();
+  return state.boot;
 }
 function applyHash(keepPage = false) {
   const [v, arg] = location.hash.replace(/^#/, '').split('/');
@@ -366,9 +385,14 @@ function applyHash(keepPage = false) {
 }
 /** 记录一次「前进」导航之前的界面状态，含列表滚动位置，供「返回上一页」逐级回退。 */
 function captureBack() {
+  const key = viewKey();
+  // 优先用滚动事件记下的位置：点卡片那一刻 DOM 可能已被菜单/焦点逻辑改动，
+  // 单纯读 scrollTop 偶尔会拿到 0，返回就“闪回顶部”。
+  const saved = Number(state.scrollMemory[key]) || 0;
   return {
     view: state.view, comicId: state.comicId, tag: state.tag, tagField: state.tagField, q: state.q, sort: state.sort,
-    folderPath: state.folderPath, collectionId: state.collectionId, page: state.page, scrollTop: $('#content').scrollTop
+    folderPath: state.folderPath, collectionId: state.collectionId, page: state.page,
+    scrollTop: saved || $('#content').scrollTop
   };
 }
 function pushBack() {
@@ -595,19 +619,43 @@ function renderNav() {
     `<button class="nav-item" data-view="recycle">${ic.trash}<span>回收站</span>${recycleCount ? `<span class="badge">${recycleCount}</span>` : ''}</button>`;
   document.querySelectorAll('.nav-item[data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === state.view));
 }
+const PIN_FIELD_LABEL = { tags: '标签', authors: '作者', characters: '人物', works: '原作' };
 function renderTags() {
   const tags = visibleMeta(state.boot?.shelfTags, 'tags');
   // 内置「合集」入口：所有合集在读时派生出这个标签，按 tags 字段筛即可一次列出全部合集。
   const bundleActive = state.view === 'tag' && (state.tagField || 'tags') === 'tags' && state.tag === '合集';
   const builtin = `<span class="tag-chip tag-builtin ${bundleActive ? 'active' : ''}" data-tag="合集" data-tagfield="tags" title="所有合集">合集</span>`;
+  // 从详情页拖来的快捷入口：必须记住字段，点击按对应字段筛（作者/人物/原作不是 tags）。
+  const pins = (state.boot?.pinTags || []).map(p => {
+    const active = state.view === 'tag' && state.tag === p.tag && (state.tagField || 'tags') === p.field;
+    const kind = PIN_FIELD_LABEL[p.field] || p.field;
+    // 界面只显示标签名，和内置「合集」一致；字段只留在 tooltip 里，避免「标签」两个字占位置。
+    return `<span class="tag-chip tag-pin ${active ? 'active' : ''}" data-tag="${esc(p.tag)}" data-tagfield="${esc(p.field)}" title="${esc(kind)}「${esc(p.tag)}」· 点击查看对应作品（从详情页长按拖来）">${esc(p.tag)}<span class="x" data-unpin="${esc(p.tag)}" data-unpinf="${esc(p.field)}" title="移除快捷入口">×</span></span>`;
+  }).join('');
   const userTags = tags.map(t => `<span class="tag-chip ${state.view === 'tag' && (state.tagField || 'tags') === 'shelfTags' && state.tag === t ? 'active' : ''}" data-tag="${esc(t)}">${esc(t)}<span class="x" data-del="${esc(t)}">×</span></span>`).join('');
-  $('#tagList').innerHTML = builtin + userTags;
+  $('#tagList').innerHTML = builtin + pins + userTags;
 }
 
 /** 每行本数决定列数与封面大小：列数少 → 卡片宽 → 封面按比例放大。 */
 function applyPerRow() {
   const n = Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8));
   document.documentElement.style.setProperty('--cols', n);
+}
+/** 软件整体背景：纯色改 --bg，图片走专用接口并按时间戳破缓存；默认恢复内置浅色。 */
+function applyAppBackground() {
+  const s = state.boot?.settings || {};
+  const root = document.documentElement;
+  const mode = s.appBgMode || 'default';
+  if (mode === 'color') {
+    root.style.setProperty('--bg', s.appBgColor || '#f4f6fa');
+    root.style.setProperty('--app-bg-image', 'none');
+  } else if (mode === 'image' && s.appBgImage) {
+    root.style.setProperty('--bg', '#f4f6fa');
+    root.style.setProperty('--app-bg-image', `url("/api/settings/bg-image?ts=${Date.now()}")`);
+  } else {
+    root.style.setProperty('--bg', '#f4f6fa');
+    root.style.setProperty('--app-bg-image', 'none');
+  }
 }
 /* ---------------- 列表分页 ---------------- */
 /** 所有列表视图都有页数功能：网格走后端分页，书签 / 回收站前端按同容量切片。 */
@@ -670,6 +718,25 @@ async function loadHome() {
   state.randomPoolIds = h.random.map(c => c.id);
   h.random = h.random.slice(0, homeRandomCount());
   state.home = h; state.randomRefresh = false;
+}
+/** 保存软件背景设置并立即生效，不要求重启客户端。 */
+async function saveAppBackground(patch, successMsg = '软件背景已更新') {
+  try {
+    const r = await api('/api/settings', { method: 'POST', body: patch });
+    state.boot.settings = r.settings;
+    applyAppBackground();
+    await render();
+    toast(successMsg);
+  } catch (e) { toast('背景设置失败：' + e.message); }
+}
+/** 列表重绘后恢复滚动：立刻设一次，再在布局稳定前补两次，避免闪回顶部。 */
+function applyContentScroll(content, top) {
+  if (!content) return;
+  const put = () => { if (content.isConnected) content.scrollTop = top; };
+  put();
+  if (!top) return;
+  requestAnimationFrame(put);
+  setTimeout(put, 120);
 }
 let renderToken = 0;
 async function render() {
@@ -749,7 +816,10 @@ async function render() {
     else if (v === 'profile' || v === 'settings') {
       state.profile = await api('/api/profile'); if (!fresh()) return;
       content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
-      if (v === 'settings') { paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus(); fillJmAccount(); }
+      if (v === 'settings') {
+      paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus(); fillJmAccount();
+      paintPluginCard(); await mountExtraPlugin();
+    }
     }
     else {
       const params = new URLSearchParams({ sort: state.sort });
@@ -779,9 +849,8 @@ async function render() {
   if (globalRefresh) globalRefresh.title = state.view === 'detail'
     ? '仅刷新当前作品的数据（阅读进度、收藏、标签等）'
     : '重新扫描所有书库并更新作品';
-  content.scrollTop = sc;
-  // 图片会陆续加载，晚一帧再校正一次，确保回到原来的滚动位置
-  if (sc) requestAnimationFrame(() => { if ($('#content').scrollTop < sc) $('#content').scrollTop = sc; });
+  // 封面/分页栏会陆续把内容撑高，单次赋值容易被浏览器钳到顶部：立刻、下一帧、稍后各校正一次。
+  applyContentScroll(content, sc);
   $('#content').classList.toggle('select-mode', state.selectMode);
   $('#manageBtn').classList.toggle('active-mode', state.selectMode && state.selectKind === 'delete');
   $('#moveBtn').classList.toggle('active-mode', state.selectMode && state.selectKind === 'move');
@@ -1476,8 +1545,10 @@ function viewProfile() {
     <div class="stat">书评<b>${p.stats.reviews}</b></div><div class="stat">平均评分<b>${p.stats.avgRating || '—'}</b></div></div>
     ${section('我的收藏夹', p.favorites)}
     <div class="section"><h2>我的书评</h2>${p.reviews.length ? p.reviews.map(r => `
-      <div class="review-item"><div class="rhead"><span>${esc(r.createdAt.slice(0, 10))}</span>
-      <span class="chip click" data-detail="${r.comic.id}">${esc(r.comic.title)}</span></div><div class="rtext">${esc(r.text)}</div></div>`).join('') : '<div class="empty" style="padding:26px">还没有写过书评</div>'}</div>`;
+      <div class="profile-review"><img class="pr-cover" src="${esc(r.comic?.coverUrl || '')}" alt=""><div class="pr-body">
+      <div class="rhead"><span>${esc(r.createdAt.slice(0, 10))}</span>
+      <span class="chip click" data-detail="${r.comic.id}">${esc(r.comic.title)}</span></div>
+      <p>${esc(r.text)}</p></div></div>`).join('') : '<div class="empty" style="padding:26px">还没有写过书评</div>'}</div>`;
 }
 
 /* ---------------- detail ---------------- */
@@ -1976,6 +2047,7 @@ async function deletePickedTags() {
     }
     const total = jobs.reduce((s, j) => s + j.names.length, 0);
     for (const f of DETAIL_PICK_FIELDS) state.detailPicked[f].clear();
+    await refreshBootMeta(); // 标签库候选来自启动快照，删完要立刻同步
     await go('detail', { comicId: c.id }, true); // 重绘后回到编辑态（state.detailEditing 仍为 true）
     toast(choice.ignore
       ? `已标记 ${total} 个无效标签：全库 ${affected.comics} 部作品共清除 ${affected.removed} 处`
@@ -2311,7 +2383,9 @@ async function openAddTagModal(field) {
       }
     });
   };
-  const finish = async () => { await queue; closeModal(); await render(); };
+  // 详情会由 render() 重拉，但左栏标签库读的是启动快照：这里必须一起刷新，
+  // 否则新加的标签要退出软件再进来才出现在标签库/快捷入口里。
+  const finish = async () => { await queue; closeModal(); await refreshBootMeta(); await render(); };
   $('#addTagDone').onclick = finish;
   $('#addTagClose').onclick = finish;
   input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(input.value); } };
@@ -3137,8 +3211,17 @@ async function applyCardDrag(id, collectionId) {
   } catch (e) { toast(e.message); }
 }
 let navDrag = null;
+let tagPinDrag = null; // 详情页标签长按拖到左栏「我的标签」
 document.addEventListener('mousedown', e => {
   if (e.button !== 0 || state.selectMode) return;
+  // 详情页标签：长按 0.4 秒后可拖到左栏做快捷入口（避开删除 × 与编辑态勾选 chip）。
+  const chip = e.target.closest('.chip[data-searchtag]');
+  if (chip && !e.target.closest('.chip-del,.chip-edit,.chip.pick')) {
+    const d = { tag: chip.dataset.searchtag, field: chip.dataset.kind || 'tags', x: e.clientX, y: e.clientY, active: false, over: false, moved: false };
+    d.timer = setTimeout(() => startTagPinDrag(d), 400);
+    tagPinDrag = d;
+    return;
+  }
   // 书库导航项本身是 button，必须先于下面的 button 排除判断处理。
   const nav = e.target.closest('[data-navfolder]');
   if (nav) {
@@ -3308,6 +3391,66 @@ document.addEventListener('mouseup', () => {
   if (d.over) applyNavDrag(d);
 });
 
+/* ---------- 详情页标签 → 左栏快捷入口（长按拖动） ---------- */
+function startTagPinDrag(d) {
+  d.active = true;
+  suppressClick = true;
+  const kind = PIN_FIELD_LABEL[d.field] || '标签';
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost nav-drag-ghost tag-pin-ghost';
+  ghost.innerHTML = `<em>${kind}</em><span>${esc(d.tag)}</span><small>拖到左栏「我的标签」建立快捷入口</small>`;
+  document.body.appendChild(ghost);
+  d.ghost = ghost;
+  document.body.classList.add('tag-pin-dragging');
+  Object.assign(ghost.style, { left: (d.x + 14) + 'px', top: (d.y + 14) + 'px' });
+}
+function endTagPinDragVisuals(d) {
+  d.ghost?.remove();
+  document.body.classList.remove('tag-pin-dragging');
+  $('#tagSection')?.classList.remove('tag-pin-target');
+}
+function cancelTagPinDrag() {
+  const d = tagPinDrag;
+  if (!d) return;
+  clearTimeout(d.timer); tagPinDrag = null;
+  if (!d.active) return;
+  endTagPinDragVisuals(d);
+  setTimeout(() => { suppressClick = false; }, 90);
+}
+document.addEventListener('mousemove', e => {
+  const d = tagPinDrag;
+  if (!d) return;
+  if (!d.active) {
+    // 长按未满就大幅移动：当普通点击/划过，取消拖拽（让 chip 正常点开搜索）
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) { clearTimeout(d.timer); tagPinDrag = null; }
+    return;
+  }
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) d.moved = true;
+  Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  d.over = !!(under && under.closest('#tagSection'));
+  $('#tagSection')?.classList.toggle('tag-pin-target', d.over);
+  if (d.ghost?.querySelector('small')) d.ghost.querySelector('small').textContent = d.over ? '松手即建立快捷入口' : '拖到左栏「我的标签」建立快捷入口';
+});
+document.addEventListener('mouseup', async () => {
+  const d = tagPinDrag;
+  if (!d) return;
+  clearTimeout(d.timer); tagPinDrag = null;
+  if (!d.active) return; // 未长按：按普通点击处理
+  endTagPinDragVisuals(d);
+  if (!d.moved) { suppressClick = false; return; } // 长按后原地松手：仍按普通点击
+  setTimeout(() => { suppressClick = false; }, 90);
+  if (!d.over) return;
+  try {
+    const r = await api('/api/pin-tags', { method: 'POST', body: { tag: d.tag, field: d.field } });
+    state.boot.pinTags = r.pinTags;
+    renderTags();
+    toast(r.added ? `已把「${d.tag}」固定到左栏（${PIN_FIELD_LABEL[d.field] || d.field}）` : '该快捷入口已存在');
+  } catch (e) { toast('添加快捷入口失败：' + (e.message || '未知错误')); }
+});
+window.addEventListener('blur', cancelTagPinDrag);
+document.addEventListener('dragstart', e => { if (tagPinDrag?.active) e.preventDefault(); });
+
 /* ---------- 批量抓取失败件 ---------- */
 async function restoreFailedItems(ids) {
   if (!ids?.length) return toast('没有需要放回的作品');
@@ -3323,6 +3466,7 @@ async function restoreFailedItems(ids) {
 /** 失败栏重抓：清标记 → 回到待抓取列表 → 启动批量抓取，并跳到设置页看进度。
  *  传 ids 时只重抓这几部（选择模式下「重抓所选」），不传则整库。 */
 async function retryFailedItems(ids) {
+  toast('正在检查禁漫登录态…（可选，登不上也会照常匿名抓取）');
   try {
     const body = Array.isArray(ids) && ids.length ? { ids } : {};
     const r = await api('/api/failed/retry', { method: 'POST', body });
@@ -3334,7 +3478,14 @@ async function retryFailedItems(ids) {
     const sc = $('#batchScope'); if (sc) sc.value = 'failed';
     stopBatchPoll();
     batchPollTimer = setInterval(pollBatchFetch, 1200);
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    // 登录预检失败要看得见：跳到设置页把原因写在批量抓取状态栏，而不是 toast 一闪而过。
+    try { await go('settings'); } catch (_) {}
+    const st = $('#batchStatus');
+    if (st) st.innerHTML = '<span style="color:#c0392b">重抓失败作品无法开始：' + esc(e.message || '未知错误')
+      + '<br>网络/VPN 恢复后重试；或清空禁漫账号走匿名抓取。</span>';
+    toast(e.message);
+  }
 }
 async function openFailedList() {
   try { await api('/api/failed/open-list', { method: 'POST', body: {} }); }
@@ -3496,6 +3647,7 @@ document.addEventListener('mouseup', () => {
 const DEFAULT_READER_BG = '#1c1c1c';
 /** 阅读背景默认五档：白色 / 护眼色 / 黑色 / 灰色 / 星空色。 */
 const BG_PRESETS = [['#ffffff', '白色'], ['#f5ecd9', '护眼色'], ['#1c1c1c', '黑色'], ['#333333', '灰色'], ['#1b2440', '星空色']];
+const APP_BG_PRESETS = [['#f4f6fa', '默认浅色'], ['#eef2f8', '雾蓝'], ['#f7f3e8', '米白'], ['#e8f3ec', '淡绿'], ['#f6ecf2', '淡粉'], ['#1f2430', '深色']];
 function hsvToRgb(h, s, v) {
   const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c;
   const seg = [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]][Math.floor(h / 60) % 6];
@@ -3715,6 +3867,39 @@ document.addEventListener('keydown', e => {
 /** 无效标签库支持的字段（value 与后端 store 的 META_FIELDS 一致）。 */
 const IGN_FIELDS = [['tags', '分类标签'], ['authors', '作者'], ['characters', '登场人物'], ['works', '原作']];
 function ignFieldLabel(f) { return (IGN_FIELDS.find(x => x[0] === f) || [f, f])[1]; }
+/** 个性化里的个人中心速览：头像 / 用户名 / 统计 / 带封面的最近书评。 */
+function profileCenterCardHtml() {
+  const p = state.profile;
+  if (!p) return '<section class="set-card" data-setcat="personal"><h2>个人中心</h2><div class="hint">个人信息加载中…</div></section>';
+  const user = p.user || {};
+  const name = user.name || '本地用户';
+  const initial = String(name).slice(0, 1).toUpperCase();
+  const st = p.stats || {};
+  const reviews = (p.reviews || []).slice(0, 4);
+  return `<section class="set-card" id="setProfileCard" data-setcat="personal"><h2>个人中心</h2>
+    <div class="profile-mini">
+      <div class="profile-avatar">${esc(initial)}</div>
+      <div class="profile-mini-main"><b>${esc(name)}</b><span>本机书架使用者</span></div>
+      <button type="button" class="btn small" id="openProfile">查看完整个人中心</button>
+    </div>
+    <div class="profile-stats">
+      <div><span>书库总数</span><b>${Number(st.comics) || 0}</b></div>
+      <div><span>收藏量</span><b>${Number(st.favorites) || 0}</b></div>
+      <div><span>书评</span><b>${Number(st.reviews) || 0}</b></div>
+      <div><span>平均评分</span><b>${st.avgRating || '—'}</b></div>
+    </div>
+    <div class="profile-review-head">最近书评</div>
+    <div class="profile-reviews">${reviews.length ? reviews.map(r => {
+      const cover = r.comic && r.comic.coverUrl
+        ? `<img class="pr-cover" src="${esc(r.comic.coverUrl)}" alt="">`
+        : '<span class="pr-cover pr-no">无封面</span>';
+      return `<div class="profile-review">${cover}<div class="pr-body">
+        <button type="button" class="chip click" data-detail="${esc(r.comic?.id || '')}">${esc((r.comic && r.comic.title) || '未知作品')}</button>
+        <p>${esc(r.text || '')}</p></div></div>`;
+    }).join('') : '<div class="hint" style="margin:0">还没有写过书评</div>'}</div>
+  </section>`;
+}
+
 /** 设置页里已设的无效标签：字段名 + 标签 + 解除按钮。 */
 function ignoredTagChips() {
   const items = state.boot?.ignoredTags || [];
@@ -3722,11 +3907,72 @@ function ignoredTagChips() {
   return items.map(t => `<span class="chip ign-chip" title="${esc(ignFieldLabel(t.field))} · ${esc(t.name)}"><b>${esc(ignFieldLabel(t.field))}</b>${esc(t.name)}<button type="button" class="ign-del" data-ignfield="${esc(t.field)}" data-igndel="${esc(t.name)}" title="从无效标签库移除（不再自动清理，下次抓取会重新写回）">×</button></span>`).join('');
 }
 
+/* ---------------- 额外设置：可选插件包 ---------------- */
+function paintPluginCard() {
+  const st = $('#extraPluginStatus'), del = $('#extraPluginDelete');
+  if (!st) return;
+  const p = state.plugin;
+  st.innerHTML = p && p.installed
+    ? `已安装 <b>${esc(p.name)}</b> ${esc(p.version)} · 删除后无法还原，只能从 GitHub 重新下载`
+    : '未安装（批量抓取 / 自动抓取不可用）';
+  if (del) del.hidden = !(p && p.installed);
+}
+let extraPluginLoadPromise = null;
+function loadExtraFetchPlugin() {
+  if (!state.plugin || !state.plugin.installed) return Promise.resolve(false);
+  if (window.IceDayExtraFetch) return Promise.resolve(true);
+  if (extraPluginLoadPromise) return extraPluginLoadPromise;
+  extraPluginLoadPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = '/api/plugins/extra-fetch/asset?file=frontend.js';
+    s.onload = () => resolve(true);
+    s.onerror = () => reject(new Error('插件脚本加载失败，请重新安装插件包'));
+    document.head.appendChild(s);
+  }).finally(() => { extraPluginLoadPromise = null; });
+  return extraPluginLoadPromise;
+}
+/** 设置页里「自动抓取 / 批量抓取」两块内容来自插件；没装插件就只显示安装提示。 */
+async function mountExtraPlugin() {
+  const a = $('#setFetchSlot'), b = $('#setBatchSlot');
+  if (!a || !b) return;
+  if (!state.plugin || !state.plugin.installed) {
+    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">插件未安装。请在上方点「一键下载并安装」后使用。</div></div>';
+    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据</h2><div class="hint" style="margin:0">插件未安装，相关功能已停用。</div></div>';
+    paintPluginCard();
+    return;
+  }
+  try {
+    await loadExtraFetchPlugin();
+    const p = window.IceDayExtraFetch;
+    if (!p) throw new Error('插件没有提供设置内容');
+    a.innerHTML = p.fetchHtml();
+    b.innerHTML = p.batchHtml();
+  } catch (e) {
+    a.innerHTML = `<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">${esc(e.message)}</div></div>`;
+    b.innerHTML = '';
+    const m = $('#extraPluginMsg'); if (m) m.textContent = e.message;
+  }
+  paintPluginCard();
+}
+async function refreshPluginStatus() {
+  state.plugin = await api('/api/plugins').catch(() => null);
+  paintPluginCard();
+  await mountExtraPlugin();
+  return state.plugin;
+}
+
 /** 设置页左侧分类：用 body 上的 data 属性控制显示哪一组，类似 Windows 设置的分区导航。 */
 function applySettingsCategory() {
   const cat = state.harmonySettingCat || 'security';
   document.body.dataset.settingsCat = cat;
   document.querySelectorAll('.settings-cat').forEach(b => b.classList.toggle('active', b.dataset.settingscat === cat));
+  // 每次进入设置 / 切分区都重放一次：内容从下方托出，结束时顶部与保存栏对齐。
+  const groups = $('.settings-groups');
+  if (groups) {
+    groups.classList.remove('settings-slide-in');
+    void groups.offsetWidth; // 强制回流，保证连续切换时动画能重新播放
+    groups.classList.add('settings-slide-in');
+  }
 }
 function viewSettings() {
   const s = state.boot.settings, dh = habitById(s.defaultHabitId);
@@ -3737,12 +3983,28 @@ function viewSettings() {
     <nav class="settings-cats" aria-label="设置分类">
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>和谐模式 · 密保 · 无效标签</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>阅读习惯 · 背景主题</small></button>
-      <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>显示 · 快捷键 · 抓取与书库</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>书库 · 常规 · 快捷键</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'extra' ? 'active' : ''}" data-settingscat="extra"><svg viewBox="0 0 24 24"><path d="M12 2l3 3-3 3-3-3zM5 9l3 3-3 3-3-3zM19 9l3 3-3 3-3-3zM12 16l3 3-3 3-3-3z"/><path d="M9 5h6M5 12h6M13 12h6M9 19h6"/></svg><span>额外设置</span><small>批量抓取 · 自动抓取 · 插件包</small></button>
     </nav>
     <div class="settings-groups">
+  ${profileCenterCardHtml()}
+  <section class="set-card" id="setAppBg" data-setcat="personal"><h2>软件背景</h2>
+    <div class="hint" style="margin:0 0 10px">给整个软件换个背景：可以用纯色，也可以选本机图片；图片会复制到软件数据目录，重启后仍然保留。侧栏与顶栏保持不透明，不影响阅读文字。</div>
+    <div class="appbg-modes">
+      <button type="button" class="appbg-mode ${(s.appBgMode || 'default') === 'default' ? 'on' : ''}" data-appbgmode="default">默认</button>
+      <button type="button" class="appbg-mode ${s.appBgMode === 'color' ? 'on' : ''}" data-appbgmode="color">纯色</button>
+      <button type="button" class="appbg-mode ${s.appBgMode === 'image' ? 'on' : ''}" data-appbgmode="image">图片</button>
+    </div>
+    <div class="form-row"><label>颜色方案</label><div class="appbg-presets">${APP_BG_PRESETS.map(([c, n]) => `<button type="button" class="appbg-preset" data-appbgcolor="${c}" title="${esc(n)}"><span style="background:${c}"></span>${esc(n)}</button>`).join('')}</div></div>
+    <div class="form-row"><label>自定义颜色</label><input type="color" id="appBgCustom" value="${esc(s.appBgColor || '#f4f6fa')}"><button type="button" class="btn small primary" id="appBgApplyColor">应用此颜色</button>
+      <span class="hint" id="appBgHint" style="margin:0">${esc(s.appBgColor || '#f4f6fa')}</span></div>
+    <div class="form-row"><label>背景图片</label><button type="button" class="btn small" id="appBgPick">选择图片</button><button type="button" class="btn small danger" id="appBgClear">移除图片</button>
+      <span class="hint" style="margin:0">${s.appBgImage ? '已设置背景图片' : '尚未选择图片'}</span></div>
+    <div class="appbg-preview" id="appBgPreview" title="软件背景预览"></div>
+  </section>
   <section class="set-card" id="setHarmony" data-setcat="security"><h2>和谐模式</h2>
     <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setHarmonyDefault" ${s.harmonyDefaultOn ? 'checked' : ''}>启动时默认开启和谐模式</label>
-    <div class="hint" style="margin:0 0 12px">开启后所有封面、作品名与标签都会模糊；<b>未设置密码时可自由进出</b>，设置后进/出都需要校验。带豁免标签的作品不打码。</div>
+    <div class="hint" style="margin:0 0 12px">开启后所有封面、作品名与标签都会模糊；<b>右上角开关的状态会被记住</b>，下次启动仍是上次的开/关。未设置密码时可自由进出，设置后进/出都需要校验。带豁免标签的作品不打码。</div>
     <div class="form-row"><label>密码类型</label>
       <select id="harmonyPassType"><option value="pin" ${s.harmonyPassType !== 'gesture' ? 'selected' : ''}>纯数字密码</option><option value="gesture" ${s.harmonyPassType === 'gesture' ? 'selected' : ''}>九宫格手势</option></select>
       <button class="btn small primary" id="harmonySetPass">设置 / 修改密码</button>
@@ -3755,6 +4017,12 @@ function viewSettings() {
     </div>
     <div class="form-row" style="margin-top:14px"><label>豁免标签</label><input type="text" id="harmonyExempt" value="${esc((s.harmonyExemptTags || []).join(', '))}" placeholder="逗号分隔，如：全年龄, 已打码"></div>
     <div class="hint" style="margin:0">预留接口：命中这些标签（分类 / 作者 / 人物 / 原作任一字段）的作品不会被和谐模糊；合集按成员标签并集判断。</div>
+  </section>
+  <section class="set-card" id="setFolders" data-setcat="general"><h2>已添加的书库</h2>
+  <div class="hint" style="margin:0 0 10px">左侧书库列表可<b>长按 0.1 秒后拖动</b>调整顺序：拖到目标书库的上半部会插到它前面、下半部插到它后面；顺序自动保存，重启后不变。</div>
+  ${state.boot.folders.length ? state.boot.folders.map(f => `<div class="preview-row"><div class="pinfo"><div class="ptitle">${esc(f.path)}${f.exists ? '' : ' <span class="missing-tag">书库缺失</span>'}</div>
+    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${f.exists ? '' : ' · 点顶栏「刷新」可移除'}</div></div><button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`).join('')
+    : '<div class="hint">尚未添加书库</div>'}
   </section>
   <section class="set-card" id="setGeneral" data-setcat="general"><h2>常规</h2>
   <div class="form-row"><label>显示名称</label><input type="text" id="setName" value="${esc(state.profile.user.name)}"><button class="btn small" id="saveName">保存</button></div>
@@ -3796,6 +4064,17 @@ function viewSettings() {
     <div class="hint" style="margin:0 0 10px">点右侧按钮后按下任意按键或组合键即可录入（按 Esc 取消）；「默认」恢复初始值，「清除」后该动作不再响应快捷键。同一组合被两个动作占用时会自动清掉旧的那个，避免按了没反应。</div>
     <div class="hk-list">${hotkeyRowsHtml()}</div>
   </section>
+  <section class="set-card" id="setExtraPlugin" data-setcat="extra"><h2>插件包管理</h2>
+    <div class="hint" style="margin:0 0 10px">「批量抓取」与「自动抓取」是可选插件，不装也能正常看书。安装会从 GitHub 项目地址下载插件包并自动解压启用；网络不通时会明确报错，不会静默失败。删除后无法还原，想再用必须从 GitHub 重新下载。</div>
+    <div class="form-row"><label>额外功能插件</label><span id="extraPluginStatus" class="hint" style="margin:0">检测中…</span></div>
+    <div class="form-row"><label>&nbsp;</label>
+      <button class="btn primary small" id="extraPluginInstall">一键下载并安装</button>
+      <button class="btn small" id="extraPluginRefresh">重新检测</button>
+      <button class="btn danger small" id="extraPluginDelete" hidden>删除插件包</button>
+    </div>
+    <div class="hint" id="extraPluginMsg" style="margin:0"></div>
+    <div id="extraPluginSections"></div>
+  </section>
   <section class="set-card" id="setTheme" data-setcat="personal"><h2>阅读背景颜色</h2>
     <label class="opt-row"><input type="checkbox" id="setReaderBgOn" ${s.readerBgEnabled ? 'checked' : ''}>自定义阅读背景（关闭时使用黑色）</label>
     <div class="color-picker">
@@ -3808,62 +4087,8 @@ function viewSettings() {
     <div class="form-row" style="margin-top:16px"><label>方案名称</label><input type="text" id="themeName" placeholder="给当前背景起个名字"><button class="btn small" id="saveTheme">保存当前方案</button></div>
     <div class="theme-list" id="themeList">${themeChips()}</div>
   </section>
-  <details class="advanced-net set-card" id="setFetch" data-setcat="general">
-    <summary>自动抓取设置（直连 + 软件内抓取窗口）</summary>
-    <div class="advanced-body">
-      <div class="hint" style="margin:0 0 10px">自动抓取先走软件内置网络直连；站点用 Cloudflare 拦住（「Just a moment」/403）时，会自动用<b>软件内抓取窗口</b>打开页面取一次。窗口里过一次验证就够了，不需要退出浏览器或配置任何参数。遇到镜像域名失效或网络中断会<b>立即停止整批</b>，不会把整批作品误判为失败。</div>
-      <label class="opt-row"><input type="checkbox" id="setOnline" ${s.onlineMetadata ? 'checked' : ''}>默认启用在线元数据（添加书库时仍可单独选择）</label>
-      <div class="form-row"><label>站点地址</label><input type="text" id="setBase" value="${esc(s.metadataBaseUrl || 'https://18comic.vip')}"></div>
-      <div class="form-row" style="margin:-8px 0 4px"><label>常用地址</label><div class="site-presets">
-        <button type="button" class="chip click" data-basepreset="https://18comic.vip">18comic.vip</button>
-        <button type="button" class="chip click" data-basepreset="https://18comic.org">18comic.org</button>
-        <button type="button" class="chip click" data-basepreset="https://jmcomic.me">jmcomic.me</button>
-      </div></div>
-      <div class="hint" style="margin:-4px 0 10px 120px">填入你浏览器里实际能打开的地址，可填多个（逗号分隔），抓取会依次尝试。<b>18comic.vip 会跳 Cloudflare 验证</b>：软件直连拿不到作品页时，会自动用下面的抓取窗口取（过一次验证即可）。<code>18comic.ink</code> 已失效（作品页会回首页），不要再填。</div>
-      <div class="detail-sep" style="margin:6px 0 14px"></div>
-      <div class="form-row"><label>网络代理</label><input type="text" id="setProxy" placeholder="留空=用系统代理；off=直连" value="${esc(s.proxy || '')}"></div>
-      <div class="hint" style="margin:-4px 0 10px 120px" id="proxyHint">检测到系统代理：<b id="sysProxyLabel">检测中…</b>。留空或填 <code>auto</code> 会自动使用系统代理（如你开的白鲸 VPN）；填 <code>off</code> 则直连；也可手动填代理地址。软件自身的本地访问已自动绕过代理，不受影响。</div>
-      <div class="form-row" style="margin:-4px 0 12px"><label>&nbsp;</label><button class="btn small" id="proxyApplyBtn">应用代理</button><button class="btn small" id="proxyTestBtn">测试连通</button><span class="hint" id="proxyResult" style="margin:0"></span></div>
-      <div class="detail-sep" style="margin:6px 0 14px"></div>
-      <div class="form-row"><label>搜索路径模板</label><input type="text" id="setPath" value="${esc(s.metadataSearchPath || '/search/photos?search_query={code}')}"></div>
-      <div class="hint" style="margin:-4px 0 10px 120px"><code>{code}</code> 会被替换成禁漫号；直接按编号打不开详情页时，会用这个路径做站内搜索兜底。</div>
-      <div class="detail-sep" style="margin:6px 0 14px"></div>
-      <div class="form-row"><label>禁漫账号</label><input type="text" id="setJmUser" placeholder="用户名 / 邮箱" autocomplete="off" value="${esc(s.jmUser || '')}"></div>
-      <div class="form-row"><label>密码</label>
-        <input type="text" id="setJmPass" autocomplete="off" placeholder="未设置">
-        <button class="btn small eye-btn" id="jmPassEye" type="button" title="隐藏密码" aria-label="显示或隐藏密码">${EYE_OFF_ICON}</button>
-      </div>
-      <div class="form-row" style="margin:6px 0 12px"><label>&nbsp;</label>
-        <button class="btn small primary" id="jmSaveBtn">保存账号</button>
-        <button class="btn small" id="jmTestBtn">测试登录</button>
-        <button class="btn small danger" id="jmClearBtn" ${s.jmPassSet ? '' : 'disabled'}>清除账号</button>
-        <span class="hint" id="jmResult" style="margin:0">${s.jmPassSet ? '已配置，抓取以登录态进行' : '未填账号时，也可以直接在下方抓取窗口里登录'}</span></div>
-      <div class="hint" style="margin:-6px 0 10px 120px">账号密码<b>填完离开输入框就会自动保存</b>，点「保存账号」也可以；不必再点顶部的「保存设置」。已保存的密码会<b>回填在输入框里</b>，点右侧小眼睛可切换显示/隐藏。</div>
-      <div class="hint" style="margin:-4px 0 10px 120px">填了账号就<b>以登录为前提抓取</b>：登录失败会直接报错，不会退回匿名抓取（否则会拿到一份看起来正常、实际缺标签的数据）。登录后站点会多返回一部分未登录看不到的标签、人物、原作。账号密码只存本机 <code>data/library.json</code>，不上传。<br>不想填账号也行：点下面的<b>「打开抓取窗口」</b>在窗口里登录禁漫，那条路的登录态同样生效（不依赖 Python），测试登录会直接认它。</div>
-      <div class="detail-sep" style="margin:6px 0 14px"></div>
-      <label class="opt-row"><input type="checkbox" id="setBrowserFetch" ${s.browserFetch !== false ? 'checked' : ''}>站点被 Cloudflare 拦住时，自动用软件内抓取窗口</label>
-      <div class="hint" style="margin:0 0 10px">软件直连拿不到「Just a moment」这类验证页时，会自动用下面这个抓取窗口打开页面。窗口里点一下验证即可，Cookie 会留在本机，之后批量抓取全程复用。<b>不用退出浏览器，也不用任何命令行参数。</b></div>
-      <div class="form-row" style="margin:-4px 0 8px"><label>&nbsp;</label>
-        <button class="btn primary small" id="browserOpenBtn">打开抓取窗口</button>
-        <button class="btn small" id="browserCheckBtn">检测状态</button>
-        <span class="hint" id="browserResult" style="margin:0">未检测</span></div>
-      <div class="form-row" style="margin:-4px 0 4px"><label>&nbsp;</label>
-        <button class="lnk" id="browserCloseBtn">关闭抓取窗口</button>
-        <span class="hint" id="browserDetail" style="margin:0"></span></div>
-    </div>
-  </details>
-  <section class="set-card" id="setBatch" data-setcat="general"><h2>批量抓取元数据</h2>
-    <div class="hint" style="margin:0 0 8px">按禁漫号从禁漫天堂抓取标签、作者、作品（角色出处）、登场人物、简介等；<b>已抓取过的作品自动跳过</b>，没有禁漫号的也会跳过，<b>你自己打过标签的作品同样跳过</b>（不覆盖你的标注，需要时可在作品详情里单独点抓取）。直连被 Cloudflare 拦住时会自动借软件内抓取窗口抓取；站点验证、镜像域名失效或网络中断会立即停止整批并保留已抓到的部分，不会把整批误判为失败。</div>
-    <div class="form-row"><label>抓取范围</label><select id="batchScope">
-      <option value="pending">待抓取作品（跳过已抓取与失败库）</option>
-      <option value="failed">抓取失败库里的作品（重抓）</option>
-      <option value="all">全部作品（重抓全库，含已抓取过、合集成员）</option>
-    </select></div>
-    <div class="hint" style="margin:-4px 0 10px 120px">失败库里混有<b>软件错误导致的误标</b>（如站点地址失效时整批被判失败）。选「抓取失败库里的作品」可只重抓这一批：成功后自动移出失败栏，仍失败的会更新原因并留在失败栏。<br>选「全部作品」会重抓<b>所有有禁漫号的作品</b>，用来修「以前抓少了标签/作者」的情况：<b>合集里的成员各自单独抓</b>（合集只是合并显示，不会解散、不会改文件夹），抓到的标签若在<b>无效标签库</b>里会被当场删掉；这次没抓到的作品<b>保留原有数据、不会进失败库</b>。<br>待抓取 <b id="batchPending">—</b> 部 · 失败库可重抓 <b id="batchFailedPending">—</b> 部 · 全库可重抓 <b id="batchAll">—</b> 部 · 已手动打标签跳过 <b id="batchManual">—</b> 部。</div>
-    <label class="opt-row" style="margin:0 0 8px 120px"><input type="checkbox" id="batchIncludeManual" ${state.batchIncludeManual ? 'checked' : ''}>重抓全库时，连我手动标注过的作品也一起覆写（默认跳过以保护你的标注）</label>
-    <div class="form-row"><label>&nbsp;</label><button class="btn primary small" id="batchFetchBtn">开始批量抓取</button><button class="btn small danger" id="batchCancelBtn" hidden>取消抓取</button><button class="btn small" id="failedListBtn">打开失败名单</button><button class="btn small" id="failedOpenBtn">打开名单位置</button></div>
-    <div class="hint" id="batchStatus" style="margin:0"></div>
-  </section>
+  <div id="setFetchSlot"></div>
+  <div id="setBatchSlot"></div>
   <section class="set-card" id="setDuplicates" data-setcat="general"><h2>重复作品</h2>
     <div class="hint" style="margin:0 0 10px">名称或禁漫号相同的作品会被视为重复。确认后把重复的那份移入左栏「重复检视库」，可在那里把正主与重复件<b>并排比对</b>，误判可一键移回原书库；正主数据不受影响。检视库就是普通书库，可像其他书库一样点开浏览。</div>
     <div class="hint" style="margin:0 0 10px">待处理：<b id="dupPendingCount">—</b> 个 · 检视库中：<b id="dupMovedCount">—</b> 部</div>
@@ -3873,12 +4098,6 @@ function viewSettings() {
     <div class="hint" style="margin:0 0 10px">书库里记录的作品，若本地文件夹已被删除或移走，点「刷新」后会自动标为失联并从列表隐藏；评分、书评、收藏与阅读进度都保留。文件夹放回来后再次刷新即可自动恢复。</div>
     <div class="hint" style="margin:0 0 10px">当前失联：<b id="lostCount">—</b> 部</div>
     <div class="form-row"><label>&nbsp;</label><button class="btn small danger" id="purgeLostBtn">清理全部失联记录</button></div>
-  </section>
-  <section class="set-card" id="setFolders" data-setcat="general"><h2>已添加的书库</h2>
-  <div class="hint" style="margin:0 0 10px">左侧书库列表可<b>长按 0.1 秒后拖动</b>调整顺序：拖到目标书库的上半部会插到它前面、下半部插到它后面；顺序自动保存，重启后不变。</div>
-  ${state.boot.folders.length ? state.boot.folders.map(f => `<div class="preview-row"><div class="pinfo"><div class="ptitle">${esc(f.path)}${f.exists ? '' : ' <span class="missing-tag">书库缺失</span>'}</div>
-    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${f.exists ? '' : ' · 点顶栏「刷新」可移除'}</div></div><button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`).join('')
-    : '<div class="hint">尚未添加书库</div>'}
   </section>
     </div>
   </div>
@@ -4917,6 +5136,7 @@ function onAnyUserAction(e) {
   else stopAutoRead(msg);
 }
 ['mousedown', 'touchstart', 'wheel', 'contextmenu', 'keydown'].forEach(t => document.addEventListener(t, onAnyUserAction, true));
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 // 回到窗口/标签页时静默刷新详情：外部改动或阅读产生的进度、收藏等能即时显示。
 // 节流避免频繁切换造成重复请求；refreshDetail 内部还会判断编辑态/弹窗/阅读器。
 let lastFocusRefresh = 0;
@@ -5136,16 +5356,16 @@ document.addEventListener('click', async e => {
       if (!choice) return;
       if (choice.ignore) {
         const r = await markTagsIgnored([{ field: kind, names: [d.bundledel] }]);
-        await render(); toast(`已把「${d.bundledel}」标记为无效标签：全库 ${r.comics} 部作品共清除 ${r.removed} 处`);
+        await refreshBootMeta(); await render(); toast(`已把「${d.bundledel}」标记为无效标签：全库 ${r.comics} 部作品共清除 ${r.removed} 处`);
         return;
       }
       const r = await api(url, { method: 'POST', body: { op: 'remove', field: kind, value: d.bundledel } });
-      await render(); toast(`已从 ${r.changed} 部分册删除「${d.bundledel}」`);
+      await refreshBootMeta(); await render(); toast(`已从 ${r.changed} 部分册删除「${d.bundledel}」`);
       return;
     }
     return promptModal('修改' + label, '新名称', d.bundleedit, async v => {
       const r = await api(url, { method: 'POST', body: { op: 'rename', field: kind, from: d.bundleedit, to: v } });
-      await render(); toast(`已把「${d.bundleedit}」改为「${v}」，同步到 ${r.changed} 部分册`);
+      await refreshBootMeta(); await render(); toast(`已把「${d.bundleedit}」改为「${v}」，同步到 ${r.changed} 部分册`);
     });
   }
   if (d.deltag) {
@@ -5154,15 +5374,19 @@ document.addEventListener('click', async e => {
     if (!choice) return;
     if (choice.ignore) {
       const r = await markTagsIgnored([{ field: kind, names: [d.deltag] }]);
-      await render(); toast(`已把「${d.deltag}」标记为无效标签：全库 ${r.comics} 部作品共清除 ${r.removed} 处`);
+      await refreshBootMeta(); await render(); toast(`已把「${d.deltag}」标记为无效标签：全库 ${r.comics} 部作品共清除 ${r.removed} 处`);
       return;
     }
     const cur = (state.detail[kind] || []).filter(x => x !== d.deltag);
     await api(`/api/comics/${state.detail.id}/meta`, { method: 'POST', body: { [kind]: cur } });
-    await render(); toast('已删除「' + d.deltag + '」');
+    await refreshBootMeta(); await render(); toast('已删除「' + d.deltag + '」');
     return;
   }
   if (d.searchtag) return go('tag', { tag: d.searchtag, tagField: d.kind || 'tags' });
+  if (d.unpin) {
+    await api('/api/pin-tags?tag=' + encodeURIComponent(d.unpin) + '&field=' + encodeURIComponent(d.unpinf || ''), { method: 'DELETE' });
+    state.boot.pinTags = (await api('/api/bootstrap')).pinTags || []; return render();
+  }
   if (d.tag && !d.del) return go('tag', { tag: d.tag, tagField: d.tagfield || 'shelfTags' });
   if (d.del) {
     await api('/api/shelf-tags?tag=' + encodeURIComponent(d.del), { method: 'DELETE' });
@@ -5192,6 +5416,39 @@ document.addEventListener('click', async e => {
     });
   }
   if (btn.id === 'addTagBtn') return openTagPicker();
+  /* 额外设置：插件包安装 / 删除 / 重新检测 */
+  if (btn.id === 'extraPluginRefresh') {
+    try { const p = await refreshPluginStatus(); toast(p && p.installed ? '插件包已安装' : '未检测到插件包'); }
+    catch (e) { toast('检测失败：' + e.message); }
+    return;
+  }
+  if (btn.id === 'extraPluginInstall') {
+    const msg = $('#extraPluginMsg');
+    btn.disabled = true; if (msg) msg.innerHTML = '正在从 GitHub 下载插件包并安装…（网络不通会在这里报错）';
+    try {
+      const r = await api('/api/plugins/extra-fetch/install', { method: 'POST', body: {} });
+      state.plugin = r; toast(r.message);
+      if (msg) msg.textContent = r.message;
+      setTimeout(() => location.reload(), 500);
+    } catch (e) {
+      if (msg) msg.innerHTML = `<span style="color:#c0392b">安装失败：${esc(e.message)}</span>`;
+      toast('安装失败：' + e.message);
+    } finally { btn.disabled = false; }
+    return;
+  }
+  if (btn.id === 'extraPluginDelete') {
+    if (!(state.plugin && state.plugin.installed)) return toast('插件包未安装');
+    const yes = await askConfirm('删除插件包', '<div style="font-size:13px;color:#666;line-height:1.9">将删除「批量抓取 / 自动抓取」插件包及其全部文件，<b>删除后无法还原</b>。<br>以后想恢复，只能从这个 GitHub 项目地址重新下载安装：<br><code>https://github.com/toalex226/IceDay</code><br>确定要删除吗？</div>', '确认删除');
+    if (!yes) return;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/plugins/extra-fetch', { method: 'DELETE' });
+      state.plugin = r; toast(r.message);
+      setTimeout(() => location.reload(), 500);
+    } catch (e) { toast('删除失败：' + e.message); }
+    finally { btn.disabled = false; }
+    return;
+  }
   // 无效标签库：加入即清理全库对应字段，并登记排除，抓取不会写回。
   if (btn.id === 'ignAdd') {
     const field = $('#ignField').value, name = ($('#ignName').value || '').trim();
@@ -5228,7 +5485,7 @@ document.addEventListener('click', async e => {
   }
   if (btn.id === 'delComic') return deleteComic(state.detail.id, state.detail.title);
   if (btn.id === 'addBtn') return openAddMenu();
-  if (btn.id === 'avatarBtn') return go('profile');
+  if (btn.id === 'avatarBtn' || btn.id === 'openProfile') return go('profile');
   if (btn.id === 'refreshBtn') {
     // 详情页的刷新只作用于当前作品；其他界面才走整库重扫。
     if (state.view === 'detail') return refreshDetail({ manual: true });
@@ -5295,6 +5552,30 @@ document.addEventListener('click', async e => {
   if (hkClr) { hotkeyCapture = null; return saveHotkey(hkClr, ''); }
   if (btn.id === 'clipImportBtn') return importMetaFromClipboard();
   if (btn.id === 'clipHelpBtn') return showClipHelp();
+  /* 软件背景：默认 / 纯色 / 图片 */
+  if (d.appbgmode) return saveAppBackground({ appBgMode: d.appbgmode });
+  if (d.appbgcolor) return saveAppBackground({ appBgMode: 'color', appBgColor: d.appbgcolor });
+  if (btn.id === 'appBgApplyColor') {
+    const c = $('#appBgCustom')?.value || '#f4f6fa';
+    return saveAppBackground({ appBgMode: 'color', appBgColor: c });
+  }
+  if (btn.id === 'appBgPick') {
+    btn.disabled = true;
+    try {
+      const r = await api('/api/settings/bg-image', { method: 'POST', body: {} });
+      if (r.canceled) return toast('已取消选择图片');
+      state.boot.settings = r.settings; applyAppBackground(); await render(); toast('背景图片已应用');
+    } catch (e) { toast('设置背景图片失败：' + e.message); }
+    finally { btn.disabled = false; }
+    return;
+  }
+  if (btn.id === 'appBgClear') {
+    try {
+      const r = await api('/api/settings/bg-image', { method: 'DELETE' });
+      state.boot.settings = r.settings; applyAppBackground(); await render(); toast('背景图片已移除');
+    } catch (e) { toast('移除背景图片失败：' + e.message); }
+    return;
+  }
   if (btn.id === 'saveSettings') {
     const proxyVal = $('#setProxy')?.value.trim() || '';
     const browserFetch = $('#setBrowserFetch') ? $('#setBrowserFetch').checked : true;
@@ -5304,13 +5585,19 @@ document.addEventListener('click', async e => {
     const harmonyDefaultOn = $('#setHarmonyDefault') ? $('#setHarmonyDefault').checked : !!state.boot.settings.harmonyDefaultOn;
     const harmonyExemptTags = String($('#harmonyExempt')?.value || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
     const passType = $('#harmonyPassType')?.value || state.boot.settings.harmonyPassType;
-    const body = { onlineMetadata: $('#setOnline').checked, metadataBaseUrl: $('#setBase').value.trim(), metadataSearchPath: $('#setPath').value.trim(), proxy: proxyVal, perRow: Number($('#setPerRow').value), browserFetch, historyLimit, jmUser, jmPass, harmonyDefaultOn, harmonyExemptTags };
+    // 自动抓取设置来自可选插件：没装插件时 DOM 不存在，保留原值，不要让保存按钮整页报错。
+    const body = {
+      onlineMetadata: $('#setOnline') ? $('#setOnline').checked : !!state.boot.settings.onlineMetadata,
+      metadataBaseUrl: $('#setBase') ? $('#setBase').value.trim() : (state.boot.settings.metadataBaseUrl || ''),
+      metadataSearchPath: $('#setPath') ? $('#setPath').value.trim() : (state.boot.settings.metadataSearchPath || ''),
+      proxy: proxyVal, perRow: Number($('#setPerRow').value), browserFetch, historyLimit, jmUser, jmPass, harmonyDefaultOn, harmonyExemptTags
+    };
     // 改密码类型而没重新设密码时，旧密码按旧格式存着会永远校验不过，直接清掉。
     if (passType !== state.boot.settings.harmonyPassType) { body.harmonyPassType = passType; body.clearHarmonyPass = true; }
     await api('/api/settings', { method: 'POST', body });
     // 代理改动立即生效，不必重启客户端。
     try { await api('/api/proxy/apply', { method: 'POST', body: { proxy: proxyVal } }); } catch (_) {}
-    if (harmonyDefaultOn && !state.harmony) { state.harmony = true; applyHarmony(); }
+    state.harmony = harmonyDefaultOn; applyHarmony(); // 设置页开关与顶栏开关是同一状态，双向同步
     await bootstrap(true); return toast('设置已保存，网络代理已同步');
   }
   if (btn.id === 'proxyApplyBtn') return applyProxySetting();
@@ -5495,6 +5782,7 @@ async function fetchMeta() {
   try {
     const r = await api('/api/comics/' + encodeURIComponent(c.id) + '/fetch-metadata', { method: 'POST', body: {} });
     state.detail = r;
+    await refreshBootMeta(); // 抓回的新标签要立刻进标签库候选
     await render();
     // 一次抓取可能同时改名、站点改号：把有的提示都拼上，别漏掉改名结果。
     const notes = [r.renameNote, r.codeNote, r.authNote].filter(Boolean);
@@ -5676,6 +5964,7 @@ async function openBrowserWindow() {
     }
     browserSay('抓取窗口已打开：在里面完成验证后可最小化，批量抓取会自动用它', r.url || '');
     toast('抓取窗口已打开，过完验证可最小化');
+    refreshBrowserStatus(); // 回读真实状态，若窗口异常退出能立刻在状态栏纠正
   } catch (e) {
     browserSay('打开失败：' + e.message);
     toast('打开失败：' + e.message);
@@ -5715,6 +6004,7 @@ function paintBatchStatus(s) {
     const live = s.running ? `<div class="batch-live">
       <div class="batch-line">正在抓取：<b>${esc(s.current || '准备中…')}</b></div>
       <div class="batch-line">进度 <b>${s.done}/${s.total}</b> · 成功 <b>${s.updated}</b> · 失败 <b>${s.failed}</b> · 速度 <b>${Number(s.speed) > 0 ? s.speed + ' 部/秒' : '统计中…'}</b> · 预计剩余 <b>${fmtEta(s.etaSec) || '统计中…'}</b></div>
+      ${s.loginNote ? `<div class="batch-line" style="color:#b26a00">${esc(s.loginNote)}</div>` : ''}
     </div>` : '';
     el.innerHTML = live + batchRecentHtml(s.recent) + (s.running ? '' : s.canceled
         ? `已取消：抓到 ${s.done}/${s.total} 部即停止。未完成的作品仍留在待抓取列表，随时可以再点一次。${s.returnedToFailed ? `其中 ${s.returnedToFailed} 部原在「抓取失败库」重抓，已放回失败库。` : ''}${s.markedFailed ? `已确认失败的 ${s.markedFailed} 部已归入「抓取失败库」（文件仍在原书库）。` : ''}`
@@ -5760,6 +6050,8 @@ async function pollBatchFetch() {
   paintBatchStatus(s);
   if (!s.running) {
     stopBatchPoll();
+    // 抓取会写入新标签/作者；标签库候选来自启动快照，跑完必须立刻同步。
+    await refreshBootMeta();
     toast(s.canceled
       ? `批量抓取已取消：完成 ${s.done} 部，成功 ${s.updated} 部`
       : `批量抓取完成：成功 ${s.updated} 部，失败 ${s.failed} 部`);
@@ -5769,6 +6061,10 @@ async function startBatchFetch() {
   try {
     const picked = $('#batchScope')?.value || 'pending';
     const scope = picked === 'failed' || picked === 'all' ? picked : 'pending';
+    // 登录是可选增强：预检在 VPN 不通时可能卡十几秒，先给状态栏一句即时反馈，
+    // 并说清「登不上也会照常抓」，别让用户以为「点了没反应 / 卡死了」。
+    const st = $('#batchStatus');
+    if (st) st.innerHTML = '<span style="color:#b26a00">正在检查禁漫登录态…（可选，登不上也会照常匿名抓取；网络慢时可能要十几秒）</span>';
     if (scope === 'all') {
       // 重抓全库耗时较长、且会用站点数据覆盖现有标签，先说清楚再开跑。
       const nAll = ($('#batchAll')?.textContent || '').trim();
@@ -5781,20 +6077,26 @@ async function startBatchFetch() {
         + `· 这次没抓到的作品<b>保留原有数据，不会进失败库</b>；<br>`
         + `· 已抓取过的也会重新抓，作品多的库会比较久，可随时点「取消抓取」。${extra ? '<br>' + extra : ''}</div>`,
         '开始重抓');
-      if (!yes) return;
+      if (!yes) { refreshBatchStatus(); return; }
     }
     const body = { scope };
     if (scope === 'all') body.includeManual = !!state.batchIncludeManual;
     const r = await api('/api/metadata/batch-fetch', { method: 'POST', body });
     toast(r.started
-      ? `开始抓取 ${r.total} 部${scope === 'failed' ? '（失败库重抓，成功即移出失败栏）' : scope === 'all' ? '（重抓全库，合集成员逐个抓）' : ''}`
+      ? `开始抓取 ${r.total} 部${scope === 'failed' ? '（失败库重抓，成功即移出失败栏）' : scope === 'all' ? '（重抓全库，合集成员逐个抓）' : ''}${r.loginNote ? '；未登录，按匿名抓取' : ''}`
       : r.message);
     if (r.started) {
       paintBatchStatus({ running: true, total: r.total, done: 0, updated: 0, failed: 0, pending: r.total, errors: [], current: '', recent: [], speed: 0, etaSec: 0, scope });
       stopBatchPoll();
       batchPollTimer = setInterval(pollBatchFetch, 500);
     } else refreshBatchStatus();
-  } catch (e) { toast(e.message); refreshBatchStatus(); }
+  } catch (e) {
+    // 登录预检失败（VPN 不通 / 账号错 / 没装 jmcomic）时把原因留在状态栏，别只弹 2 秒就消失。
+    const st = $('#batchStatus');
+    if (st) st.innerHTML = '<span style="color:#c0392b">无法开始：' + esc(e.message || '未知错误')
+      + '<br>网络/VPN 恢复后重试；或清空禁漫账号走匿名抓取。</span>';
+    toast(e.message);
+  }
 }
 async function refreshDupStatus() {
   try {
@@ -6061,6 +6363,8 @@ function setupScrollIdle() {
   setupScrollIdle.bound = true;
   content.addEventListener('scroll', () => {
     document.body.classList.add('is-scrolling');
+    // 顺手记下当前视图的滚动位置，供进入详情后返回时恢复；和 is-scrolling 共用一次事件，不再多绑监听器。
+    state.scrollMemory[viewKey()] = content.scrollTop;
     clearTimeout(scrollIdleTimer);
     scrollIdleTimer = setTimeout(() => document.body.classList.remove('is-scrolling'), 100);
   }, { passive: true });
