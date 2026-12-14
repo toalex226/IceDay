@@ -17,7 +17,10 @@ app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else app.on('second-instance', () => {
-  if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+  // win 可能指向已关闭的主窗口（旧实例退出过程中又开了一个）：先判活再操作，
+  // 否则在销毁对象上调 isMinimized()/focus() 会抛「Object has been destroyed」把主进程打崩。
+  if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.focus(); }
+  else createWindow().catch(e => console.error(e)); // 主窗口已不在就重新开一个
 });
 if (!gotLock) return;
 
@@ -37,6 +40,8 @@ async function createWindow() {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // 主窗口关闭后把引用置空：second-instance / 退出逻辑不会再拿到已销毁对象。
+  win.on('closed', () => { win = null; });
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && (input.key === 'F5' || (input.control && input.key.toLowerCase() === 'r'))) {
       e.preventDefault(); win.webContents.reload();
