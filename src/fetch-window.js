@@ -36,8 +36,29 @@ let lastError = '';
 let lastRedirect = ''; // 站点把请求编号跳到另一个编号时的落点（作品改号）
 let busy = false;
 
+/**
+ * 网页渲染进程是否崩溃。VPN 切换 / 站点访问错误常让 Chromium 渲染进程挂掉，
+ * 这时窗口对象还在（isDestroyed()=false），但页面已经打不开、loadURL 也没效果。
+ */
+function crashed() {
+  if (!win || win.isDestroyed()) return false;
+  try { return !!(win.webContents && win.webContents.isCrashed && win.webContents.isCrashed()); }
+  catch (_) { return false; }
+}
+
 function alive() {
-  return !!(win && !win.isDestroyed());
+  if (!win || win.isDestroyed()) return false;
+  return !crashed();
+}
+
+/** 回收一个已销毁 / 已崩溃的窗口引用，让下次 open 能真正新建，而不是复用坏窗口。 */
+function discardDeadWindow() {
+  if (!win) return false;
+  const dead = win.isDestroyed() || crashed();
+  if (!dead) return false;
+  try { if (!win.isDestroyed()) win.destroy(); } catch (_) {}
+  win = null;
+  return true;
 }
 
 function currentUrl() {
@@ -63,6 +84,7 @@ function status() {
 function ensureWindow({ show = true } = {}) {
   const el = parts();
   if (!el) throw new Error('当前环境不能创建抓取窗口');
+  discardDeadWindow(); // 崩溃/失联的旧窗口先回收，否则 alive() 会把它当正常窗口复用
   if (alive()) {
     if (show) { try { if (win.isMinimized()) win.restore(); win.showInactive(); } catch (_) {} }
     return win;
@@ -87,7 +109,26 @@ function ensureWindow({ show = true } = {}) {
   });
   w.webContents.on('page-title-updated', (_e, t) => { lastTitle = String(t || ''); });
   w.on('closed', () => { if (win === w) win = null; });
-  if (show) w.once('ready-to-show', () => { try { w.showInactive(); } catch (_) {} });
+  // 渲染进程崩溃时立刻清掉引用：下次点「打开」会新建窗口，不会再报「已打开」却打不开。
+  const reap = reason => {
+    if (win !== w) return;
+    lastError = reason;
+    win = null; // 先清引用，避免 close 触发的事件再回流到这里
+    try { if (!w.isDestroyed()) w.close(); } catch (_) {} // 关掉残留的白窗口框架
+  };
+  w.webContents.on('render-process-gone', (_e, details) => {
+    const reason = String((details && details.reason) || 'crashed');
+    // clean-exit 是正常关闭，交给 closed 事件处理；其余（crashed/oom/killed）都当失联。
+    if (reason !== 'clean-exit') reap('抓取窗口的页面进程已退出（' + reason + '）');
+  });
+  try { w.webContents.on('crashed', () => reap('抓取窗口页面崩溃')); } catch (_) {}
+  // 立即显示窗口，不等 ready-to-show：那个事件要等远程站点首次绘制，VPN 慢 / 验证页
+  // 下可能几秒到十几秒才触发，表现为「点了打开窗口却半天弹不出来」。白底闪一下即可，
+  // 页面在已显示的窗口里继续加载；ready-to-show 保留作兜底（重复 show 幂等无害）。
+  if (show) {
+    try { w.showInactive(); } catch (_) {}
+    w.once('ready-to-show', () => { try { w.showInactive(); } catch (_) {} });
+  }
   return w;
 }
 
@@ -315,10 +356,11 @@ async function loginState(baseUrl) {
 
 /** 关闭抓取窗口（批量结束或用户自己关都可以）。 */
 function close() {
-  if (!alive()) return { closed: false };
-  try { win.close(); } catch (_) { /* 已关 */ }
+  if (!win) return { closed: false };
+  const wasAlive = alive();
+  try { if (!win.isDestroyed()) win.close(); } catch (_) { /* 已关 */ }
   win = null;
-  return { closed: true };
+  return { closed: wasAlive };
 }
 
 module.exports = { status, open, fetchHtml, close, peek, loginState, chromeUA };
