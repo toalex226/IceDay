@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const store = require('./store');
 const { scanRoot, browseFolders, collectPages, parseFolderName, repairTitle, loadScanIndex } = require('./scanner');
 const { comicFromEntry, applyMetadata, enrich, fetchOnline, testJmLogin, parse18ComicHtml, parseMetadataHtml, isSiteName, guessAlbumId } = require('./metadata');
@@ -12,7 +13,7 @@ const { sameWork, sequelInfo, isSequelPair, findDuplicates, moveDuplicates, list
 const { FAILED_DIR, LIST_FILE: FAILED_LIST_FILE, inFailedDir, ensureFolder: ensureFailedFolder, writeFailureList, markFailed, restoreFailed, listFailed, failedStatus } = require('./failed');
 const { HABITS, HABIT_IDS } = require('./habits');
 const { recommend } = require('./recommend');
-const { thumbUrl, thumbPath, queueThumbs } = require('./thumbs');
+const { thumbPath, THUMBS_DIR } = require('./thumbs');
 const { applyProxy, detectSystemProxy, detectProxyAuto, normalize: normalizeProxy, probe: probeProxy } = require('./proxy');
 const archive = require('./archive');
 const pluginManager = require('./plugin-manager');
@@ -71,8 +72,8 @@ try { sanitizeAppRoot(); ensureFolder(); ensureFailedFolder(); adoptOrphans(); }
 // 进程退出前把节流中的进度写入磁盘，避免丢失最近的阅读位置。
 process.on('exit', () => { try { store.flushSave(); } catch (_) {} });
 
-// 缩略图改为「按需生成」：列表请求 /thumb 时实时生成并缓存。
-// 不再启动时排队全库 2500+ 张同步解码大图——那会持续阻塞服务进程，是加载卡顿的主因。
+// 缩略图缓存由前端回填：/thumb 缺缓存时流式回退原图，前端把已解码的图在画布上缩到
+// 220px 后 POST /api/thumb 写入缓存。主进程不做任何同步图片解码（旧队列是加载卡顿的主因）。
 
 /**
  * bootstrap 派生数据缓存：facets / 书库计数 / 收藏夹计数 / 书签快照只在数据版本变化时重算。
@@ -92,13 +93,158 @@ function publicSettings() {
   return s;
 }
 
-/** 软件背景图片固定存在 data/ 下，文件名只由后端生成，避免任意路径读写。 */
-function appBgImagePath() {
-  const name = String(store.settings.appBgImage || '');
-  if (!/^app-background\.[a-z0-9]{3,5}$/i.test(name)) return '';
+/**
+ * 背景分为内容区 / 左侧导航 / 顶栏三个独立区域。
+ * 图片固定存在 data/ 下，文件名只由后端生成；区域参数不在白名单时一律按内容区处理。
+ */
+const BG_AREAS = {
+  content: { mode: 'appBgMode', color: 'appBgColor', image: 'appBgImage', fit: 'appBgFit', pos: 'appBgPos',
+    edge: 'appBgEdge', edgeColor: 'appBgEdgeColor', edgeBlur: 'appBgEdgeBlur', file: 'app-background', fallback: '#f4f6fa' },
+  nav: { mode: 'navBgMode', color: 'navBgColor', image: 'navBgImage', fit: 'navBgFit', pos: 'navBgPos',
+    edge: 'navBgEdge', edgeColor: 'navBgEdgeColor', edgeBlur: 'navBgEdgeBlur', file: 'nav-background', fallback: '#edf0f6' },
+  top: { mode: 'topBgMode', color: 'topBgColor', image: 'topBgImage', fit: 'topBgFit', pos: 'topBgPos',
+    edge: 'topBgEdge', edgeColor: 'topBgEdgeColor', edgeBlur: 'topBgEdgeBlur', file: 'top-background', fallback: '#ffffff' }
+};
+/** 背景图片适配方式与对齐位置白名单；不在白名单的值一律回退到 cover / center。 */
+const BG_FITS = new Set(['cover', 'contain', 'fill', 'tile']);
+const BG_POSITIONS = new Set(['center', 'top', 'bottom', 'left', 'right']);
+/** 完整显示时留边过渡方式：模糊延展 / 纯色填充。 */
+const BG_EDGES = new Set(['blur', 'color']);
+const BG_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.bmp', '.avif']);
+const BG_MIME_EXT = {
+  'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp',
+  'image/gif': '.gif', 'image/bmp': '.bmp', 'image/avif': '.avif'
+};
+function bgExtOk(ext) { return BG_IMAGE_EXTS.has(String(ext || '').toLowerCase()); }
+function bgAreaName(value) { return Object.hasOwn(BG_AREAS, String(value || '')) ? String(value) : 'content'; }
+/** 读取原始二进制请求体（背景图片上传用）；超过 limit 立即拒绝并断开，防止内存被大文件打爆。 */
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { reject(new Error('too-large')); try { req.destroy(); } catch (_) {} return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+/**
+ * 背景图片缓存（历史记录）：每次上传的图片都复制进 data/bg-history/，用唯一 id 命名，
+ * 索引单独存 index.json；设置里只保存 id，不再引用用户本地原路径，也不再换一张就覆盖旧图。
+ * 原文件删除 / 改名 / 软件重启都不影响已保存的背景；用户可在设置页按需清除历史缓存。
+ */
+const BG_HISTORY_DIR = path.join(APP_ROOT, 'data', 'bg-history');
+const BG_HISTORY_INDEX = path.join(BG_HISTORY_DIR, 'index.json');
+const BG_ID_RE = /^[a-f0-9]{16}$/;
+function bgHistoryRead() {
+  try {
+    const j = JSON.parse(fs.readFileSync(BG_HISTORY_INDEX, 'utf8'));
+    return { items: (Array.isArray(j.items) ? j.items : [])
+      .filter(x => x && BG_ID_RE.test(String(x.id)) && bgExtOk(x.ext))
+      .map(x => ({ id: String(x.id), name: String(x.name || '').slice(0, 120), ext: String(x.ext).toLowerCase(),
+        size: Number(x.size) || 0, addedAt: String(x.addedAt || '') })) };
+  } catch (_) { return { items: [] }; }
+}
+function bgHistoryWrite(data) {
+  fs.mkdirSync(BG_HISTORY_DIR, { recursive: true });
+  const tmp = BG_HISTORY_INDEX + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  fs.renameSync(tmp, BG_HISTORY_INDEX);
+}
+function bgHistoryFile(item) {
+  const fp = path.join(BG_HISTORY_DIR, String(item.id) + String(item.ext));
+  return isUnder(fp, BG_HISTORY_DIR) ? fp : '';
+}
+function bgHistoryFind(id) {
+  return bgHistoryRead().items.find(x => x.id === String(id || '')) || null;
+}
+/** 下发设置页的历史列表：附带每个区域正在使用哪条，供前端标注与「只清未使用」。 */
+function bgHistoryPayload() {
+  const { items } = bgHistoryRead();
+  const used = {};
+  for (const [area, cfg] of Object.entries(BG_AREAS)) {
+    const v = String(store.settings[cfg.image] || '');
+    if (BG_ID_RE.test(v)) (used[v] = used[v] || []).push(area);
+  }
+  return {
+    items: items.map(x => Object.assign({}, x, { usedBy: used[x.id] || [] }))
+      .sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt))),
+    count: items.length,
+    bytes: items.reduce((n, x) => n + x.size, 0),
+    dir: BG_HISTORY_DIR
+  };
+}
+function bgHistoryAdd(buf, ext, name) {
+  const item = { id: crypto.randomBytes(8).toString('hex'), name: String(name || '未命名图片').slice(0, 120),
+    ext: String(ext).toLowerCase(), size: buf.length, addedAt: new Date().toISOString() };
+  fs.mkdirSync(BG_HISTORY_DIR, { recursive: true });
+  const fp = bgHistoryFile(item), tmp = fp + '.tmp';
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, fp);
+  const data = bgHistoryRead();
+  data.items.push(item);
+  bgHistoryWrite(data);
+  return item;
+}
+/** 删除历史条目：磁盘文件与索引同步清理；正在使用的区域切回默认，避免留下指向空文件的设置。 */
+function bgHistoryRemove(ids) {
+  const set = new Set(ids.map(String));
+  if (!set.size) return { removed: 0, released: [] };
+  const data = bgHistoryRead();
+  const keep = [], removedIds = [];
+  for (const it of data.items) {
+    if (!set.has(it.id)) { keep.push(it); continue; }
+    const fp = bgHistoryFile(it);
+    if (fp) { try { fs.unlinkSync(fp); } catch (_) {} }
+    removedIds.push(it.id);
+  }
+  bgHistoryWrite({ items: keep });
+  const released = [];
+  for (const [area, cfg] of Object.entries(BG_AREAS)) {
+    if (!removedIds.includes(String(store.settings[cfg.image] || ''))) continue;
+    store.settings[cfg.image] = '';
+    if (store.settings[cfg.mode] === 'image') store.settings[cfg.mode] = 'default';
+    released.push(area);
+  }
+  if (released.length) store.save();
+  return { removed: removedIds.length, released };
+}
+/** 旧版本把当前背景存成 data/<area>-background.<ext>，换图即覆盖。启动时迁移进历史缓存，避免用户现有背景丢失。 */
+function migrateLegacyBg() {
+  let changed = false;
+  for (const [area, cfg] of Object.entries(BG_AREAS)) {
+    const name = String(store.settings[cfg.image] || '');
+    if (!new RegExp('^' + cfg.file + '\\.[a-z0-9]{3,5}$', 'i').test(name)) continue;
+    const fp = path.join(APP_ROOT, 'data', name);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      const item = bgHistoryAdd(fs.readFileSync(fp), path.extname(name).toLowerCase(), name);
+      store.settings[cfg.image] = item.id;
+      changed = true;
+      try { fs.unlinkSync(fp); } catch (_) {}
+    } catch (e) { console.error('[背景迁移失败]', name, e.message); }
+  }
+  if (changed) store.save();
+}
+function bgImagePath(area = 'content') {
+  const cfg = BG_AREAS[bgAreaName(area)];
+  const name = String(store.settings[cfg.image] || '');
+  if (BG_ID_RE.test(name)) {
+    const item = bgHistoryFind(name);
+    const fp = item ? bgHistoryFile(item) : '';
+    return fp && fs.existsSync(fp) ? fp : '';
+  }
+  // 兼容尚未迁移的旧文件名（正常启动会自动迁移，这里只作兜底）。
+  if (!new RegExp('^' + cfg.file + '\\.[a-z0-9]{3,5}$', 'i').test(name)) return '';
   const fp = path.join(APP_ROOT, 'data', name);
   return isUnder(fp, path.join(APP_ROOT, 'data')) ? fp : '';
 }
+// 旧版单文件背景迁进历史缓存。必须放在 BG_AREAS / BG_HISTORY_DIR 等常量初始化之后，
+// 否则模块顶层调用会撞上 const 的暂时性死区（TDZ）。
+try { migrateLegacyBg(); } catch (e) { console.error('背景缓存迁移失败', e.message); }
 
 /** 和谐模式密码归一化：pin 只留 4–12 位数字；gesture 留 4–9 个不重复的 1–9 序列。非法返回空串。 */
 function normalizeHarmonyPass(raw, type) {
@@ -137,16 +283,20 @@ function bootstrapPayload() {
     };
   }
   const p = bootCache.payload;
+  // 每个书库只 stat 一次；此前 exists / missingFolders / stats 会重复访问同一批路径。
+  const folderExists = p.folders.map(f => fs.existsSync(f.path));
+  let failedCount = 0, dupCount = 0;
+  for (const c of store.comics) { if (c.inFailed) failedCount++; if (c.inDuplicates) dupCount++; }
   return {
     ...p,
     // 设置不缓存：禁漫密码只留在后端，前端只拿到「是否已设置」，每轮现算。
     settings: publicSettings(),
-    folders: p.folders.map(f => ({ ...f, exists: fs.existsSync(f.path) })),
+    folders: p.folders.map((f, i) => ({ ...f, exists: folderExists[i] })),
     stats: { ...store.stats(DELETE_DIR), recycleCount: listRecycle().count,
-      failedCount: store.comics.filter(c => c.inFailed).length,
+      failedCount,
       // 与「重复检视库」列表（listDuplicates）保持一致：失联的重复件也在列表里，徽标就不能漏算。
-      dupCount: store.comics.filter(c => c.inDuplicates).length,
-      missingFolders: p.folders.filter(f => !fs.existsSync(f.path)).length }
+      dupCount,
+      missingFolders: folderExists.reduce((n, ok) => n + (ok ? 0 : 1), 0) }
   };
 }
 
@@ -538,10 +688,20 @@ function clampHistoryLimit(v) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(1, Math.min(500, Math.round(n))) : 50;
 }
+/** 和谐豁免集合按数据版本复用，避免列表里每部作品都重新 split/trim/建 Set。 */
+let harmonyKeysCache = { rev: -1, keys: new Set() };
+function harmonyKeys() {
+  if (harmonyKeysCache.rev !== store.revision) {
+    harmonyKeysCache = {
+      rev: store.revision,
+      keys: new Set((store.settings.harmonyExemptTags || []).map(x => String(x || '').trim().toLowerCase()).filter(Boolean))
+    };
+  }
+  return harmonyKeysCache.keys;
+}
 /** 和谐模式豁免：任一四类元数据字段命中 exemptTags 就不模糊（合集按成员并集判断）。 */
 function isHarmonyExempt(c) {
-  const keys = new Set((store.settings.harmonyExemptTags || [])
-    .map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+  const keys = harmonyKeys();
   if (!keys.size || !c) return false;
   const o = store.withBundleTags(c);
   for (const f of ['tags', 'authors', 'characters', 'works']) {
@@ -589,11 +749,15 @@ function publicComic(c, withPages = false) {
 /* ---------------- 合集（用户手动把多部作品整合成一部） ----------------
  * 合集是一条 isBundle=true 的虚拟作品记录，成员作品原样保留、只在列表里隐藏
  * （inBundleId 指向合集 id）。不移动、不复制、不删任何磁盘文件；解散即恢复。 */
+let visibleCache = { rev: -1, list: [] };
 function visibleComics() {
   // 合集成员不再单独出现在书库/首页/统计里；合集本身仍然是一「部」作品。
   // 已归入「抓取失败库」的作品也从书库移出，只在左栏失败栏里出现（不然会同时挂在两处）。
   // 已标重复（检视库）的作品同理：只在检视库出现，不再泄漏到书库/首页显示成空卡。
-  return store.comics.filter(c => !c.inBundleId && !c.inFailed && !c.inDuplicates);
+  if (visibleCache.rev !== store.revision) {
+    visibleCache = { rev: store.revision, list: store.comics.filter(c => !c.inBundleId && !c.inFailed && !c.inDuplicates) };
+  }
+  return visibleCache.list;
 }
 function bundleMembers(bundle) {
   if (!bundle || !bundle.isBundle || !Array.isArray(bundle.bundleIds)) return [];
@@ -768,17 +932,29 @@ function normSearch(v) {
     .replace(/[\p{P}\p{S}]/gu, '').replace(/\s+/g, ' ').trim();
 }
 
-function matchQuery(c, q) {
-  if (!q) return true;
+// 搜索原文归一化是长库查询的主要 CPU 开销：同一部作品只在数据版本变化后重算。
+let searchCache = { rev: -1, values: new Map() };
+function searchHay(c) {
+  if (searchCache.rev !== store.revision) searchCache = { rev: store.revision, values: new Map() };
+  const cacheKey = c.id || c; // 正常记录用 id；测试/临时对象没有 id 时按对象身份区分
+  if (searchCache.values.has(cacheKey)) return searchCache.values.get(cacheKey);
   // 双语标题：中文主名和日文原名分别进检索池，两个名字都能搜到；
   // 用空格隔开而不是整串归一，避免归一化去掉竖线后产生跨段误命中。
   const bilingual = splitBilingualTitle(c.title);
   const hay = normSearch([bilingual.title, bilingual.altTitle, c.altTitle,
     c.folderName, c.code, c.description, c.uploader,
     ...(c.tags || []), ...(c.authors || []), ...(c.characters || []), ...(c.works || [])].join(' '));
+  searchCache.values.set(cacheKey, hay);
+  return hay;
+}
+function queryTerms(q) {
   // 纯标点关键词归一化后会变空，此时退回字面匹配，别突然放开成全库。
-  const nq = normSearch(q) || String(q ?? '').toLowerCase().trim();
-  return nq.split(' ').filter(Boolean).every(w => hay.includes(w));
+  return (normSearch(q) || String(q ?? '').toLowerCase().trim()).split(' ').filter(Boolean);
+}
+function matchQuery(c, q, terms = null) {
+  if (!q) return true;
+  const hay = searchHay(c);
+  return (terms || queryTerms(q)).every(w => hay.includes(w));
 }
 
 function sortComics(list, sort) {
@@ -848,7 +1024,10 @@ function queryComics(params) {
   const folder = params.get('folder') || '';
   const tagMode = params.get('tagMode') || 'comic';
   const tagField = params.get('tagField') || '';
-  if (q) list = list.filter(c => matchQuery(c, q));
+  if (q) {
+    const terms = queryTerms(q); // 关键词也只归一化一次，不再对每部作品重复处理
+    list = list.filter(c => matchQuery(c, q, terms));
+  }
   if (collection) list = list.filter(c => c.favorite && (c.collectionId || 'default') === collection);
   if (folder && !dupFolder) list = list.filter(c => inFolder(c, folder));
   if (tag) {
@@ -885,7 +1064,11 @@ function previewEntry(e, batchConflict) {
 async function handle(req, res, u) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
-  const body = method === 'POST' || method === 'PATCH' || method === 'PUT' ? await readBody(req) : {};
+  // 背景图片上传走原始二进制请求体（不受 JSON 8MB 限制，也不做 JSON.parse）；
+  // 其余接口保持原来的 JSON 解析。
+  const rawBgUpload = p === '/api/settings/bg-image' && method === 'POST'
+    && /^(image\/|application\/octet-stream)/i.test(String(req.headers['content-type'] || ''));
+  const body = (method === 'POST' || method === 'PATCH' || method === 'PUT') && !rawBgUpload ? await readBody(req) : {};
 
   /* ---------------- 额外功能插件包 ---------------- */
   if (p === '/api/plugins' && method === 'GET') {
@@ -928,6 +1111,31 @@ async function handle(req, res, u) {
     const wasDirty = store._dirty;
     store.flushSave();
     return sendJson(res, 200, { flushed: !!wasDirty });
+  }
+
+  // 前端回填缩略图：/thumb 缺缓存时流式回退原图，前端用已解码的图在画布上缩到 220px 后传回。
+  // 生成放在渲染进程（浏览器图像解码天然异步），主进程不再被 nativeImage 同步解码卡住。
+  if (p === '/api/thumb' && method === 'POST') {
+    const id = String(body.id || '');
+    if (!/^[a-zA-Z0-9_-]+$/.test(id) || !store.comic(id)) return sendJson(res, 404, { error: '作品不存在' });
+    const m = /^data:image\/jpeg;base64,(.+)$/s.exec(String(body.jpeg || ''));
+    if (!m) return sendJson(res, 400, { error: '只接受 jpeg dataURL' });
+    let buf;
+    try { buf = Buffer.from(m[1], 'base64'); } catch (_) { buf = null; }
+    // 220px 封面正常只有几十 KB；超半 MB 或不是 JPEG 魔数的一律拒绝。
+    if (!buf || buf.length < 128 || buf.length > 512 * 1024 || buf[0] !== 0xFF || buf[1] !== 0xD8) {
+      return sendJson(res, 400, { error: '图片数据无效' });
+    }
+    const fp = thumbPath(id);
+    if (!fs.existsSync(fp)) { // 已有缓存直接复用：幂等，重复回填无副作用
+      try {
+        fs.mkdirSync(THUMBS_DIR, { recursive: true });
+        const tmp = fp + '.tmp';
+        fs.writeFileSync(tmp, buf);
+        fs.renameSync(tmp, fp);
+      } catch (e) { return sendJson(res, 500, { error: '写入缩略图失败：' + e.message }); }
+    }
+    return sendJson(res, 200, { ok: true });
   }
 
   if (p === '/api/reader-themes' && method === 'GET') {
@@ -980,8 +1188,7 @@ async function handle(req, res, u) {
     const page = Math.max(1, Math.min(Number.isFinite(nPage) ? Math.floor(nPage) || 1 : 1, pages));
     const [from, to] = ranges ? ranges[page - 1] : [(page - 1) * limit, page * limit];
     const pageItems = list.slice(from, to);
-    // 当前页作品优先生成缩略图（下一帧起即命中缩略图），不阻塞本次响应。
-    queueThumbs(pageItems.filter(c => !c.lost), true);
+    // 缺缓存的封面由前端解码后回填（POST /api/thumb），后端不再排队生成。
     return sendJson(res, 200, {
       total, failedCount, page, pages, limit,
       items: pageItems.map(c => publicComic(c))
@@ -1000,22 +1207,17 @@ async function handle(req, res, u) {
     const recentTake = Math.min(all.length, Math.max(take, want('recent', take * 4)));
     const randomTake = Math.min(all.length, Math.max(1, want('random', take)));
     // 高分榜只认「已发表书评」的评分：只点星星没发表书评、或书评被删掉，都不该继续留在榜上。
+    const byAdded = sortComics(all, 'added'); // 最近添加与收藏共用一次排序，不再对同一库排两遍
     const topRated = sortComics(all.filter(c => c.rating > 0 && (c.reviews || []).length > 0), 'rating').slice(0, take).map(c => publicComic(c));
-    const newlyAdded = sortComics(all, 'added').slice(0, recentTake).map(c => publicComic(c));
-    const favorites = sortComics(all.filter(c => c.favorite), 'added').slice(0, take).map(c => publicComic(c));
+    const newlyAdded = byAdded.slice(0, recentTake).map(c => publicComic(c));
+    const favorites = byAdded.filter(c => c.favorite).slice(0, take).map(c => publicComic(c));
     const random = (() => {
       const pool = (u.searchParams.get('pool') || '').split(',').filter(Boolean);
       const picked = pool.length ? pool.map(id => store.comic(id)).filter(c => c && !c.lost) : sortComics(all, 'random').slice(0, randomTake);
       return picked.slice(0, randomTake).map(c => publicComic(c));
     })();
-    // 首页封面是滚动到附近才懒加载的：缺缓存时 /thumb 会在请求里同步解码大图并生成 220px jpg，
-    // 一批图片撞上就是下滑掉帧。像 /api/comics 那样先把本次要显示的（含合集前 5 张成员封面）
-    // 排进高优后台队列，由分批任务提前生成好，滚动时直接命中缓存。
-    const shown = [topRated, newlyAdded, favorites, random].flat();
-    const raw = shown.map(c => store.comic(c.id)).filter(Boolean);
-    const members = raw.filter(c => c.isBundle)
-      .flatMap(c => (c.bundleIds || []).slice(0, 5).map(id => store.comic(id))).filter(Boolean);
-    queueThumbs([...raw, ...members].filter(c => !c.lost), true);
+    // 首页封面（含合集前 5 张成员封面）缺缓存时同样由前端解码后回填，后端不再排队生成，
+    // 主进程保持空闲，滚动加载不再被同步解码打断。
     return sendJson(res, 200, {
       recentTotal: all.length, // 「最近添加」还能再展开多少，前端据此决定是否显示「查看更多」
       topRated, newlyAdded, favorites, random
@@ -1563,7 +1765,6 @@ async function handle(req, res, u) {
       added.push(item);
     }
     store.addFolder(root);
-    queueThumbs(store.comics.filter(c => !c.lost && c.cover && (c.folderRoot || '').toLowerCase() === root.toLowerCase()), true);
     const arc = { total: archives.length, ok: archives.filter(a => a.status === 'ok').length,
       failed: archives.filter(a => a.status === 'failed').length,
       error: archives.filter(a => a.status === 'error').length,
@@ -2250,15 +2451,39 @@ async function handle(req, res, u) {
       body.autoReadInterval = Math.round(n);
     }
     if ('historyLimit' in body) body.historyLimit = clampHistoryLimit(body.historyLimit);
-    // 软件背景：只允许三种模式与合法 hex 颜色；图片由专用接口写入，设置里只保存文件名。
-    if ('appBgMode' in body) {
-      if (!['default', 'color', 'image'].includes(body.appBgMode)) return sendJson(res, 400, { error: '软件背景模式无效' });
-      body.appBgMode = String(body.appBgMode);
-    }
-    if ('appBgColor' in body) {
-      const c = String(body.appBgColor || '').trim();
-      if (!/^#[0-9a-f]{6}$/i.test(c)) return sendJson(res, 400, { error: '背景颜色格式应为 #RRGGBB' });
-      body.appBgColor = c.toLowerCase();
+    // 三个区域各自校验模式与颜色；图片仍只由专用接口写入，设置里只保存文件名。
+    for (const [area, cfg] of Object.entries(BG_AREAS)) {
+      if (cfg.mode in body) {
+        if (!['default', 'color', 'image'].includes(body[cfg.mode])) return sendJson(res, 400, { error: `${area} 背景模式无效` });
+        body[cfg.mode] = String(body[cfg.mode]);
+      }
+      if (cfg.color in body) {
+        const c = String(body[cfg.color] || '').trim();
+        if (!/^#[0-9a-f]{6}$/i.test(c)) return sendJson(res, 400, { error: '背景颜色格式应为 #RRGGBB' });
+        body[cfg.color] = c.toLowerCase();
+      }
+      if (cfg.fit in body) {
+        if (!BG_FITS.has(body[cfg.fit])) return sendJson(res, 400, { error: `${area} 背景适配方式无效` });
+        body[cfg.fit] = String(body[cfg.fit]);
+      }
+      if (cfg.pos in body) {
+        if (!BG_POSITIONS.has(body[cfg.pos])) return sendJson(res, 400, { error: `${area} 背景对齐位置无效` });
+        body[cfg.pos] = String(body[cfg.pos]);
+      }
+      if (cfg.edge in body) {
+        if (!BG_EDGES.has(body[cfg.edge])) return sendJson(res, 400, { error: `${area} 背景边缘过渡方式无效` });
+        body[cfg.edge] = String(body[cfg.edge]);
+      }
+      if (cfg.edgeColor in body) {
+        const c = String(body[cfg.edgeColor] || '').trim();
+        if (!/^#[0-9a-f]{6}$/i.test(c)) return sendJson(res, 400, { error: '过渡色格式应为 #RRGGBB' });
+        body[cfg.edgeColor] = c.toLowerCase();
+      }
+      if (cfg.edgeBlur in body) {
+        const n = Number(body[cfg.edgeBlur]);
+        if (!Number.isFinite(n) || n < 0 || n > 120) return sendJson(res, 400, { error: '过渡模糊强度需为 0–120' });
+        body[cfg.edgeBlur] = Math.round(n);
+      }
     }
     // 禁漫账号：密码会回填到设置页（本机应用，密码本来就明文存本机），
     // 空密码仍当「没改」处理，只有显式 clearJmPass 才清空。
@@ -2303,35 +2528,71 @@ async function handle(req, res, u) {
       const arr = Array.isArray(body.harmonyExemptTags) ? body.harmonyExemptTags : [];
       body.harmonyExemptTags = [...new Set(arr.map(x => String(x ?? '').trim()).filter(Boolean))].slice(0, 50);
     }
+    // 显示与布局：分辨率档位决定每行本数 / 每页作品数，navMode 决定左栏常驻或收纳。
+    if ('resolution' in body) {
+      const r = String(body.resolution);
+      if (!['720p', '900p', '1080p', '2k', '4k', 'custom'].includes(r)) return sendJson(res, 400, { error: '分辨率档位无效' });
+      body.resolution = r;
+    }
+    if ('navMode' in body) {
+      const m = String(body.navMode);
+      if (!['fixed', 'collapsible'].includes(m)) return sendJson(res, 400, { error: '导航栏模式无效' });
+      body.navMode = m;
+    }
     Object.assign(store.settings, body);
     store.save();
     return sendJson(res, 200, { settings: publicSettings() });
   }
 
-  /* ---------- 软件背景图片：选择 / 读取 / 清除 ---------- */
+  /* ---------- 分区背景图片：内容区 / 左侧导航 / 顶栏，各自上传 / 读取 / 清除 ---------- */
   if (p === '/api/settings/bg-image' && method === 'POST') {
-    const picked = await pickDialog('image');
-    if (picked.canceled || !picked.path) return sendJson(res, 200, { canceled: true });
-    const ext = path.extname(picked.path).toLowerCase();
-    if (!MIME[ext] || !['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif'].includes(ext)) {
-      return sendJson(res, 400, { error: '请选择 jpg / png / webp / gif / bmp / avif 图片' });
+    const area = bgAreaName(u.searchParams.get('area'));
+    const cfg = BG_AREAS[area];
+    let ext = '';
+    let buf = null;
+    let nameHint = '';
+    if (rawBgUpload) {
+      // 浏览器/Electron 渲染进程的原生文件选择：前端直接以二进制上传，不依赖系统对话框接口。
+      const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      try { nameHint = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch (_) { nameHint = ''; }
+      ext = path.extname(nameHint).toLowerCase();
+      if (!ext) ext = path.extname(String(u.searchParams.get('ext') || '')).toLowerCase();
+      if (!ext) ext = BG_MIME_EXT[ct] || '';
+      if (!bgExtOk(ext)) return sendJson(res, 400, { error: '请选择 jpg / png / webp / gif / bmp / avif 图片' });
+      try { buf = await readRaw(req, 20 * 1024 * 1024); }
+      catch (e) {
+        return sendJson(res, e.message === 'too-large' ? 413 : 400,
+          { error: e.message === 'too-large' ? '图片超过 20MB，请换一张小一些的' : '读取上传图片失败：' + e.message });
+      }
+      if (!buf.length) return sendJson(res, 400, { error: '图片内容为空' });
+    } else {
+      // 兼容旧调用：没有二进制请求体时仍弹系统文件选择框。
+      const picked = await pickDialog('image');
+      if (picked.error) return sendJson(res, 400, { error: picked.error });
+      if (picked.canceled || !picked.path) return sendJson(res, 200, { canceled: true });
+      nameHint = path.basename(picked.path);
+      ext = path.extname(picked.path).toLowerCase();
+      if (!bgExtOk(ext)) {
+        return sendJson(res, 400, { error: '请选择 jpg / png / webp / gif / bmp / avif 图片' });
+      }
+      let size = 0;
+      try { size = fs.statSync(picked.path).size; } catch (_) { return sendJson(res, 400, { error: '无法读取该图片' }); }
+      if (size > 20 * 1024 * 1024) return sendJson(res, 400, { error: '图片超过 20MB，请换一张小一些的' });
+      try { buf = fs.readFileSync(picked.path); } catch (_) { return sendJson(res, 400, { error: '无法读取该图片' }); }
     }
-    let size = 0;
-    try { size = fs.statSync(picked.path).size; } catch (_) { return sendJson(res, 400, { error: '无法读取该图片' }); }
-    if (size > 20 * 1024 * 1024) return sendJson(res, 400, { error: '图片超过 20MB，请换一张小一些的' });
-    const name = `app-background${ext === '.jpeg' ? '.jpg' : ext}`;
-    const dest = path.join(APP_ROOT, 'data', name);
-    try {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(picked.path, dest);
-    } catch (e) { return sendJson(res, 500, { error: '保存背景图片失败：' + e.message }); }
-    store.settings.appBgImage = name;
-    store.settings.appBgMode = 'image';
+    if (ext === '.jpeg' || ext === '.jfif') ext = '.jpg';
+    // 图片内容复制进本地历史缓存，设置里只存 id：原文件删除/改名都不会影响已保存的背景。
+    let item;
+    try { item = bgHistoryAdd(buf, ext, nameHint || (cfg.file + ext)); }
+    catch (e) { return sendJson(res, 500, { error: '保存背景图片失败：' + e.message }); }
+    // 旧图不删：留在历史里随时可重新应用；换图不再覆盖上一张。
+    store.settings[cfg.image] = item.id;
+    store.settings[cfg.mode] = 'image';
     store.save();
-    return sendJson(res, 200, { canceled: false, image: name, settings: publicSettings() });
+    return sendJson(res, 200, { canceled: false, area, image: item.id, settings: publicSettings(), history: bgHistoryPayload() });
   }
   if (p === '/api/settings/bg-image' && method === 'GET') {
-    const fp = appBgImagePath();
+    const fp = bgImagePath(u.searchParams.get('area'));
     if (!fp || !fs.existsSync(fp)) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(fp).toLowerCase()] || 'application/octet-stream',
@@ -2340,12 +2601,59 @@ async function handle(req, res, u) {
     return fs.createReadStream(fp).pipe(res);
   }
   if (p === '/api/settings/bg-image' && method === 'DELETE') {
-    const fp = appBgImagePath();
-    if (fp) { try { fs.unlinkSync(fp); } catch (_) {} }
-    store.settings.appBgImage = '';
-    if (store.settings.appBgMode === 'image') store.settings.appBgMode = 'default';
+    const area = bgAreaName(u.searchParams.get('area'));
+    const cfg = BG_AREAS[area];
+    // 只解除应用，不删缓存文件：历史记录保留，之后仍可重新应用。
+    store.settings[cfg.image] = '';
+    if (store.settings[cfg.mode] === 'image') store.settings[cfg.mode] = 'default';
     store.save();
-    return sendJson(res, 200, { settings: publicSettings() });
+    return sendJson(res, 200, { area, settings: publicSettings(), history: bgHistoryPayload() });
+  }
+
+  /* ---------- 历史背景缓存：查看 / 预览 / 应用 / 单条删除 / 按需清除 ---------- */
+  if (p === '/api/settings/bg-history' && method === 'GET') {
+    return sendJson(res, 200, bgHistoryPayload());
+  }
+  if (p === '/api/settings/bg-history/file' && method === 'GET') {
+    const item = bgHistoryFind(u.searchParams.get('id'));
+    const fp = item ? bgHistoryFile(item) : '';
+    if (!fp || !fs.existsSync(fp)) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, {
+      'Content-Type': MIME[item.ext] || 'application/octet-stream',
+      'Content-Length': item.size,
+      'Cache-Control': 'private, max-age=86400'
+    });
+    return fs.createReadStream(fp).pipe(res);
+  }
+  if (p === '/api/settings/bg-history/apply' && method === 'POST') {
+    const area = bgAreaName(body.area), cfg = BG_AREAS[area];
+    const item = bgHistoryFind(body.id);
+    const fp = item ? bgHistoryFile(item) : '';
+    if (!item || !fp || !fs.existsSync(fp)) return sendJson(res, 404, { error: '这张历史背景已不存在，请刷新列表' });
+    store.settings[cfg.image] = item.id;
+    store.settings[cfg.mode] = 'image';
+    store.save();
+    return sendJson(res, 200, { area, image: item.id, settings: publicSettings(), history: bgHistoryPayload() });
+  }
+  if (p === '/api/settings/bg-history' && method === 'DELETE') {
+    const all = u.searchParams.get('all') === '1';
+    const unused = u.searchParams.get('unused') === '1';
+    const id = String(u.searchParams.get('id') || '');
+    let ids = [];
+    if (all) ids = bgHistoryRead().items.map(x => x.id);
+    else if (unused) {
+      const used = new Set();
+      for (const cfg of Object.values(BG_AREAS)) {
+        const v = String(store.settings[cfg.image] || '');
+        if (v) used.add(v);
+      }
+      ids = bgHistoryRead().items.filter(x => !used.has(x.id)).map(x => x.id);
+    } else {
+      if (!BG_ID_RE.test(id)) return sendJson(res, 400, { error: '历史记录编号无效' });
+      ids = [id];
+    }
+    const out = bgHistoryRemove(ids);
+    return sendJson(res, 200, Object.assign({ ok: true }, out, { settings: publicSettings(), history: bgHistoryPayload() }));
   }
 
   // 和谐模式密码校验：密码只留本机，前端拿不到明文，只能把输入送回来比对。
@@ -2540,10 +2848,9 @@ function serveThumb(res, u) {
   if (!fs.existsSync(fp)) {
     let c = store.comic(id);
     healStaleCover(c);
-    // 缺缓存时绝不在请求里同步解码大图：那会卡住整个服务进程，首页/列表一屏几十张就掉帧。
-    // 改为排进高优队列后台生成，本次先回退原图（流式发送、由浏览器解码），下次请求即命中缓存。
-    if (c && !c.lost && c.cover && fs.existsSync(c.cover)) queueThumbs([c], true);
-    // 生成失败（例如浏览器模式无 Electron nativeImage）：直接回退原图，保证封面不裂
+    // 缺缓存时绝不在主进程同步解码大图：旧方案每 30ms 一张排队解码，全库 2700+ 张排队期间
+    // 服务进程被反复卡住，是加载卡顿的主因。现在直接流式回退原图（浏览器异步解码），
+    // 由前端把已解码的封面缩到 220px 后 POST /api/thumb 回填缓存，下次请求即命中。
     if (!fs.existsSync(fp)) {
       c = store.comic(id);
       if (c && c.cover && fs.existsSync(c.cover) && isImage(c.cover) && isAllowed(c.cover)) {
