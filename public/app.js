@@ -80,6 +80,7 @@ const state = {
   // 和谐模式：null=尚未初始化，首次 bootstrap 时按设置里的「默认打开」决定；之后只改界面态，不被后续 bootstrap 重置。
   harmony: null,
   harmonySettingCat: 'security', // 设置页左侧分区当前选中项（默认落在安全设置，方便找到和谐模式）
+  prevView: null, // 上一次渲染的视图，用于判断是否刚进入设置页、决定要不要重放分区动画
   plugin: null, // 额外功能插件包状态：未安装时批量/自动抓取入口都不显示
   extraFetchLoaded: false,
   bundleDraft: null // 制作编辑弹窗的暂存选择
@@ -341,7 +342,7 @@ async function bootstrap(keepScroll = false) {
   applyHarmony();
   const name = state.boot.user.name || '本地用户';
   $('#avatar').textContent = name.slice(0, 1).toUpperCase();
-  applyPerRow(); applyHash(true); renderNav(); renderTags();
+  applyPerRow(); applyDisplayPreset(); applyNavMode(); applyHash(true); renderNav(); renderTags();
   await render();
   if (keep) {
     const c = $('#content');
@@ -636,26 +637,167 @@ function renderTags() {
   $('#tagList').innerHTML = builtin + pins + userTags;
 }
 
+/* 分辨率档位：每档同时决定「每行本数」与「每页行数」，两者相乘即每页作品数（也是传给后端 /api/comics 的 limit）。
+ * 列数变化会让封面与 cqw 控件等比缩放，因此不同分辨率下显示的作品数量与卡片大小都自动适配。
+ * 默认值 1080p 对应每行 8 本 / 每页 12 行 / 96 部，与旧行为（8 本、floor(100/8)=12 行）完全一致，老数据无感。 */
+const RESOLUTION_PRESETS = {
+  '720p':  { label: '1280 × 720',            perRow: 5,  rows: 8 },
+  '900p':  { label: '1600 × 900',            perRow: 6,  rows: 10 },
+  '1080p': { label: '1080p（1920 × 1080）',   perRow: 8,  rows: 12 },
+  '2k':    { label: '2K（2560 × 1440）',      perRow: 10, rows: 16 },
+  '4k':    { label: '4K（3840 × 2160）',      perRow: 12, rows: 20 },
+};
+function resolutionKey() {
+  const k = state.boot?.settings?.resolution;
+  if (k === 'custom' || (k && RESOLUTION_PRESETS[k])) return k;
+  // 老数据没有 resolution 字段：若「每行本数」已被手动改过，按自定义处理，别让档位悄悄覆盖。
+  const per = Number(state.boot?.settings?.perRow);
+  return per && per !== 8 ? 'custom' : '1080p';
+}
+function resolutionInfo() {
+  const k = resolutionKey(), p = RESOLUTION_PRESETS[k];
+  const cols = pageCols(), rows = pageRows(cols);
+  return p ? `当前 ${p.label}：每行 ${cols} 本 · 每页 ${rows} 行 · 每页 ${cols * rows} 部`
+           : `当前自定义：每行 ${cols} 本 · 每页 ${rows} 行 · 每页 ${cols * rows} 部`;
+}
 /** 每行本数决定列数与封面大小：列数少 → 卡片宽 → 封面按比例放大。 */
 function applyPerRow() {
   const n = Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8));
   document.documentElement.style.setProperty('--cols', n);
 }
-/** 软件整体背景：纯色改 --bg，图片走专用接口并按时间戳破缓存；默认恢复内置浅色。 */
+/** 档位 class 供 CSS 做内容区间距的轻量适配；列数与每页数量由 --cols / pageCapacity 负责。 */
+function applyDisplayPreset() {
+  document.body.classList.remove(...Object.keys(RESOLUTION_PRESETS).map(k => 'res-' + k), 'res-custom');
+  document.body.classList.add('res-' + resolutionKey());
+}
+/* 左侧导航栏模式：fixed=常驻式（加宽、始终展开）；collapsible=收纳式（默认窄条，悬停展开、移开收起）。
+ * navPinned 记录收纳式下用汉堡按钮「钉住展开」的状态，避免鼠标移开又被收起。 */
+let navPinned = false;
+function navMode() { return state.boot?.settings?.navMode === 'collapsible' ? 'collapsible' : 'fixed'; }
+function applyNavMode() {
+  const mode = navMode(), side = $('.sidebar');
+  document.body.classList.toggle('nav-fixed', mode === 'fixed');
+  document.body.classList.toggle('nav-collapsible', mode === 'collapsible');
+  navPinned = false;
+  if (side) side.classList.toggle('collapsed', mode === 'collapsible');
+}
+/* 收纳式：鼠标移入临时展开、移出收起；被汉堡按钮钉住时不自动收起。 */
+const $sideNav = $('#sidebar');
+if ($sideNav) {
+  $sideNav.addEventListener('mouseenter', () => {
+    if (navMode() === 'collapsible' && !navPinned) $sideNav.classList.remove('collapsed');
+  });
+  $sideNav.addEventListener('mouseleave', () => {
+    if (navMode() === 'collapsible' && !navPinned) $sideNav.classList.add('collapsed');
+  });
+}
+/* 背景分成内容区 / 左栏 / 顶栏：三套设置独立生效，互不覆盖。 */
+const BG_AREAS_UI = {
+  content: { area: 'content', title: '内容区', tip: '作品列表和详情页所在的主区域',
+    mode: 'appBgMode', color: 'appBgColor', image: 'appBgImage', fit: 'appBgFit', pos: 'appBgPos',
+    edge: 'appBgEdge', edgeColor: 'appBgEdgeColor', edgeBlur: 'appBgEdgeBlur',
+    panel: '--bg', imageVar: '--app-bg-image', sizeVar: '--app-bg-size', repeatVar: '--app-bg-repeat', posVar: '--app-bg-pos',
+    layerVar: '--app-bg-layer', filterVar: '--app-bg-filter',
+    overlayVar: '--content-overlay', ink: '--content-ink', muted: '--content-muted', fallback: '#f4f6fa', inkDefault: '#1f2937', mutedDefault: '#5b6b82' },
+  nav: { area: 'nav', title: '左侧导航栏', tip: '书库列表与标签快捷入口所在区域',
+    mode: 'navBgMode', color: 'navBgColor', image: 'navBgImage', fit: 'navBgFit', pos: 'navBgPos',
+    edge: 'navBgEdge', edgeColor: 'navBgEdgeColor', edgeBlur: 'navBgEdgeBlur',
+    panel: '--side', imageVar: '--nav-bg-image', sizeVar: '--nav-bg-size', repeatVar: '--nav-bg-repeat', posVar: '--nav-bg-pos',
+    layerVar: '--nav-bg-layer', filterVar: '--nav-bg-filter',
+    overlayVar: '--nav-overlay', ink: '--nav-ink', muted: '--nav-muted', fallback: '#edf0f6', inkDefault: '#3f4a5c', mutedDefault: '#7c8aa0' },
+  top: { area: 'top', title: '顶部栏', tip: '搜索框与上方工具栏所在区域',
+    mode: 'topBgMode', color: 'topBgColor', image: 'topBgImage', fit: 'topBgFit', pos: 'topBgPos',
+    edge: 'topBgEdge', edgeColor: 'topBgEdgeColor', edgeBlur: 'topBgEdgeBlur',
+    panel: '--top-panel', imageVar: '--top-bg-image', sizeVar: '--top-bg-size', repeatVar: '--top-bg-repeat', posVar: '--top-bg-pos',
+    layerVar: '--top-bg-layer', filterVar: '--top-bg-filter',
+    overlayVar: '--top-overlay', ink: '--top-ink', muted: '--top-muted', fallback: '#ffffff', inkDefault: '#5b6b82', mutedDefault: '#5b6b82' }
+};
+/* 背景图适配方式：cover 填充裁切不变形 / contain 完整显示留边 / fill 拉伸铺满 / tile 原图平铺。 */
+const BG_FITS = [['cover', '填充裁切'], ['contain', '完整显示'], ['fill', '拉伸铺满'], ['tile', '平铺']];
+const BG_POSITIONS = [['center', '居中'], ['top', '顶部'], ['bottom', '底部'], ['left', '左侧'], ['right', '右侧']];
+const BG_FIT_VALUES = new Set(BG_FITS.map(x => x[0]));
+const BG_POS_VALUES = new Set(BG_POSITIONS.map(x => x[0]));
+/* 完整显示时留边过渡方式：模糊延展（同一张图放大模糊铺满）/ 纯色填充（自定义过渡色）。 */
+const BG_EDGES = [['blur', '模糊延展'], ['color', '纯色填充']];
+const BG_EDGE_VALUES = new Set(BG_EDGES.map(x => x[0]));
+const BG_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/avif'];
+function bgFitCss(fit) {
+  if (fit === 'contain') return { size: 'contain', repeat: 'no-repeat' };
+  if (fit === 'fill') return { size: '100% 100%', repeat: 'no-repeat' };
+  if (fit === 'tile') return { size: 'auto', repeat: 'repeat' };
+  return { size: 'cover', repeat: 'no-repeat' };
+}
+function bgPosCss(pos) {
+  return ({ top: 'center top', bottom: 'center bottom', left: 'left center', right: 'right center' })[pos] || 'center center';
+}
+/** 校验并归一化某区域的适配方式 / 对齐位置，非法或缺失时回退默认值。 */
+function bgFitOf(s, cfg) { return BG_FIT_VALUES.has(s?.[cfg.fit]) ? s[cfg.fit] : 'cover'; }
+function bgPosOf(s, cfg) { return BG_POS_VALUES.has(s?.[cfg.pos]) ? s[cfg.pos] : 'center'; }
+function bgEdgeOf(s, cfg) { return BG_EDGE_VALUES.has(s?.[cfg.edge]) ? s[cfg.edge] : 'blur'; }
+function bgEdgeColorOf(s, cfg) {
+  const c = String(s?.[cfg.edgeColor] || '');
+  return /^#[0-9a-f]{6}$/i.test(c) ? c : '#1f2937';
+}
+function bgEdgeBlurOf(s, cfg) {
+  const n = Number(s?.[cfg.edgeBlur]);
+  return Number.isFinite(n) ? Math.max(0, Math.min(120, Math.round(n))) : 48;
+}
+/** 当前是否处于「完整显示 + 模糊延展」：只有这种组合才需要额外的模糊底图层。 */
+function bgLayerActive(s, cfg) {
+  return !!bgImageUrl(s, cfg) && bgFitOf(s, cfg) === 'contain' && bgEdgeOf(s, cfg) === 'blur';
+}
+/** 当前区域背景图片地址（同一张图不重复拉取，换图/清除后刷新版本号强制重取）；没有图片时返回空串。 */
+let bgImageStamp = Date.now();
+function bgImageUrl(s, cfg) {
+  if (s?.[cfg.mode] !== 'image' || !s?.[cfg.image]) return '';
+  return `/api/settings/bg-image?area=${encodeURIComponent(cfg.area)}&v=${encodeURIComponent(s[cfg.image])}&ts=${bgImageStamp}`;
+}
+function bgTextInk(color) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(color || ''));
+  if (!m) return ['#1f2937', '#5b6b82'];
+  const n = parseInt(m[1], 16);
+  const lum = [n >> 16, (n >> 8) & 255, n & 255]
+    .map(v => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); })
+    .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  return lum < 0.42 ? ['#f8fafc', '#cbd5e1'] : ['#1f2937', '#5b6b82'];
+}
+function applyOneBackground(root, cfg, s) {
+  const mode = s[cfg.mode] || 'default';
+  const set = (name, value) => root.style.setProperty(name, value);
+  const url = bgImageUrl(s, cfg);
+  if (url) {
+    const fit = bgFitOf(s, cfg), pos = bgPosOf(s, cfg);
+    const { size, repeat } = bgFitCss(fit);
+    const contain = fit === 'contain';
+    const edge = contain ? bgEdgeOf(s, cfg) : 'blur';
+    const blurEdge = contain && edge === 'blur';
+    // 完整显示时留边底色：模糊延展垫深色底，纯色填充用自定义过渡色（不再一律死黑）。
+    set(cfg.panel, contain && edge === 'color' ? bgEdgeColorOf(s, cfg) : '#1f2937');
+    set(cfg.imageVar, `url("${url}")`);
+    set(cfg.sizeVar, size); set(cfg.repeatVar, repeat); set(cfg.posVar, bgPosCss(pos));
+    set(cfg.layerVar, blurEdge ? `url("${url}")` : 'none');
+    // 只有真正需要模糊延展时才写 filter；否则留 none，避免 blur(0px) 也让全屏伪元素升级成合成层拖慢滚动。
+    const blurPx = blurEdge ? bgEdgeBlurOf(s, cfg) : 0;
+    set(cfg.filterVar, blurPx > 0 ? `blur(${blurPx}px)` : 'none');
+    // 模糊延展自带柔和底色，压暗一点即可；纯色填充压得更轻，避免过渡色被压成死黑。
+    set(cfg.overlayVar, blurEdge ? 'rgba(15,23,42,.34)' : contain ? 'rgba(15,23,42,.22)' : 'rgba(15,23,42,.58)');
+    set(cfg.ink, '#f8fafc'); set(cfg.muted, '#cbd5e1');
+    return;
+  }
+  const savedColor = String(s[cfg.color] || '');
+  const color = mode === 'color' && /^#[0-9a-f]{6}$/i.test(savedColor) ? savedColor : cfg.fallback;
+  const [ink, muted] = mode === 'color' ? bgTextInk(color) : [cfg.inkDefault, cfg.mutedDefault];
+  set(cfg.panel, color);
+  set(cfg.imageVar, 'none');
+  set(cfg.sizeVar, 'cover'); set(cfg.repeatVar, 'no-repeat'); set(cfg.posVar, 'center center');
+  set(cfg.layerVar, 'none'); set(cfg.filterVar, 'none');
+  set(cfg.overlayVar, 'transparent');
+  set(cfg.ink, ink); set(cfg.muted, muted);
+}
 function applyAppBackground() {
   const s = state.boot?.settings || {};
   const root = document.documentElement;
-  const mode = s.appBgMode || 'default';
-  if (mode === 'color') {
-    root.style.setProperty('--bg', s.appBgColor || '#f4f6fa');
-    root.style.setProperty('--app-bg-image', 'none');
-  } else if (mode === 'image' && s.appBgImage) {
-    root.style.setProperty('--bg', '#f4f6fa');
-    root.style.setProperty('--app-bg-image', `url("/api/settings/bg-image?ts=${Date.now()}")`);
-  } else {
-    root.style.setProperty('--bg', '#f4f6fa');
-    root.style.setProperty('--app-bg-image', 'none');
-  }
+  for (const cfg of Object.values(BG_AREAS_UI)) applyOneBackground(root, cfg, s);
 }
 /* ---------------- 列表分页 ---------------- */
 /** 所有列表视图都有页数功能：网格走后端分页，书签 / 回收站前端按同容量切片。 */
@@ -667,8 +809,11 @@ function setListPage(total) {
   state.page = Math.max(1, Math.min(state.page || 1, state.pages));
 }
 function pageCols() { return Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8)); }
-/** 行数取使「列数 × 行数」不超过且最接近 100 的值，保证每页都是整行。 */
-function pageRows(cols = pageCols()) { return Math.max(1, Math.floor(100 / cols)); }
+/** 每页行数由分辨率档位决定（自定义档沿用旧的「最接近 100」规则），保证每页都是整行。 */
+function pageRows(cols = pageCols()) {
+  const p = RESOLUTION_PRESETS[resolutionKey()];
+  return p ? p.rows : Math.max(1, Math.floor(100 / cols));
+}
 function pageCapacity() { const cols = pageCols(); return cols * pageRows(cols); }
 /** 分页栏固定格式并居中：上一页 → 第 x / y 页 → 跳转 → 下一页。 */
 function pager() {
@@ -719,15 +864,138 @@ async function loadHome() {
   h.random = h.random.slice(0, homeRandomCount());
   state.home = h; state.randomRefresh = false;
 }
-/** 保存软件背景设置并立即生效，不要求重启客户端。 */
+/** 保存软件背景设置并立即生效，不要求重启客户端；重绘设置页时保留当前滚动位置。 */
 async function saveAppBackground(patch, successMsg = '软件背景已更新') {
   try {
+    const keep = state.view === 'settings' ? ($('#content')?.scrollTop || 0) : 0;
     const r = await api('/api/settings', { method: 'POST', body: patch });
     state.boot.settings = r.settings;
     applyAppBackground();
-    await render();
+    if (state.view === 'settings') {
+      state.restoreScroll = keep;
+      await render();
+    }
     toast(successMsg);
   } catch (e) { toast('背景设置失败：' + e.message); }
+}
+/** 背景显示类设置的中文名（用于保存失败提示）。 */
+const BG_DISPLAY_LABEL = { fit: '适配方式', pos: '对齐位置', edge: '边缘过渡', edgeColor: '过渡色', edgeBlur: '模糊强度' };
+/** 切换某区域的图片适配 / 对齐 / 边缘过渡：先即时更新预览与界面，再静默保存，不整页重绘。 */
+async function saveBgDisplay(area, key, value) {
+  const cfg = BG_AREAS_UI[area];
+  if (!cfg || !(key in BG_DISPLAY_LABEL)) return;
+  let v = value;
+  if (key === 'fit') { if (!BG_FIT_VALUES.has(v)) return; }
+  else if (key === 'pos') { if (!BG_POS_VALUES.has(v)) return; }
+  else if (key === 'edge') { if (!BG_EDGE_VALUES.has(v)) return; }
+  else if (key === 'edgeColor') {
+    v = String(v || '').trim().toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(v)) { toast('过渡色格式应为 #RRGGBB'); return; }
+  } else if (key === 'edgeBlur') {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    v = Math.max(0, Math.min(120, Math.round(n)));
+  }
+  const prev = state.boot.settings[cfg[key]];
+  if (prev === v) return;
+  state.boot.settings[cfg[key]] = v;
+  applyAppBackground();
+  paintBgArea(area);
+  try {
+    const r = await api('/api/settings', { method: 'POST', body: bgPatch(area, { [key]: v }) });
+    if (r?.settings) state.boot.settings[cfg[key]] = r.settings[cfg[key]];
+  } catch (e) {
+    state.boot.settings[cfg[key]] = prev;
+    applyAppBackground();
+    paintBgArea(area);
+    toast(BG_DISPLAY_LABEL[key] + '保存失败：' + e.message);
+  }
+}
+/** 从图片左右边缘取平均色作为过渡色，省得手动对着调。 */
+async function pickBgEdgeColor(area) {
+  const cfg = BG_AREAS_UI[area];
+  const url = bgImageUrl(state.boot.settings, cfg);
+  if (!url) return toast('先选择一张背景图片');
+  try {
+    const img = await new Promise((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = () => rej(new Error('图片加载失败'));
+      i.src = url;
+    });
+    const W = Math.min(80, img.naturalWidth || 80), H = Math.min(80, img.naturalHeight || 80);
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, W, H);
+    // 只取左右各 12% 宽的窄条（正是浅色留边紧挨着的位置），平均后更接近视觉边缘色。
+    const bw = Math.max(1, Math.round(W * 0.12));
+    let r = 0, g = 0, b = 0, n = 0;
+    for (const x of [0, W - bw]) {
+      const d = ctx.getImageData(x, 0, bw, H).data;
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+    }
+    if (!n) throw new Error('没有取到有效像素');
+    const hex = '#' + [r / n, g / n, b / n].map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+    const inp = document.querySelector(`input[data-bgedgecolor="${area}"]`);
+    if (inp) inp.value = hex;
+    await saveBgDisplay(area, 'edgeColor', hex);
+    toast('已按图片边缘取色：' + hex);
+  } catch (e) { toast('取色失败：' + e.message); }
+}
+/** 上传背景图片（原生文件选择 / 拖拽共用）：先本地即时预览，成功后再应用到主界面。 */
+async function uploadBgImage(area, file) {
+  const cfg = BG_AREAS_UI[area];
+  if (!cfg || !file) return;
+  const name = String(file.name || '');
+  const extOk = /\.(jpe?g|jfif|png|webp|gif|bmp|avif)$/i.test(name);
+  const typeOk = BG_IMAGE_TYPES.includes(String(file.type || '').toLowerCase());
+  if (!typeOk && !extOk) return toast('请选择 jpg / png / webp / gif / bmp / avif 图片');
+  if (file.size > 20 * 1024 * 1024) return toast('图片超过 20MB，请换一张小一些的');
+  if (!file.size) return toast('图片内容为空，请换一张');
+  const wrap = document.querySelector(`.appbg-area[data-bgarea="${area}"]`);
+  const pv = wrap?.querySelector(`[data-bgpreview="${area}"]`);
+  const meta = wrap?.querySelector(`[data-bgmeta="${area}"]`);
+  const prevStyle = pv ? pv.getAttribute('style') || '' : '';
+  const prevMeta = meta ? meta.textContent || '' : '';
+  const objectUrl = URL.createObjectURL(file);
+  if (pv) {
+    // 选完立即用本地图片预览（尚未上传完成也能先看到适配与过渡效果）。
+    pv.classList.remove('is-empty');
+    pv.classList.add('is-loading');
+    pv.setAttribute('style', bgPreviewStyle(state.boot.settings, cfg, objectUrl));
+  }
+  if (meta) meta.textContent = `正在应用：${name}`;
+  try {
+    const ext = (name.match(/\.[a-z0-9]+$/i) || [''])[0];
+    const r = await fetch(`/api/settings/bg-image?area=${encodeURIComponent(area)}&ext=${encodeURIComponent(ext)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(name || 'image') },
+      body: file
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('上传失败 ' + r.status));
+    state.boot.settings = j.settings;
+    state.bgHistory = j.history || state.bgHistory;
+    bgImageStamp = Date.now();
+    applyAppBackground();
+    URL.revokeObjectURL(objectUrl);
+    if (state.view === 'settings') {
+      const keep = $('#content')?.scrollTop || 0;
+      state.restoreScroll = keep;
+      await render();
+    }
+    toast('背景图片已应用');
+  } catch (e) {
+    URL.revokeObjectURL(objectUrl);
+    if (pv) {
+      pv.classList.remove('is-loading');
+      pv.setAttribute('style', prevStyle);
+      pv.classList.toggle('is-empty', !(state.boot.settings[cfg.mode] === 'image' && state.boot.settings[cfg.image]));
+    }
+    if (meta) meta.textContent = prevMeta;
+    toast('设置背景图片失败：' + e.message);
+  }
 }
 /** 列表重绘后恢复滚动：立刻设一次，再在布局稳定前补两次，避免闪回顶部。 */
 function applyContentScroll(content, top) {
@@ -753,6 +1021,8 @@ async function render() {
   }
   const v = state.view;
   const content = $('#content');
+  const prevView = state.prevView;        // 用于判断「是否刚进入设置页」，决定要不要重放分区动画
+  state.prevView = v;
   // 离开详情页时丢弃编辑草稿：只有点「保存修改」才落盘。
   if (v !== 'detail' && state.detailEditing) {
     state.detailEditing = false; state.detailEditId = null; state.detailDraft = null; state.detailPicked = null;
@@ -814,6 +1084,8 @@ async function render() {
       state.reviewDraftFor = state.comicId; // 这份 DOM（含 textarea）属于当前作品
     }
     else if (v === 'profile' || v === 'settings') {
+      // 历史背景列表只在首次进入设置页拉取；之后由各操作直接更新 state.bgHistory。
+      if (v === 'settings' && !state.bgHistory) { await loadBgHistory(); if (!fresh()) return; }
       state.profile = await api('/api/profile'); if (!fresh()) return;
       content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
       if (v === 'settings') {
@@ -856,12 +1128,13 @@ async function render() {
   $('#moveBtn').classList.toggle('active-mode', state.selectMode && state.selectKind === 'move');
   if (state.selectMode) content.insertAdjacentHTML('afterbegin',
     state.selectKind === 'move' ? moveBar() : state.selectKind === 'failed' ? failedSelectBar() : deleteBar());
-  if (v === 'settings') applySettingsCategory();
+  if (v === 'settings') applySettingsCategory(prevView !== 'settings');
   setupCoverLoading();
   setupRecommendCarousel();
   setupBundleCarousel();
   adaptWideCover();
   setupDetailEdit();
+  syncKbFocus(); // 键盘选择模式：重绘后按语义 id 恢复选中高亮；当前页没有该项则退出模式
   // 顶部一行：询问是否回到上次翻到的那一页（用户主动点左侧导航进来时才出现）
   const pr = state.pendingResume;
   if (pr && pr.view === state.view && pagedView() && state.page === 1) {
@@ -935,9 +1208,9 @@ function section(title, list, extra = '', foot = '', gridId = '') {
   if (!list?.length) return '';
   return `<div class="section"><h2>${title}${extra}</h2>${gridOpen(gridId)}${list.map(c => card(c)).join('')}</div>${foot ? `<div class="section-foot"${gridId ? ` id="${gridId}Foot"` : ''}>${foot}</div>` : ''}</div>`;
 }
-/* 封面低并发懒加载：原生 loading="lazy" 在下滑时会一次放出几十个 /thumb 请求，
- * 而缺缓存的 /thumb 会在主进程同步解码大图生成 220px jpg，一批撞上就掉帧。
- * 改成「进入视口附近才排队、同时在途最多 3 张」，缩略图预热队列也有时间先生成好。 */
+/* 封面低并发懒加载：原生 loading="lazy" 在下滑时会一次放出几十个 /thumb 请求。
+ * 缺缓存的 /thumb 会流式回退原图（浏览器异步解码），随后由下方的回填逻辑生成缓存。
+ * 改成「进入视口附近才排队、同时在途最多 3 张」，首屏不会被几十张原图同时解码卡住。 */
 let coverQueue = [], coverActive = 0, coverObserver = null, coverInFlight = new Set();
 const COVER_MAX_ACTIVE = 3;
 const COVER_LOAD_TIMEOUT = 20000;
@@ -979,6 +1252,56 @@ function setupCoverLoading(root = document) {
   root.querySelectorAll('img[data-src]').forEach(img => coverObserver.observe(img));
   pumpCovers();
 }
+/* 缩略图渲染进程回填：/thumb 缺缓存时后端流式回退原图，图片已在浏览器侧异步解码完成。
+ * 趁解码结果还在，把封面画到 220px 画布导出小 jpeg 上传缓存，之后永久命中 /thumb。
+ * 旧方案在主进程用 nativeImage 每 30ms 同步解码一张排队生成，全库 2700+ 张排队期间
+ * 服务进程被反复卡住，是加载卡顿的主因；现在生成与主进程完全解耦。 */
+const thumbFillQueue = [], thumbFillDone = new Set();
+let thumbFillActive = 0;
+function scheduleThumbFill(img) {
+  const src = img.currentSrc || img.src || '';
+  if (!src.includes('/thumb?')) return;
+  const m = /[?&]id=([^&]+)/.exec(src);
+  if (!m) return;
+  const id = decodeURIComponent(m[1]);
+  // naturalWidth=220 说明命中的是已生成的缩略图（或恰好 220px 的原图），不必回填。
+  if (!id || thumbFillDone.has(id) || img.naturalWidth === 220) return;
+  thumbFillDone.add(id);
+  thumbFillQueue.push({ id, img });
+  pumpThumbFill();
+}
+async function pumpThumbFill() {
+  while (thumbFillActive < 2 && thumbFillQueue.length) {
+    const job = thumbFillQueue.shift();
+    thumbFillActive++;
+    try { await fillThumb(job); } catch (_) { /* 回填失败只是少一张缓存，封面显示不受影响 */ }
+    thumbFillActive--;
+  }
+}
+async function fillThumb({ id, img }) {
+  // 优先直接用已解码的 <img>（零额外请求）；元素被重绘摘掉才回源重取（命中浏览器内存缓存）。
+  let source, sw, sh;
+  if (img.isConnected && img.complete && img.naturalWidth > 0) {
+    source = img; sw = img.naturalWidth; sh = img.naturalHeight;
+  } else {
+    const blob = await (await fetch(img.currentSrc || img.src, { cache: 'force-cache' })).blob();
+    source = await createImageBitmap(blob); sw = source.width; sh = source.height;
+  }
+  const th = Math.max(1, Math.round(sh * (220 / sw)));
+  const canvas = document.createElement('canvas');
+  canvas.width = 220; canvas.height = th;
+  canvas.getContext('2d').drawImage(source, 0, 0, 220, th);
+  if (typeof source.close === 'function') source.close();
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.74));
+  if (!blob) return;
+  const jpeg = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+  await api('/api/thumb', { method: 'POST', body: { id, jpeg } });
+}
+// IMG 的 load 不冒泡但会经过捕获阶段：一个全局监听器即可覆盖所有渲染入口的封面。
+document.addEventListener('load', e => {
+  const img = e.target;
+  if (img && img.tagName === 'IMG') scheduleThumbFill(img);
+}, true);
 /** 入库时间标记：年份-月份.日期（addedAt 是 ISO UTC 串，按本地时区取年月日）。 */
 function addedDateLabel(v) {
   if (!v) return '';
@@ -1018,6 +1341,12 @@ async function appendHomeRecent() {
     if (more) grid.insertAdjacentHTML('beforeend', more);
     foot.innerHTML = homeRecentFoot(state.home);
     setupCoverLoading(grid);
+    // 键盘选择模式下由「查看更多」触发追加时，回到方向键上最后选中的那部作品：
+    // 否则高亮会停在新替换出的「查看更多」按钮上，再按方向键就跳回上方、浏览不连续。
+    if (kbSel.active && kbSel.id === '#homeMore' && kbSel.lastCardId) {
+      const last = kbItems().find(x => x.classList.contains('card') && kbItemId(x) === kbSel.lastCardId);
+      if (last) kbFocus(last); else syncKbFocus();
+    } else syncKbFocus(); // 按钮被整段替换过，按语义 id 恢复高亮
     // 卡片点击走全局事件委托，新插入的不用重新绑定
   } catch (e) {
     state.homeRecentRows -= 2; // 回滚行数，别让下次跳过两行
@@ -1539,16 +1868,45 @@ async function deleteBookmark(id) {
   } catch (e) { toast(e.message); }
 }
 function viewProfile() {
-  const p = state.profile;
-  return `<div class="page-head"><h1>个人中心</h1><span class="sub">${esc(p.user.name)}</span></div>
-    <div class="stat-row"><div class="stat">书库作品<b>${p.stats.comics}</b></div><div class="stat">收藏<b>${p.stats.favorites}</b></div>
-    <div class="stat">书评<b>${p.stats.reviews}</b></div><div class="stat">平均评分<b>${p.stats.avgRating || '—'}</b></div></div>
-    ${section('我的收藏夹', p.favorites)}
-    <div class="section"><h2>我的书评</h2>${p.reviews.length ? p.reviews.map(r => `
-      <div class="profile-review"><img class="pr-cover" src="${esc(r.comic?.coverUrl || '')}" alt=""><div class="pr-body">
-      <div class="rhead"><span>${esc(r.createdAt.slice(0, 10))}</span>
-      <span class="chip click" data-detail="${r.comic.id}">${esc(r.comic.title)}</span></div>
-      <p>${esc(r.text)}</p></div></div>`).join('') : '<div class="empty" style="padding:26px">还没有写过书评</div>'}</div>`;
+  const p = state.profile, u = p.user || {}, st = p.stats || {};
+  const name = u.name || '本地用户';
+  const avatar = u.avatar
+    ? `<img src="${esc(u.avatar)}" alt="">`
+    : esc(String(name).slice(0, 1).toUpperCase());
+  const reviews = p.reviews || [], favorites = p.favorites || [];
+  const stats = [
+    ['书库作品', st.comics ?? 0], ['收藏', st.favorites ?? 0],
+    ['书评', st.reviews ?? 0], ['平均评分', st.avgRating || '—']
+  ];
+  return `<div class="profile-page">
+    <header class="profile-hero">
+      <div class="profile-hero-avatar">${avatar}</div>
+      <div class="profile-hero-name"><h1>${esc(name)}</h1><span>个人中心 · 本机书架使用者</span></div>
+      <div class="profile-stat-strip">${stats.map(([label, value]) =>
+        `<div><b>${esc(value)}</b><span>${label}</span></div>`).join('')}</div>
+    </header>
+    <section class="profile-section">
+      <div class="profile-section-head"><h2>我的书评</h2><span>${reviews.length} 条</span></div>
+      ${reviews.length ? `<div class="profile-review-list">${reviews.map(r => {
+        const cover = r.comic?.coverUrl
+          ? `<img class="profile-review-cover" data-src="${esc(r.comic.coverUrl)}" alt="">`
+          : '<span class="profile-review-cover profile-review-nocover">无封面</span>';
+        return `<article class="profile-review-card ${r.comic?.harmonyExempt ? 'harmony-exempt' : ''}">${cover}<div class="profile-review-body">
+          <button type="button" class="profile-review-title" data-detail="${esc(r.comic?.id || '')}">${esc(r.comic?.title || '未知作品')}</button>
+          <div class="profile-review-meta">${esc(String(r.createdAt || '').slice(0, 10))}</div>
+          <p class="profile-review-text">${esc(r.text || '')}</p>
+        </div></article>`;
+      }).join('')}</div>` : '<div class="empty" style="padding:26px">还没有写过书评</div>'}
+    </section>
+    <section class="profile-section profile-favorites-section">
+      <div class="profile-section-head"><h2>我的收藏</h2><span>${favorites.length} 部</span></div>
+      ${favorites.length ? `<div class="profile-fav-row">${favorites.slice(0, 12).map(c => `
+        <button type="button" class="profile-fav ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-detail="${esc(c.id)}">
+          <span class="profile-fav-cover">${c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}</span>
+          <b>${esc(c.title)}</b>
+        </button>`).join('')}</div>` : '<div class="hint" style="margin:0">还没有收藏作品</div>'}
+    </section>
+  </div>`;
 }
 
 /* ---------------- detail ---------------- */
@@ -3648,6 +4006,215 @@ const DEFAULT_READER_BG = '#1c1c1c';
 /** 阅读背景默认五档：白色 / 护眼色 / 黑色 / 灰色 / 星空色。 */
 const BG_PRESETS = [['#ffffff', '白色'], ['#f5ecd9', '护眼色'], ['#1c1c1c', '黑色'], ['#333333', '灰色'], ['#1b2440', '星空色']];
 const APP_BG_PRESETS = [['#f4f6fa', '默认浅色'], ['#eef2f8', '雾蓝'], ['#f7f3e8', '米白'], ['#e8f3ec', '淡绿'], ['#f6ecf2', '淡粉'], ['#1f2430', '深色']];
+/** 把界面里的区域名映射成后端设置字段，避免各处手写三套字段名。 */
+function bgPatch(area, patch) {
+  const cfg = BG_AREAS_UI[area] || BG_AREAS_UI.content;
+  const out = {};
+  for (const key of ['mode', 'color', 'image', 'fit', 'pos', 'edge', 'edgeColor', 'edgeBlur']) if (key in patch) out[cfg[key]] = patch[key];
+  return out;
+}
+/** 区域图片预览的 CSS 变量：与主界面使用同一套适配规则，选图/切换适配方式时即时反映。
+ *  urlOverride 用于「选完文件还没上传」的本地 objectURL 即时预览。 */
+function bgPreviewStyle(s, cfg, urlOverride) {
+  const mode = s?.[cfg.mode] || 'default';
+  const url = urlOverride || bgImageUrl(s, cfg);
+  if (url) {
+    const fit = bgFitOf(s, cfg);
+    const { size, repeat } = bgFitCss(fit);
+    const contain = fit === 'contain';
+    const edge = contain ? bgEdgeOf(s, cfg) : 'blur';
+    const blurEdge = contain && edge === 'blur';
+    const base = contain && edge === 'color' ? bgEdgeColorOf(s, cfg) : '#1f2937';
+    return `--pv-color:${base};--pv-main:url("${url}");--pv-size:${size};--pv-repeat:${repeat};`
+      + `--pv-pos:${bgPosCss(bgPosOf(s, cfg))};`
+      + `--pv-layer:${blurEdge ? `url("${url}")` : 'none'};--pv-blur:${blurEdge ? bgEdgeBlurOf(s, cfg) : 0}px`;
+  }
+  const rawColor = String(s?.[cfg.color] || '');
+  const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : cfg.fallback;
+  return `--pv-color:${mode === 'color' ? color : cfg.fallback};--pv-main:none;--pv-layer:none;--pv-blur:0px`;
+}
+/** 设置里存的是历史缓存 id，状态文案显示原始文件名，方便认出是哪张图。 */
+function bgHistoryName(id) {
+  const it = (state.bgHistory?.items || []).find(x => x.id === id);
+  return it ? it.name : (id ? '已缓存图片' : '');
+}
+/** 区域的简短状态文案：当前图片与适配方式，方便一眼确认。 */
+function bgAreaMeta(s, cfg) {
+  const fit = BG_FITS.find(x => x[0] === bgFitOf(s, cfg))?.[1] || '填充裁切';
+  const pos = BG_POSITIONS.find(x => x[0] === bgPosOf(s, cfg))?.[1] || '居中';
+  if (s?.[cfg.image]) {
+    const contain = bgFitOf(s, cfg) === 'contain';
+    const edge = contain
+      ? (bgEdgeOf(s, cfg) === 'blur' ? `模糊延展 ${bgEdgeBlurOf(s, cfg)}px` : `过渡色 ${bgEdgeColorOf(s, cfg)}`)
+      : '';
+    return `当前图片：${bgHistoryName(s[cfg.image])} · ${fit} · ${pos}${edge ? ' · ' + edge : ''}`;
+  }
+  return '尚未选择图片（支持 jpg / png / webp / gif / bmp / avif，单张不超过 20MB）';
+}
+/** 每个区域一套独立控件；data 属性里带区域名，事件委托统一处理。 */
+function appBgAreaHtml(area, title, tip) {
+  const cfg = BG_AREAS_UI[area], s = state.boot?.settings || {};
+  const mode = s[cfg.mode] || 'default';
+  const rawColor = String(s[cfg.color] || '');
+  const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : cfg.fallback;
+  const fit = bgFitOf(s, cfg), pos = bgPosOf(s, cfg);
+  const edge = bgEdgeOf(s, cfg), edgeColor = bgEdgeColorOf(s, cfg), blur = bgEdgeBlurOf(s, cfg);
+  const imageMode = mode === 'image' && !!s[cfg.image];
+  const showEdge = fit === 'contain';
+  return `<div class="appbg-area" data-bgarea="${area}">
+    <h3>${esc(title)}</h3><div class="hint" style="margin:0 0 8px">${esc(tip)}</div>
+    <div class="appbg-modes">
+      ${[['default', '默认'], ['color', '纯色'], ['image', '图片']].map(([v, label]) =>
+        `<button type="button" class="appbg-mode ${mode === v ? 'on' : ''}" data-bgmode="${area}:${v}">${label}</button>`).join('')}
+    </div>
+    <div class="form-row"><label>颜色方案</label><div class="appbg-presets">${APP_BG_PRESETS.map(([c, n]) =>
+      `<button type="button" class="appbg-preset ${mode === 'color' && color.toLowerCase() === c ? 'on' : ''}" data-bgcolor="${area}:${c}" title="${esc(n)}"><span style="background:${c}"></span>${esc(n)}</button>`).join('')}</div></div>
+    <div class="form-row"><label>自定义颜色</label><input type="color" data-bgcustom="${area}" value="${esc(color)}"><button type="button" class="btn small primary" data-bgapply="${area}">应用此颜色</button></div>
+    <div class="form-row"><label>背景图片</label>
+      <input type="file" class="appbg-file" data-bgfile="${area}" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif,.jpg,.jpeg,.jfif,.png,.webp,.gif,.bmp,.avif" hidden>
+      <button type="button" class="btn small primary" data-bgpick="${area}">选择图片</button>
+      <button type="button" class="btn small danger" data-bgclear="${area}" ${s[cfg.image] ? '' : 'disabled'}>移除图片</button>
+      <span class="hint" style="margin:0">${s[cfg.image] ? '已设置背景图片' : '尚未选择图片'}</span></div>
+    <div class="form-row"><label>适配方式</label><div class="appbg-seg" role="group" aria-label="${esc(title)}图片适配方式">
+      ${BG_FITS.map(([v, label]) => `<button type="button" class="appbg-segbtn ${fit === v ? 'on' : ''}" data-bgfit="${area}:${v}">${label}</button>`).join('')}
+    </div></div>
+    <div class="form-row"><label>对齐位置</label><div class="appbg-seg" role="group" aria-label="${esc(title)}图片对齐位置">
+      ${BG_POSITIONS.map(([v, label]) => `<button type="button" class="appbg-segbtn ${pos === v ? 'on' : ''}" data-bgpos="${area}:${v}">${label}</button>`).join('')}
+    </div></div>
+    <div class="appbg-edge" data-bgedgewrap="${area}" ${showEdge ? '' : 'hidden'}>
+      <div class="form-row"><label>边缘过渡</label><div class="appbg-seg" role="group" aria-label="${esc(title)}留边过渡方式">
+        ${BG_EDGES.map(([v, label]) => `<button type="button" class="appbg-segbtn ${edge === v ? 'on' : ''}" data-bgedge="${area}:${v}">${label}</button>`).join('')}
+      </div></div>
+      <div class="form-row" data-bgedgecolorwrap="${area}" ${edge === 'color' ? '' : 'hidden'}><label>过渡色</label>
+        <input type="color" data-bgedgecolor="${area}" value="${esc(edgeColor)}">
+        <button type="button" class="btn small" data-bgedgepick="${area}">从图片取色</button>
+        <button type="button" class="btn small primary" data-bgedgecolorapply="${area}">应用过渡色</button>
+        <span class="hint" style="margin:0">越接近图片边缘色，过渡越自然</span></div>
+      <div class="form-row" data-bgedgeblurwrap="${area}" ${edge === 'blur' ? '' : 'hidden'}><label>模糊强度</label>
+        <input type="range" class="appbg-range" min="0" max="120" step="4" value="${blur}" data-bgedgeblur="${area}">
+        <span class="hint" style="margin:0" data-bgedgeblurval="${area}">${blur}px</span></div>
+    </div>
+    <div class="appbg-preview-box">
+      <div class="appbg-preview${imageMode ? '' : ' is-empty'}" data-bgpreview="${area}" style="${esc(bgPreviewStyle(s, cfg))}" title="${esc(title)}背景预览"></div>
+      <div class="appbg-preview-meta" data-bgmeta="${area}">${esc(bgAreaMeta(s, cfg))}</div>
+    </div>
+  </div>`;
+}
+/** 只更新某个区域的预览与按钮选中态（不改整页 DOM），用于切换适配方式等轻量交互。 */
+function paintBgArea(area) {
+  const cfg = BG_AREAS_UI[area], s = state.boot?.settings || {};
+  const wrap = document.querySelector(`.appbg-area[data-bgarea="${area}"]`);
+  if (!wrap) return;
+  const fit = bgFitOf(s, cfg), pos = bgPosOf(s, cfg);
+  const edge = bgEdgeOf(s, cfg), edgeColor = bgEdgeColorOf(s, cfg), blur = bgEdgeBlurOf(s, cfg);
+  const imageMode = s[cfg.mode] === 'image' && !!s[cfg.image];
+  wrap.querySelectorAll('[data-bgfit]').forEach(b => b.classList.toggle('on', b.dataset.bgfit === `${area}:${fit}`));
+  wrap.querySelectorAll('[data-bgpos]').forEach(b => b.classList.toggle('on', b.dataset.bgpos === `${area}:${pos}`));
+  wrap.querySelectorAll('[data-bgmode]').forEach(b => b.classList.toggle('on', b.dataset.bgmode === `${area}:${s[cfg.mode] || 'default'}`));
+  wrap.querySelectorAll('[data-bgedge]').forEach(b => b.classList.toggle('on', b.dataset.bgedge === `${area}:${edge}`));
+  const edgeWrap = wrap.querySelector(`[data-bgedgewrap="${area}"]`);
+  if (edgeWrap) edgeWrap.hidden = fit !== 'contain';
+  const colorWrap = wrap.querySelector(`[data-bgedgecolorwrap="${area}"]`);
+  if (colorWrap) colorWrap.hidden = edge !== 'color';
+  const blurWrap = wrap.querySelector(`[data-bgedgeblurwrap="${area}"]`);
+  if (blurWrap) blurWrap.hidden = edge !== 'blur';
+  const colorInp = wrap.querySelector(`input[data-bgedgecolor="${area}"]`);
+  if (colorInp) colorInp.value = edgeColor;
+  const blurInp = wrap.querySelector(`[data-bgedgeblur="${area}"]`);
+  if (blurInp) blurInp.value = String(blur);
+  const blurVal = wrap.querySelector(`[data-bgedgeblurval="${area}"]`);
+  if (blurVal) blurVal.textContent = blur + 'px';
+  const pv = wrap.querySelector(`[data-bgpreview="${area}"]`);
+  if (pv) {
+    pv.setAttribute('style', bgPreviewStyle(s, cfg));
+    pv.classList.toggle('is-empty', !imageMode);
+  }
+  const meta = wrap.querySelector(`[data-bgmeta="${area}"]`);
+  if (meta) meta.textContent = bgAreaMeta(s, cfg);
+  const clr = wrap.querySelector(`[data-bgclear="${area}"]`);
+  if (clr) clr.disabled = !s[cfg.image];
+}
+/* ---------------- 历史背景缓存 ---------------- */
+function fmtBytes(n) {
+  return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+}
+/** 设置页「历史背景」区块：所有用过的图片都留在本地缓存，可重新应用 / 逐条删除 / 按需清除。 */
+function bgHistoryHtml() {
+  const h = state.bgHistory || { items: [], count: 0, bytes: 0 };
+  const target = state.bgHistTarget || 'content';
+  const areas = [['content', '内容区'], ['nav', '左侧导航栏'], ['top', '顶部栏']];
+  const unused = h.items.filter(x => !x.usedBy?.length).length;
+  return `<div class="hint" style="margin:0 0 10px">每次选的图片都会<b>复制到软件本地缓存目录</b>（data/bg-history），不再引用你电脑里的原文件：原图删除、移动或改名都不会影响已保存的背景。下面是用过的全部背景，可以重新应用，也可以按需清除缓存。</div>
+    <div class="form-row"><label>应用到</label>
+      <select id="bgHistTarget" style="width:170px">${areas.map(([v, l]) => `<option value="${v}" ${v === target ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <button type="button" class="btn small" id="bgHistRefresh">刷新</button>
+      <button type="button" class="btn small" id="bgHistClearUnused" ${unused ? '' : 'disabled'}>清除未使用${unused ? `（${unused}）` : ''}</button>
+      <button type="button" class="btn small danger" id="bgHistClearAll" ${h.count ? '' : 'disabled'}>清空全部历史</button>
+      <span class="hint" style="margin:0" id="bgHistStat">${h.count} 张 · ${esc(fmtBytes(h.bytes || 0))}</span></div>
+    ${h.count ? `<div class="bghist-grid">${h.items.map(x => `
+      <div class="bghist-item${x.usedBy?.length ? ' in-use' : ''}">
+        <img src="/api/settings/bg-history/file?id=${encodeURIComponent(x.id)}" loading="lazy" decoding="async" alt="${esc(x.name)}">
+        <div class="bghist-info"><div class="bghist-name" title="${esc(x.name)}">${esc(x.name)}</div>
+          <div class="hint" style="margin:0">${esc(fmtBytes(x.size || 0))} · ${esc(String(x.addedAt || '').slice(0, 16).replace('T', ' '))}</div>
+          <div class="hint" style="margin:0">${x.usedBy?.length ? '使用中：' + esc(x.usedBy.map(a => BG_AREAS_UI[a]?.title || a).join('、')) : '未使用'}</div></div>
+        <div class="bghist-ops"><button type="button" class="btn small primary" data-bghistapply="${esc(x.id)}">应用</button>
+          <button type="button" class="btn small danger" data-bghistdel="${esc(x.id)}">删除</button></div>
+      </div>`).join('')}</div>` : '<div class="hint" style="margin:0">还没有历史背景。上传一张后就会自动保存在这里。</div>'}`;
+}
+async function loadBgHistory() {
+  try { state.bgHistory = await api('/api/settings/bg-history'); }
+  catch (_) { state.bgHistory = { items: [], count: 0, bytes: 0 }; }
+}
+/** 只重画历史区块并同步各区域预览，保留设置页滚动位置，避免整页跳动。 */
+function repaintBgHistory() {
+  const box = $('#bgHistoryBox');
+  if (!box) return;
+  const keep = $('#content')?.scrollTop || 0;
+  box.innerHTML = bgHistoryHtml();
+  if ($('#content')) $('#content').scrollTop = keep;
+  document.querySelectorAll('.appbg-area').forEach(el => paintBgArea(el.dataset.bgarea));
+}
+function syncAfterBgHistory(r) {
+  state.boot.settings = r.settings;
+  state.bgHistory = r.history || state.bgHistory;
+  bgImageStamp = Date.now();
+  applyAppBackground();
+  repaintBgHistory();
+}
+async function refreshBgHistory() { await loadBgHistory(); repaintBgHistory(); toast('历史背景已刷新'); }
+async function applyBgHistory(id) {
+  state.bgHistTarget = $('#bgHistTarget')?.value || state.bgHistTarget || 'content';
+  const area = state.bgHistTarget;
+  try {
+    const r = await api('/api/settings/bg-history/apply', { method: 'POST', body: { id, area } });
+    syncAfterBgHistory(r);
+    toast('已应用到' + (BG_AREAS_UI[area]?.title || '内容区'));
+  } catch (e) { toast('应用失败：' + e.message); }
+}
+async function deleteBgHistory(id) {
+  const it = (state.bgHistory?.items || []).find(x => x.id === id);
+  const using = it?.usedBy?.length ? `\n\n这张图正用于${it.usedBy.map(a => BG_AREAS_UI[a]?.title || a).join('、')}，删除后这些区域会回到默认背景。` : '';
+  if (!confirm(`从历史缓存中删除「${it?.name || '这张图片'}」？${using}`)) return;
+  try {
+    const r = await api('/api/settings/bg-history?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    syncAfterBgHistory(r);
+    toast('已删除该历史背景');
+  } catch (e) { toast('删除失败：' + e.message); }
+}
+async function clearBgHistory(all) {
+  const h = state.bgHistory || { items: [] };
+  const unused = h.items.filter(x => !x.usedBy?.length).length;
+  if (all) {
+    if (!h.count || !confirm(`清空全部 ${h.count} 张历史背景？\n\n正在使用的背景也会一并清除，对应区域回到默认。之后需要重新上传。`)) return;
+  } else {
+    if (!unused || !confirm(`清除 ${unused} 张未使用的历史背景？\n\n正在使用的背景会保留。`)) return;
+  }
+  try {
+    const r = await api('/api/settings/bg-history' + (all ? '?all=1' : '?unused=1'), { method: 'DELETE' });
+    syncAfterBgHistory(r);
+    toast(all ? '历史背景已清空' : `已清除 ${r.removed} 张未使用背景`);
+  } catch (e) { toast('清除失败：' + e.message); }
+}
 function hsvToRgb(h, s, v) {
   const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c;
   const seg = [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]][Math.floor(h / 60) % 6];
@@ -3867,39 +4434,6 @@ document.addEventListener('keydown', e => {
 /** 无效标签库支持的字段（value 与后端 store 的 META_FIELDS 一致）。 */
 const IGN_FIELDS = [['tags', '分类标签'], ['authors', '作者'], ['characters', '登场人物'], ['works', '原作']];
 function ignFieldLabel(f) { return (IGN_FIELDS.find(x => x[0] === f) || [f, f])[1]; }
-/** 个性化里的个人中心速览：头像 / 用户名 / 统计 / 带封面的最近书评。 */
-function profileCenterCardHtml() {
-  const p = state.profile;
-  if (!p) return '<section class="set-card" data-setcat="personal"><h2>个人中心</h2><div class="hint">个人信息加载中…</div></section>';
-  const user = p.user || {};
-  const name = user.name || '本地用户';
-  const initial = String(name).slice(0, 1).toUpperCase();
-  const st = p.stats || {};
-  const reviews = (p.reviews || []).slice(0, 4);
-  return `<section class="set-card" id="setProfileCard" data-setcat="personal"><h2>个人中心</h2>
-    <div class="profile-mini">
-      <div class="profile-avatar">${esc(initial)}</div>
-      <div class="profile-mini-main"><b>${esc(name)}</b><span>本机书架使用者</span></div>
-      <button type="button" class="btn small" id="openProfile">查看完整个人中心</button>
-    </div>
-    <div class="profile-stats">
-      <div><span>书库总数</span><b>${Number(st.comics) || 0}</b></div>
-      <div><span>收藏量</span><b>${Number(st.favorites) || 0}</b></div>
-      <div><span>书评</span><b>${Number(st.reviews) || 0}</b></div>
-      <div><span>平均评分</span><b>${st.avgRating || '—'}</b></div>
-    </div>
-    <div class="profile-review-head">最近书评</div>
-    <div class="profile-reviews">${reviews.length ? reviews.map(r => {
-      const cover = r.comic && r.comic.coverUrl
-        ? `<img class="pr-cover" src="${esc(r.comic.coverUrl)}" alt="">`
-        : '<span class="pr-cover pr-no">无封面</span>';
-      return `<div class="profile-review">${cover}<div class="pr-body">
-        <button type="button" class="chip click" data-detail="${esc(r.comic?.id || '')}">${esc((r.comic && r.comic.title) || '未知作品')}</button>
-        <p>${esc(r.text || '')}</p></div></div>`;
-    }).join('') : '<div class="hint" style="margin:0">还没有写过书评</div>'}</div>
-  </section>`;
-}
-
 /** 设置页里已设的无效标签：字段名 + 标签 + 解除按钮。 */
 function ignoredTagChips() {
   const items = state.boot?.ignoredTags || [];
@@ -3961,16 +4495,21 @@ async function refreshPluginStatus() {
   return state.plugin;
 }
 
-/** 设置页左侧分类：用 body 上的 data 属性控制显示哪一组，类似 Windows 设置的分区导航。 */
-function applySettingsCategory() {
+/** 设置页左侧分类：用 body 上的 data 属性控制显示哪一组，类似 Windows 设置的分区导航。
+ *  @param {boolean} replay 是否重放「从下方托出」动画。只在真正切换分区时传 true；
+ *   render() 每次重绘设置页只同步选中态，不再重放动画，避免点选项/保存后内容整体跳动到顶部。 */
+function applySettingsCategory(replay = false) {
   const cat = state.harmonySettingCat || 'security';
   document.body.dataset.settingsCat = cat;
   document.querySelectorAll('.settings-cat').forEach(b => b.classList.toggle('active', b.dataset.settingscat === cat));
-  // 每次进入设置 / 切分区都重放一次：内容从下方托出，结束时顶部与保存栏对齐。
   const groups = $('.settings-groups');
-  if (groups) {
+  if (!groups) return;
+  if (replay) {
     groups.classList.remove('settings-slide-in');
     void groups.offsetWidth; // 强制回流，保证连续切换时动画能重新播放
+    groups.classList.add('settings-slide-in');
+  } else {
+    // 不重放动画时也要确保元素带着结束态，避免残留 translate 造成错位。
     groups.classList.add('settings-slide-in');
   }
 }
@@ -3987,20 +4526,23 @@ function viewSettings() {
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'extra' ? 'active' : ''}" data-settingscat="extra"><svg viewBox="0 0 24 24"><path d="M12 2l3 3-3 3-3-3zM5 9l3 3-3 3-3-3zM19 9l3 3-3 3-3-3zM12 16l3 3-3 3-3-3z"/><path d="M9 5h6M5 12h6M13 12h6M9 19h6"/></svg><span>额外设置</span><small>批量抓取 · 自动抓取 · 插件包</small></button>
     </nav>
     <div class="settings-groups">
-  ${profileCenterCardHtml()}
   <section class="set-card" id="setAppBg" data-setcat="personal"><h2>软件背景</h2>
-    <div class="hint" style="margin:0 0 10px">给整个软件换个背景：可以用纯色，也可以选本机图片；图片会复制到软件数据目录，重启后仍然保留。侧栏与顶栏保持不透明，不影响阅读文字。</div>
-    <div class="appbg-modes">
-      <button type="button" class="appbg-mode ${(s.appBgMode || 'default') === 'default' ? 'on' : ''}" data-appbgmode="default">默认</button>
-      <button type="button" class="appbg-mode ${s.appBgMode === 'color' ? 'on' : ''}" data-appbgmode="color">纯色</button>
-      <button type="button" class="appbg-mode ${s.appBgMode === 'image' ? 'on' : ''}" data-appbgmode="image">图片</button>
-    </div>
-    <div class="form-row"><label>颜色方案</label><div class="appbg-presets">${APP_BG_PRESETS.map(([c, n]) => `<button type="button" class="appbg-preset" data-appbgcolor="${c}" title="${esc(n)}"><span style="background:${c}"></span>${esc(n)}</button>`).join('')}</div></div>
-    <div class="form-row"><label>自定义颜色</label><input type="color" id="appBgCustom" value="${esc(s.appBgColor || '#f4f6fa')}"><button type="button" class="btn small primary" id="appBgApplyColor">应用此颜色</button>
-      <span class="hint" id="appBgHint" style="margin:0">${esc(s.appBgColor || '#f4f6fa')}</span></div>
-    <div class="form-row"><label>背景图片</label><button type="button" class="btn small" id="appBgPick">选择图片</button><button type="button" class="btn small danger" id="appBgClear">移除图片</button>
-      <span class="hint" style="margin:0">${s.appBgImage ? '已设置背景图片' : '尚未选择图片'}</span></div>
-    <div class="appbg-preview" id="appBgPreview" title="软件背景预览"></div>
+    <div class="hint" style="margin:0 0 12px">内容区、左侧导航栏、顶部栏可以分别设置默认 / 纯色 / 图片背景；三处互不影响。图片会存进软件本地缓存，原文件删除也不会丢失，用过的都留在下方「历史背景」里。</div>
+    ${appBgAreaHtml('content', '内容区', '作品列表和详情页所在的主区域')}
+    ${appBgAreaHtml('nav', '左侧导航栏', '书库列表与标签快捷入口所在区域')}
+    ${appBgAreaHtml('top', '顶部栏', '搜索框与上方工具栏所在区域')}
+    <div class="appbg-history" id="bgHistoryBox">${bgHistoryHtml()}</div>
+  </section>
+  <section class="set-card" id="setDisplay" data-setcat="personal"><h2>显示与布局</h2>
+    <div class="hint" style="margin:0 0 12px">按屏幕分辨率选择档位，软件会据此调整每行本数与每页显示的作品数量，封面和卡片控件等比缩放；也可在「常规 · 每行本数」里单独微调，微调后档位会标为自定义。</div>
+    <div class="form-row"><label>分辨率</label>
+      <select id="setResolution" style="width:260px">${Object.entries(RESOLUTION_PRESETS).map(([k, p]) => `<option value="${k}" ${k === resolutionKey() ? 'selected' : ''}>${esc(p.label)} · 每行 ${p.perRow} 本 / 每页 ${p.perRow * p.rows} 部</option>`).join('')}<option value="custom" disabled ${resolutionKey() === 'custom' ? 'selected' : ''}>自定义（在「常规」里改每行本数）</option></select>
+      <span class="hint" style="margin:0" id="resInfo">${esc(resolutionInfo())}</span></div>
+    <div class="form-row"><label>左侧导航栏</label>
+      <select id="setNavMode" style="width:260px">
+        <option value="fixed" ${navMode() === 'fixed' ? 'selected' : ''}>常驻式（加宽至 224px，始终展开）</option>
+        <option value="collapsible" ${navMode() === 'collapsible' ? 'selected' : ''}>收纳式（默认 52px，悬停展开 / 移开收起）</option></select>
+      <span class="hint" style="margin:0">收纳式下点顶部按钮可钉住展开；两种模式都会记住，重启后不变</span></div>
   </section>
   <section class="set-card" id="setHarmony" data-setcat="security"><h2>和谐模式</h2>
     <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setHarmonyDefault" ${s.harmonyDefaultOn ? 'checked' : ''}>启动时默认开启和谐模式</label>
@@ -5175,8 +5717,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'harmonyToggle') return toggleHarmony();
   if (d.settingscat) {
     state.harmonySettingCat = d.settingscat;
-    applySettingsCategory();
-    if ($('#content')) $('#content').scrollTop = 0;
+    applySettingsCategory(true);
     return;
   }
   if (btn.id === 'harmonySaveQa') return saveHarmonyQa();
@@ -5485,7 +6026,7 @@ document.addEventListener('click', async e => {
   }
   if (btn.id === 'delComic') return deleteComic(state.detail.id, state.detail.title);
   if (btn.id === 'addBtn') return openAddMenu();
-  if (btn.id === 'avatarBtn' || btn.id === 'openProfile') return go('profile');
+  if (btn.id === 'avatarBtn') return go('profile');
   if (btn.id === 'refreshBtn') {
     // 详情页的刷新只作用于当前作品；其他界面才走整库重扫。
     if (state.view === 'detail') return refreshDetail({ manual: true });
@@ -5535,7 +6076,14 @@ document.addEventListener('click', async e => {
   if (btn.id === 'homeMore') return appendHomeRecent();
   // 相似推荐「换一批」：推进批号重抽权重，重新渲染详情（同一个作品复用候选池，不重新请求）。
   if (btn.id === 'recReroll') { rerollRec(); return render(); }
-  if (btn.id === 'hamburger') { $('.sidebar').classList.toggle('collapsed'); return; }
+  if (btn.id === 'hamburger') {
+    const side = $('.sidebar');
+    if (navMode() === 'collapsible') { // 收纳式：点一下钉住展开，再点解除钉住并收起
+      navPinned = !navPinned;
+      side.classList.toggle('collapsed', !navPinned);
+    } else side.classList.toggle('collapsed');
+    return;
+  }
   if (btn.id === 'toggleTags') { state.showAllTags = !state.showAllTags; return render(); }
   if (btn.id === 'submitReview') {
     const text = $('#reviewText').value.trim(); if (!text) return toast('请先写点什么');
@@ -5552,28 +6100,60 @@ document.addEventListener('click', async e => {
   if (hkClr) { hotkeyCapture = null; return saveHotkey(hkClr, ''); }
   if (btn.id === 'clipImportBtn') return importMetaFromClipboard();
   if (btn.id === 'clipHelpBtn') return showClipHelp();
-  /* 软件背景：默认 / 纯色 / 图片 */
-  if (d.appbgmode) return saveAppBackground({ appBgMode: d.appbgmode });
-  if (d.appbgcolor) return saveAppBackground({ appBgMode: 'color', appBgColor: d.appbgcolor });
-  if (btn.id === 'appBgApplyColor') {
-    const c = $('#appBgCustom')?.value || '#f4f6fa';
-    return saveAppBackground({ appBgMode: 'color', appBgColor: c });
+  /* 软件背景：内容区 / 左栏 / 顶栏各自设置默认、纯色、图片 */
+  const bgSplit = v => { const i = String(v || '').indexOf(':'); return [String(v || '').slice(0, i), String(v || '').slice(i + 1)]; };
+  if (d.bgmode) {
+    const [area, mode] = bgSplit(d.bgmode);
+    return saveAppBackground(bgPatch(area, { mode }), '背景模式已更新');
   }
-  if (btn.id === 'appBgPick') {
-    btn.disabled = true;
-    try {
-      const r = await api('/api/settings/bg-image', { method: 'POST', body: {} });
-      if (r.canceled) return toast('已取消选择图片');
-      state.boot.settings = r.settings; applyAppBackground(); await render(); toast('背景图片已应用');
-    } catch (e) { toast('设置背景图片失败：' + e.message); }
-    finally { btn.disabled = false; }
+  if (d.bgcolor) {
+    const [area, color] = bgSplit(d.bgcolor);
+    return saveAppBackground(bgPatch(area, { mode: 'color', color }), '背景颜色已应用');
+  }
+  if (d.bgapply) {
+    const area = d.bgapply, cfg = BG_AREAS_UI[area] || BG_AREAS_UI.content;
+    const color = $(`[data-bgcustom="${area}"]`)?.value || cfg.fallback;
+    return saveAppBackground(bgPatch(area, { mode: 'color', color }), '背景颜色已应用');
+  }
+  if (d.bgfit || d.bgpos || d.bgedge) {
+    const [area, value] = bgSplit(d.bgfit || d.bgpos || d.bgedge);
+    return saveBgDisplay(area, d.bgfit ? 'fit' : d.bgpos ? 'pos' : 'edge', value);
+  }
+  if (d.bgedgecolorapply) {
+    const area = d.bgedgecolorapply;
+    const v = document.querySelector(`input[data-bgedgecolor="${area}"]`)?.value;
+    return saveBgDisplay(area, 'edgeColor', v);
+  }
+  if (d.bgedgepick) return pickBgEdgeColor(d.bgedgepick);
+  if (d.bgpick) {
+    // 走浏览器原生文件选择（Electron 渲染进程同样弹系统选择框），选完在 change 事件里即时预览并上传。
+    const area = d.bgpick;
+    const inp = document.querySelector(`input[data-bgfile="${area}"]`);
+    if (inp) { inp.value = ''; inp.click(); }
     return;
   }
-  if (btn.id === 'appBgClear') {
+  /* 历史背景缓存：重新应用 / 逐条删除 / 清除未使用 / 清空全部 */
+  if (d.bghistapply) return applyBgHistory(d.bghistapply);
+  if (d.bghistdel) return deleteBgHistory(d.bghistdel);
+  if (btn.id === 'bgHistRefresh') return refreshBgHistory();
+  if (btn.id === 'bgHistClearUnused') return clearBgHistory(false);
+  if (btn.id === 'bgHistClearAll') return clearBgHistory(true);
+  if (d.bgclear) {
+    const area = d.bgclear;
+    btn.disabled = true;
     try {
-      const r = await api('/api/settings/bg-image', { method: 'DELETE' });
-      state.boot.settings = r.settings; applyAppBackground(); await render(); toast('背景图片已移除');
+      const r = await api('/api/settings/bg-image?area=' + encodeURIComponent(area), { method: 'DELETE' });
+      state.boot.settings = r.settings;
+      state.bgHistory = r.history || state.bgHistory;
+      bgImageStamp = Date.now();
+      applyAppBackground();
+      if (state.view === 'settings') {
+        state.restoreScroll = $('#content')?.scrollTop || 0;
+        await render();
+      }
+      toast('背景图片已移除');
     } catch (e) { toast('移除背景图片失败：' + e.message); }
+    finally { btn.disabled = false; }
     return;
   }
   if (btn.id === 'saveSettings') {
@@ -5590,7 +6170,10 @@ document.addEventListener('click', async e => {
       onlineMetadata: $('#setOnline') ? $('#setOnline').checked : !!state.boot.settings.onlineMetadata,
       metadataBaseUrl: $('#setBase') ? $('#setBase').value.trim() : (state.boot.settings.metadataBaseUrl || ''),
       metadataSearchPath: $('#setPath') ? $('#setPath').value.trim() : (state.boot.settings.metadataSearchPath || ''),
-      proxy: proxyVal, perRow: Number($('#setPerRow').value), browserFetch, historyLimit, jmUser, jmPass, harmonyDefaultOn, harmonyExemptTags
+      proxy: proxyVal, perRow: Number($('#setPerRow').value),
+      resolution: $('#setResolution') ? $('#setResolution').value : resolutionKey(),
+      navMode: $('#setNavMode') ? $('#setNavMode').value : navMode(),
+      browserFetch, historyLimit, jmUser, jmPass, harmonyDefaultOn, harmonyExemptTags
     };
     // 改密码类型而没重新设密码时，旧密码按旧格式存着会永远校验不过，直接清掉。
     if (passType !== state.boot.settings.harmonyPassType) { body.harmonyPassType = passType; body.clearHarmonyPass = true; }
@@ -6109,7 +6692,39 @@ async function refreshDupStatus() {
   const lc = $('#lostCount');
   if (lc) lc.textContent = state.boot?.stats?.lost ?? 0;
 }
+// 模糊强度滑杆拖动时实时预览（不落盘，松开 change 再保存），避免每动一下都发请求。
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!t.matches?.('input[data-bgedgeblur]')) return;
+  const area = t.dataset.bgedgeblur, cfg = BG_AREAS_UI[area];
+  if (!cfg) return;
+  const n = Math.max(0, Math.min(120, Math.round(Number(t.value) || 0)));
+  state.boot.settings[cfg.edgeBlur] = n;
+  document.documentElement.style.setProperty(cfg.filterVar, n > 0 ? `blur(${n}px)` : 'none');
+  const pv = document.querySelector(`[data-bgpreview="${area}"]`);
+  if (pv) pv.style.setProperty('--pv-blur', n + 'px');
+  const val = document.querySelector(`[data-bgedgeblurval="${area}"]`);
+  if (val) val.textContent = n + 'px';
+});
 document.addEventListener('change', async e => {
+  if (e.target?.id === 'bgHistTarget') { state.bgHistTarget = e.target.value; return; }
+  // 设置页「背景图片」文件选择：选完文件立即预览并上传，不再依赖系统对话框。
+  const bgFile = e.target?.closest?.('input[data-bgfile]');
+  if (bgFile) {
+    const file = bgFile.files && bgFile.files[0];
+    if (file) await uploadBgImage(bgFile.dataset.bgfile, file);
+    bgFile.value = '';
+    return;
+  }
+  // 完整显示时的边缘过渡：模糊强度滑杆 / 过渡色选择器，松开即保存。
+  if (e.target.matches?.('input[data-bgedgeblur]')) {
+    await saveBgDisplay(e.target.dataset.bgedgeblur, 'edgeBlur', e.target.value);
+    return;
+  }
+  if (e.target.matches?.('input[data-bgedgecolor]')) {
+    await saveBgDisplay(e.target.dataset.bgedgecolor, 'edgeColor', e.target.value);
+    return;
+  }
   // 禁漫账号：离开输入框就落盘，不依赖页面底部的「保存设置」（以前漏点就白填了，重启还是一片空白）。
   if (e.target.id === 'setJmUser' || e.target.id === 'setJmPass') {
     saveJmAccount({ silent: true }).catch(() => {});
@@ -6135,10 +6750,29 @@ document.addEventListener('change', async e => {
     else { toast('颜色格式应为 #RRGGBB'); e.target.value = currentBg().toUpperCase(); }
     return;
   }
+  if (e.target.id === 'setResolution') {
+    const p = RESOLUTION_PRESETS[e.target.value];
+    if (!p) return; // 「自定义」只作展示，实际调整在「常规 · 每行本数」
+    try {
+      await api('/api/settings', { method: 'POST', body: { resolution: e.target.value, perRow: p.perRow } });
+      await bootstrap(true);
+      toast(`${p.label}：每行 ${p.perRow} 本 · 每页 ${p.perRow * p.rows} 部`);
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  if (e.target.id === 'setNavMode') {
+    try {
+      await api('/api/settings', { method: 'POST', body: { navMode: e.target.value } });
+      state.boot.settings.navMode = e.target.value;
+      applyNavMode();
+      toast(e.target.value === 'collapsible' ? '左侧导航栏：收纳式' : '左侧导航栏：常驻式');
+    } catch (err) { toast(err.message); }
+    return;
+  }
   if (e.target.id !== 'setPerRow') return;
   try {
-    await api('/api/settings', { method: 'POST', body: { perRow: Number(e.target.value) } });
-    await bootstrap(); toast('每行本数已更新');
+    await api('/api/settings', { method: 'POST', body: { perRow: Number(e.target.value), resolution: 'custom' } });
+    await bootstrap(true); toast('每行本数已更新（分辨率档位变为自定义）');
   } catch (err) { toast(err.message); }
 });
 document.addEventListener('focusin', e => { if (e.target?.id === 'pageJump') e.target.select(); });
@@ -6160,6 +6794,140 @@ $('#searchInput').addEventListener('input', e => {
     go('search', { q });
   }, 220);
 });
+/* 键盘选择模式：任何含卡片网格的页面按 ↑↓←→ 进入，选中项轻微放大凸显。
+ * 选择池 = 作品卡片 + 分页按钮 + 「查看更多 / 换一批」等控制按钮，
+ * 这样纯键盘也能翻页、展开更多，不会走到列表末尾就无处可去。
+ * 行/列判定用「累加 offsetTop/offsetLeft 到 #content」的稳定坐标 + 容差分组：
+ * 与页面滚动无关，也不受各元素 offsetParent 不同的影响，同一行元素必然同 top。
+ * 切勿改回 getBoundingClientRect 视口坐标——它会随滚动漂移，且 content-visibility:auto
+ * 未渲染卡片返回估算矩形，行分组会算错，表现为「只有下键能用 + 焦点随机跳动」。
+ * 分区标题栏里的按钮（换一批）并入该分区第一行卡片：↑↓ 优先落在卡片上，作品浏览不被打断，
+ * 而 ←→ 仍能在行内走到它；分页栏 / 查看更多是网格之后的纯按钮行，↑↓ 可直接到达。
+ * 激活选视口内中间行的中间列（四个方向都留有空间，不会一进来 ↑← 就撞边界）；
+ * ←→ 同行移动、到行首/行尾停住；↑↓ 跨行并保持所在列；Enter 等同鼠标点击；
+ * Esc 或鼠标点击其他位置退出；重绘后按语义 id 恢复选中（见 render 里的 syncKbFocus）。 */
+const kbSel = { active: false, id: '', lastCardId: '' }; // lastCardId：方向键上最后选中的作品卡片
+const KB_ROW_TOL = 6; // 同一行的垂直容差（px），兼容卡片与按钮的微小错位
+function kbItems() {
+  return [...document.querySelectorAll(
+    '#content .card, #content .page-btn:not(:disabled), #content .more')];
+}
+function kbItemId(el) {
+  if (el.classList.contains('card'))
+    return el.dataset.read || el.dataset.recread || el.dataset.sel || el.dataset.detail || el.dataset.dupcompare || '';
+  if (el.id) return '#' + el.id;                  // #homeMore / #reroll / #recReroll / #pageJumpBtn
+  if (el.dataset.gotopage != null)                // 上一页 / 下一页：翻页后按语义恢复，可连按 Enter 翻页
+    return Number(el.dataset.gotopage) < (state.page || 1) ? 'btn:prev' : 'btn:next';
+  return 'btn:' + (el.className || el.tagName);
+}
+/** 相对 #content 的稳定坐标：沿 offsetParent 链累加。与滚动无关、同一行元素同 top。 */
+function kbGeom(el) {
+  let top = 0, left = 0, n = el;
+  const root = document.querySelector('#content');
+  while (n && n !== root) { top += n.offsetTop; left += n.offsetLeft; n = n.offsetParent; }
+  return { top, left };
+}
+function kbFirstVisible(items) {
+  const box = $('#content')?.getBoundingClientRect();
+  const top = box ? box.top : 0, bottom = window.innerHeight;
+  for (let i = 0; i < items.length; i++) {
+    const r = items[i].getBoundingClientRect();
+    if (r.bottom > top && r.top < bottom) return i;
+  }
+  return 0;
+}
+/** 激活起点取「视口内中间行的中间列」的卡片：选左上角第一张时 ↑ 与 ← 天然撞边界，
+ *  按了像没反应（用户会以为其他方向键坏了）；取中间则四个方向都留有可移动空间。 */
+function kbBestStart(items) {
+  const box = $('#content')?.getBoundingClientRect();
+  const top = box ? box.top : 0, bottom = window.innerHeight;
+  const vis = items.filter(el => {
+    if (!el.classList.contains('card')) return false;
+    const r = el.getBoundingClientRect();
+    return r.bottom > top && r.top < bottom;
+  });
+  if (!vis.length) return kbFirstVisible(items);
+  const sorted = vis.map(el => ({ el, t: kbRowTop(el), l: kbGeom(el).left }))
+    .sort((a, b) => a.t - b.t || a.l - b.l);
+  const rows = [];
+  for (const x of sorted) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(x.t - last.t) <= KB_ROW_TOL) last.items.push(x.el);
+    else rows.push({ t: x.t, items: [x.el] });
+  }
+  const row = rows[Math.floor(rows.length / 2)] || rows[0];
+  const pick = row.items[Math.floor(row.items.length / 2)] || row.items[0];
+  return items.indexOf(pick);
+}
+function kbFocus(el) {
+  document.querySelectorAll('.kb-focus').forEach(x => x.classList.remove('kb-focus'));
+  el.classList.add('kb-focus');
+  kbSel.active = true; kbSel.id = kbItemId(el);
+  if (el.classList.contains('card')) kbSel.lastCardId = kbItemId(el);
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function kbClear() {
+  kbSel.active = false; kbSel.id = '';
+  document.querySelectorAll('.kb-focus').forEach(x => x.classList.remove('kb-focus'));
+}
+function kbActivate() {
+  const items = kbItems();
+  if (!items.length) return;
+  // 焦点若还停在输入框（最常见：分页栏的页码框），先失焦。否则后续 ↑↓←→ 与 Enter
+  // 仍会被 typing 守卫吞掉，表现为「按第一下没反应、界面像卡住」。
+  const ae = document.activeElement;
+  if (ae instanceof HTMLElement && ae.matches('input,textarea,[contenteditable]')) ae.blur();
+  // 每次进入模式都提示：既是操作说明，也能自证加载的是新脚本（按 ↓ 没弹 = 客户端仍在跑旧代码）。
+  toast('键盘选择模式 · b1717 · ↑↓←→ 移动 · Enter 打开/翻页 · Esc 退出');
+  kbFocus(items[kbBestStart(items)]);
+}
+/** 分区标题栏里的按钮（换一批）并入该分区第一行卡片，避免 ↑↓ 把它当独立行打断作品浏览。 */
+function kbAnchorTop(el) {
+  if (!el.closest('h2')) return null;
+  const scope = el.closest('.section') || el.parentElement?.parentElement;
+  const c = scope?.querySelector('.card');
+  return c ? kbGeom(c).top : null;
+}
+function kbRowTop(el) {
+  const a = kbAnchorTop(el);
+  return a == null ? kbGeom(el).top : a;
+}
+function kbMove(dx, dy) {
+  const items = kbItems();
+  if (!items.length) return;
+  const cur = items.find(el => kbItemId(el) === kbSel.id);
+  if (!cur) { kbFocus(items[kbFirstVisible(items)]); return; }
+  const g = kbGeom(cur), rt = kbRowTop(cur);
+  if (dx) {
+    const row = items.filter(el => Math.abs(kbRowTop(el) - rt) <= KB_ROW_TOL)
+      .sort((a, b) => kbGeom(a).left - kbGeom(b).left);
+    const n = row[row.indexOf(cur) + dx];
+    if (n) kbFocus(n); // 到行首/行尾停住，不换行
+    return;
+  }
+  const cand = items.filter(el => dy < 0 ? kbRowTop(el) < rt - KB_ROW_TOL : kbRowTop(el) > rt + KB_ROW_TOL);
+  if (!cand.length) return;
+  const rowTop = dy < 0
+    ? Math.max(...cand.map(el => kbRowTop(el)))
+    : Math.min(...cand.map(el => kbRowTop(el)));
+  const row = cand.filter(el => Math.abs(kbRowTop(el) - rowTop) <= KB_ROW_TOL)
+    .sort((a, b) => Math.abs(kbGeom(a).left - g.left) - Math.abs(kbGeom(b).left - g.left));
+  // 同行优先落在作品卡片；只有纯按钮行（分页栏 / 查看更多）才落在按钮上
+  const target = row.find(el => el.classList.contains('card')) || row[0];
+  if (target) kbFocus(target);
+}
+function syncKbFocus() {
+  if (!kbSel.active) return;
+  const el = kbItems().find(x => kbItemId(x) === kbSel.id);
+  if (el) {
+    document.querySelectorAll('.kb-focus').forEach(x => x.classList.remove('kb-focus'));
+    el.classList.add('kb-focus');
+  } else kbClear(); // 当前页已没有这一项（翻到边界 / 删除 / 切视图）：退出模式
+}
+// 鼠标点击其他位置即退出模式；点中选中项本身不拦（走正常点击 / 翻页逻辑）
+document.addEventListener('pointerdown', e => {
+  if (kbSel.active && !(e.target instanceof Element && e.target.closest('.kb-focus'))) kbClear();
+}, true);
 document.addEventListener('keydown', e => {
   const fullKey = actionKey('hotkeyFullscreen');
   const macFull = e.ctrlKey && e.metaKey && (e.key === 'f' || e.key === 'F');
@@ -6168,6 +6936,11 @@ document.addEventListener('keydown', e => {
   if (isFull) e.preventDefault();
 
   const typing = e.target instanceof Element && e.target.closest('input,textarea,[contenteditable]');
+  // 方向键专属：只有「文本输入」才算打字。页码框等 number/button 类控件不抢方向键，
+  // 否则焦点留在分页页码框里时 ↑↓←→ 会完全没反应（用户会以为软件卡住）。
+  // 其它快捷键仍沿用上面的 typing，避免改动已验证的按键行为。
+  const textTyping = e.target instanceof Element && e.target.closest(
+    'input[type="text"],input[type="search"],input:not([type]),textarea,[contenteditable]');
   // 剪贴板导入特意放在弹窗判断之前：结果窗口不关时，可以连续导入下一部。
   const importKey = actionKey('hotkeyImportMeta');
   if (importKey && !typing && !e.repeat && !hotkeyCapture && isHotkeyEvent(e, importKey)) {
@@ -6235,6 +7008,26 @@ document.addEventListener('keydown', e => {
     if (key === 'Home') show(0);
     else if (key === 'End') show(reader.comic.pageUrls.length - 1);
     return;
+  }
+  // 键盘选择模式：Esc 退出模式，Enter 打开选中项（卡片进阅读器/详情，按钮等同点击），
+  // 方向键在未激活时进入模式并选中视口内第一项，已激活时在卡片与分页/更多按钮间移动。
+  if (kbSel.active && e.key === 'Escape') { e.preventDefault(); kbClear(); return; }
+  if (kbSel.active && e.key === 'Enter' && !typing) {
+    e.preventDefault();
+    const el = document.querySelector('.kb-focus');
+    if (el) el.click(); else kbClear();
+    return;
+  }
+  if (!textTyping && !hotkeyCapture && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    const sel = document.querySelector('.kb-focus');
+    if (kbSel.active && sel) {
+      e.preventDefault();
+      const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+      const dy = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+      kbMove(dx, dy);
+      return;
+    }
+    if (kbItems().length) { e.preventDefault(); kbActivate(); return; }
   }
   if (e.key === 'Escape') { closeModal(); closeMenus(); }
 });

@@ -58,7 +58,9 @@ function makeThumb(comic) {
   } catch (_) { return false; }
 }
 
-/* 后台生成队列：小批量 + 定时器让出主线程，避免生成时阻塞界面。
+/* 后台生成队列：每次事件循环只解码一张，再让出主线程。
+ * nativeImage 解码/缩放是同步操作，一次连做 3 张大图会形成明显长任务；
+ * 单张穿插既能持续补缓存，也不会把输入、滚动和 API 一起卡住。
  * 浏览到的作品进高优队列插队先生成，其余启动后逐步补齐。 */
 const pending = new Map();
 const priority = new Map();
@@ -68,18 +70,15 @@ function schedule() {
   if (timer) return;
   timer = setTimeout(() => {
     timer = null;
-    const batch = [];
-    for (const [id, c] of priority) {
-      if (batch.length >= 3) break;
-      priority.delete(id); batch.push(c);
+    let next = priority.entries().next();
+    if (!next.done) priority.delete(next.value[0]);
+    else {
+      next = pending.entries().next();
+      if (!next.done) pending.delete(next.value[0]);
     }
-    for (const [id, c] of pending) {
-      if (batch.length >= 3) break;
-      pending.delete(id); batch.push(c);
-    }
-    for (const c of batch) makeThumb(c);
+    if (!next.done) makeThumb(next.value[1]);
     if (priority.size || pending.size) schedule();
-  }, 25);
+  }, 30);
   if (timer.unref) timer.unref();
 }
 
@@ -87,6 +86,8 @@ function queueThumbs(comics, urgent = false) {
   const q = urgent ? priority : pending;
   for (const c of comics || []) {
     if (!c || !c.id || !c.cover || hasThumb(c.id)) continue;
+    if (urgent) pending.delete(c.id); // 提到高优队列后删掉低优副本，避免同图重复解码
+    else if (priority.has(c.id)) continue;
     q.set(c.id, c);
   }
   if (q.size) schedule();

@@ -25,7 +25,15 @@ const DEFAULT = () => ({
   user: { name: '本地用户', avatar: '' },
   settings: { metadataProvider: 'local', onlineMetadata: false, perRow: 8, historyLimit: 50,
     // 软件整体背景：default=内置浅色，color=纯色，image=本地图片（文件存 data/ 下）
-    appBgMode: 'default', appBgColor: '#f4f6fa', appBgImage: '',
+    // fit=图片适配方式（cover 填充裁切 / contain 完整显示 / fill 拉伸 / tile 平铺），pos=对齐位置。
+    // edge=完整显示时留边的过渡方式（blur 模糊延展 / color 纯色），edgeColor=过渡色，edgeBlur=模糊半径。
+    appBgMode: 'default', appBgColor: '#f4f6fa', appBgImage: '', appBgFit: 'cover', appBgPos: 'center',
+    appBgEdge: 'blur', appBgEdgeColor: '#1f2937', appBgEdgeBlur: 48,
+    // 左侧导航栏与顶栏独立背景：三套配置互不覆盖，旧版只有 appBg* 时保持默认外观。
+    navBgMode: 'default', navBgColor: '#edf0f6', navBgImage: '', navBgFit: 'cover', navBgPos: 'center',
+    navBgEdge: 'blur', navBgEdgeColor: '#1f2937', navBgEdgeBlur: 48,
+    topBgMode: 'default', topBgColor: '#ffffff', topBgImage: '', topBgFit: 'cover', topBgPos: 'center',
+    topBgEdge: 'blur', topBgEdgeColor: '#1f2937', topBgEdgeBlur: 48,
     readerBg: '#1c1c1c', readerBgEnabled: false, readerThemeId: '', autoReadInterval: 5,
     autoReadHotkey: 'Ctrl+Shift+KeyA', defaultHabitId: DEFAULT_HABIT_ID, bookMode: false,
     // 通用快捷键面板（hotkeyAutoRead 故意不设默认值：老数据靠 autoReadHotkey 兼容，
@@ -58,6 +66,11 @@ class Store {
     this._facetsRev = -1;
     this._statsCache = null;
     this._statsRev = -1;
+    // 无效标签索引：标签云、抓取清洗都会高频查询，不能每次都线性扫整张清单。
+    this._ignoredByField = null;
+    this._ignoredRev = -1;
+    this._ignoredArr = null;
+    this._ignoredLen = -1;
     let dirty = this.compactExcludedMeta();
     if (this.normalizeTitles()) dirty = true;
     if (this.normalizeCollections()) dirty = true;
@@ -214,7 +227,9 @@ class Store {
     this._dirty = false;
     this._rev++;
     const tmp = DATA_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
+    // JSON 是程序数据而非人工排版文档：紧凑写盘不改变任何值，能省下约四分之一体积，
+    // 也减少每次保存时的字符串分配与磁盘写入。旧文件会在下一次正常保存时自动转为紧凑格式。
+    fs.writeFileSync(tmp, JSON.stringify(this.data), 'utf8');
     fs.renameSync(tmp, DATA_FILE);
   }
 
@@ -297,11 +312,29 @@ class Store {
 
   get ignoredTags() { return this.data.ignoredTags || []; }
 
-  /** 无效标签按字段精确匹配（去空格、忽略大小写）。 */
+  /** 按字段建立一次 Set 索引；数据版本或清单数组变化时才重建。 */
+  ignoredIndex() {
+    const arr = this.ignoredTags;
+    if (this._ignoredByField && this._ignoredRev === this._rev && this._ignoredArr === arr && this._ignoredLen === arr.length) return this._ignoredByField;
+    const byField = new Map();
+    for (const t of arr) {
+      const key = String(t.name || '').trim().toLowerCase();
+      if (!META_FIELDS.includes(t.field) || !key) continue;
+      if (!byField.has(t.field)) byField.set(t.field, new Set());
+      byField.get(t.field).add(key);
+    }
+    this._ignoredByField = byField;
+    this._ignoredRev = this._rev;
+    this._ignoredArr = arr;
+    this._ignoredLen = arr.length;
+    return byField;
+  }
+
+  /** 无效标签按字段精确匹配（去空格、忽略大小写），Set 查询为 O(1)。 */
   isIgnoredTag(field, name) {
     const key = String(name == null ? '' : name).trim().toLowerCase();
     if (!key) return false;
-    return this.ignoredTags.some(t => t.field === field && String(t.name == null ? '' : t.name).trim().toLowerCase() === key);
+    return !!this.ignoredIndex().get(field)?.has(key);
   }
 
   /** 过滤掉某字段里的无效标签，保留原写法；不修改传入数组。 */
@@ -317,13 +350,7 @@ class Store {
    */
   stripIgnoredFrom(comic) {
     if (!comic) return 0;
-    const byField = new Map();
-    for (const t of this.ignoredTags) {
-      const key = String(t.name || '').trim().toLowerCase();
-      if (!META_FIELDS.includes(t.field) || !key) continue;
-      if (!byField.has(t.field)) byField.set(t.field, new Set());
-      byField.get(t.field).add(key);
-    }
+    const byField = this.ignoredIndex();
     if (!byField.size) return 0;
     let removed = 0;
     for (const [field, keys] of byField) {
@@ -377,13 +404,7 @@ class Store {
   /** 按当前无效标签库把全库重新扫一遍（添加新书库 / 批量抓取后调用，保证不留残渣）。
    *  单次遍历同时处理所有黑名单条目：按字段归组后逐部比对，避免「每条黑名单扫一遍全库」。 */
   purgeIgnoredAll() {
-    const byField = new Map();
-    for (const t of this.ignoredTags) {
-      const key = String(t.name || '').trim().toLowerCase();
-      if (!META_FIELDS.includes(t.field) || !key) continue;
-      if (!byField.has(t.field)) byField.set(t.field, new Set());
-      byField.get(t.field).add(key);
-    }
+    const byField = this.ignoredIndex();
     if (!byField.size) return { comics: 0, removed: 0 };
     let comics = 0, removed = 0;
     for (const c of this.data.comics) {

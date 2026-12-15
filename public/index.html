@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>IceDay</title>
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/styles.css?v=202612151717">
 </head>
 <body>
 <div class="app">
@@ -76,6 +76,23 @@
 <div class="busy-overlay" id="busyOverlay" hidden>
   <div class="busy-box"><div class="busy-spinner"></div><div class="busy-text" id="busyText">正在处理，请稍候…</div></div>
 </div>
-<script src="/app.js"></script>
+<script>
+/* 启动兜底：脚本解析/运行失败时不再留下完全空白的主区域。 */
+(function () {
+  function showBootError(message) {
+    var c = document.getElementById('content');
+    if (!c || c.children.length) return;
+    var d = document.createElement('div');
+    d.className = 'empty';
+    d.textContent = '界面加载失败：' + (message || '未知错误') + '。请完整退出软件后重新启动。';
+    c.appendChild(d);
+  }
+  window.addEventListener('error', function (e) { showBootError(e.message); });
+  window.addEventListener('unhandledrejection', function (e) {
+    showBootError((e.reason && e.reason.message) || '初始化异常');
+  });
+})();
+</script>
+<script src="/app.js?v=202612151717"></script>
 </body>
 </html>
