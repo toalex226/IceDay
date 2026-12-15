@@ -111,6 +111,11 @@ const BG_POSITIONS = new Set(['center', 'top', 'bottom', 'left', 'right']);
 /** 完整显示时留边过渡方式：模糊延展 / 纯色填充。 */
 const BG_EDGES = new Set(['blur', 'color']);
 const BG_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.bmp', '.avif']);
+/* 窗口大小只分两档：大窗口维持原有密度，小窗口减少每行/每页数量换取更大的封面。
+ * 前端的 --cols / pageCapacity 与这里的 /api/home 行容量都由同一组数值派生，保证前后端一致。 */
+const WINDOW_PRESETS = { large: { perRow: 8, rows: 12 }, small: { perRow: 4, rows: 8 } };
+function windowKey() { return store.settings.windowSize === 'small' ? 'small' : 'large'; }
+function windowPerRow() { return WINDOW_PRESETS[windowKey()].perRow; }
 const BG_MIME_EXT = {
   'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp',
   'image/gif': '.gif', 'image/bmp': '.bmp', 'image/avif': '.avif'
@@ -245,6 +250,16 @@ function bgImagePath(area = 'content') {
 // 旧版单文件背景迁进历史缓存。必须放在 BG_AREAS / BG_HISTORY_DIR 等常量初始化之后，
 // 否则模块顶层调用会撞上 const 的暂时性死区（TDZ）。
 try { migrateLegacyBg(); } catch (e) { console.error('背景缓存迁移失败', e.message); }
+/** 旧版 5 档分辨率收敛成「大 / 小窗口」两档：720p / 900p 归小窗口，其余归大窗口。 */
+function migrateWindowSize() {
+  if (store.settings.windowSize) return;
+  const r = String(store.settings.resolution || '');
+  store.settings.windowSize = (r === '720p' || r === '900p') ? 'small' : 'large';
+  store.settings.perRow = WINDOW_PRESETS[store.settings.windowSize].perRow;
+  delete store.settings.resolution;
+  store.save();
+}
+try { migrateWindowSize(); } catch (e) { console.error('窗口档位迁移失败', e.message); }
 
 /** 和谐模式密码归一化：pin 只留 4–12 位数字；gesture 留 4–9 个不重复的 1–9 序列。非法返回空串。 */
 function normalizeHarmonyPass(raw, type) {
@@ -1197,7 +1212,7 @@ async function handle(req, res, u) {
 
   if (p === '/api/home' && method === 'GET') {
     const all = visibleComics().filter(c => !c.lost);
-    const take = Math.max(2, Math.min(12, Number(store.settings.perRow) || 8));
+    const take = windowPerRow();
     // 高分榜 / 收藏 / 随机推荐各一行；最近添加默认四行，前端「查看更多」每次加两行，
     // 由 recent/random 参数按行数要数据，避免一次把整个书库下发给首页。
     const want = (key, fallback) => {
@@ -1222,6 +1237,21 @@ async function handle(req, res, u) {
       recentTotal: all.length, // 「最近添加」还能再展开多少，前端据此决定是否显示「查看更多」
       topRated, newlyAdded, favorites, random
     });
+  }
+
+  /* 个人中心编辑资料：只允许改名字 / 头像 / 个性签名三项，其余用户数据不开放写入。
+     头像由前端裁成 256px 正方形 JPEG 的 dataURL 后随库文件一起持久化，不依赖本地图片路径。 */
+  if (p === '/api/profile' && method === 'POST') {
+    const name = String(body.name ?? '').trim().slice(0, 40);
+    const signature = String(body.signature ?? '').trim().slice(0, 120);
+    const avatar = String(body.avatar ?? '').trim();
+    if (!name) return sendJson(res, 400, { error: '名字不能为空' });
+    if (avatar && !/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(avatar))
+      return sendJson(res, 400, { error: '头像格式无效' });
+    if (avatar.length > 600 * 1024) return sendJson(res, 400, { error: '头像图片过大' });
+    store.data.user = { ...(store.data.user || {}), name, avatar, signature };
+    store.save();
+    return sendJson(res, 200, { user: store.data.user });
   }
 
   if (p === '/api/profile' && method === 'GET') {
@@ -2528,16 +2558,23 @@ async function handle(req, res, u) {
       const arr = Array.isArray(body.harmonyExemptTags) ? body.harmonyExemptTags : [];
       body.harmonyExemptTags = [...new Set(arr.map(x => String(x ?? '').trim()).filter(Boolean))].slice(0, 50);
     }
-    // 显示与布局：分辨率档位决定每行本数 / 每页作品数，navMode 决定左栏常驻或收纳。
-    if ('resolution' in body) {
-      const r = String(body.resolution);
-      if (!['720p', '900p', '1080p', '2k', '4k', 'custom'].includes(r)) return sendJson(res, 400, { error: '分辨率档位无效' });
-      body.resolution = r;
-    }
+    // windowSize 不再有设置页入口：由前端按真实窗口尺寸自动判定后同步过来（内部字段），
+    // 后端用它派生 /api/home 的每行容量；navMode / navTextColor 仍是设置页选完即存。
+    if ('windowSize' in body) {
+      const v = String(body.windowSize);
+      if (!Object.hasOwn(WINDOW_PRESETS, v)) return sendJson(res, 400, { error: '窗口大小无效' });
+      body.windowSize = v;
+      body.perRow = WINDOW_PRESETS[v].perRow; // 派生字段，仅供旧逻辑兼容
+    } else delete body.perRow; // 每行本数不再由用户调整，忽略旧客户端传来的值
     if ('navMode' in body) {
       const m = String(body.navMode);
       if (!['fixed', 'collapsible'].includes(m)) return sendJson(res, 400, { error: '导航栏模式无效' });
       body.navMode = m;
+    }
+    if ('navTextColor' in body) {
+      const c = String(body.navTextColor || '').trim().toLowerCase();
+      if (c && !/^#[0-9a-f]{6}$/.test(c)) return sendJson(res, 400, { error: '导航栏文字颜色无效' });
+      body.navTextColor = c;
     }
     Object.assign(store.settings, body);
     store.save();
@@ -2625,15 +2662,23 @@ async function handle(req, res, u) {
     });
     return fs.createReadStream(fp).pipe(res);
   }
-  if (p === '/api/settings/bg-history/apply' && method === 'POST') {
+  if (p === '/api/settings/bg-history/scope' && method === 'POST') {
     const area = bgAreaName(body.area), cfg = BG_AREAS[area];
     const item = bgHistoryFind(body.id);
     const fp = item ? bgHistoryFile(item) : '';
     if (!item || !fp || !fs.existsSync(fp)) return sendJson(res, 404, { error: '这张历史背景已不存在，请刷新列表' });
-    store.settings[cfg.image] = item.id;
-    store.settings[cfg.mode] = 'image';
+    const on = !!body.on;
+    if (on) {
+      // 勾选即「替换」该区域的图，不是叠加使用；其它图在这个区域的勾选会随 usedBy 自动解除。
+      store.settings[cfg.image] = item.id;
+      store.settings[cfg.mode] = 'image';
+    } else if (String(store.settings[cfg.image] || '') === item.id) {
+      // 取消勾选只解除这张图；该区域若已经换成别的图，就不动它。
+      store.settings[cfg.image] = '';
+      if (store.settings[cfg.mode] === 'image') store.settings[cfg.mode] = 'default';
+    }
     store.save();
-    return sendJson(res, 200, { area, image: item.id, settings: publicSettings(), history: bgHistoryPayload() });
+    return sendJson(res, 200, { area, on, settings: publicSettings(), history: bgHistoryPayload() });
   }
   if (p === '/api/settings/bg-history' && method === 'DELETE') {
     const all = u.searchParams.get('all') === '1';
@@ -2692,12 +2737,6 @@ async function handle(req, res, u) {
     const r = await testJmLogin(settings);
     return sendJson(res, 200, r);
   }
-  if (p === '/api/user' && method === 'POST') {
-    Object.assign(store.data.user, body);
-    store.save();
-    return sendJson(res, 200, { user: store.data.user });
-  }
-
   // 浏览器抓取通道：站点被 Cloudflare 挡住时，在软件内开一个抓取窗口取页面。
   if (p === '/api/browser/status' && method === 'GET') {
     let mod = null, cdp = null;

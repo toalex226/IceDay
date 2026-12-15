@@ -335,13 +335,17 @@ async function bootstrap(keepScroll = false) {
   // 否则正在调代理或站点地址时会突然被弹回页首。
   const keep = keepScroll ? ($('#content')?.scrollTop || 0) : 0;
   state.boot = await api('/api/bootstrap');
+  // 冷启动时后端可能还存着上一次退出时的窗口档位，先按当前真实窗口校正一次。
+  const wk = autoWindowKey();
+  if ((state.boot.settings.windowSize === 'small' ? 'small' : 'large') !== wk) {
+    try { await pushWindowKey(wk); } catch (_) { /* 同步失败不影响界面，前端已按真实窗口渲染 */ }
+  }
   applyAppBackground();
   state.plugin = await api('/api/plugins').catch(() => null);
   // 只在首次加载按「默认打开」决定；之后用户在顶栏切过态，不被 bootstrap 反复重置。
   if (state.harmony === null) state.harmony = !!state.boot.settings.harmonyDefaultOn;
   applyHarmony();
-  const name = state.boot.user.name || '本地用户';
-  $('#avatar').textContent = name.slice(0, 1).toUpperCase();
+  applyTopAvatar(state.boot.user);
   applyPerRow(); applyDisplayPreset(); applyNavMode(); applyHash(true); renderNav(); renderTags();
   await render();
   if (keep) {
@@ -637,59 +641,55 @@ function renderTags() {
   $('#tagList').innerHTML = builtin + pins + userTags;
 }
 
-/* 分辨率档位：每档同时决定「每行本数」与「每页行数」，两者相乘即每页作品数（也是传给后端 /api/comics 的 limit）。
- * 列数变化会让封面与 cqw 控件等比缩放，因此不同分辨率下显示的作品数量与卡片大小都自动适配。
- * 默认值 1080p 对应每行 8 本 / 每页 12 行 / 96 部，与旧行为（8 本、floor(100/8)=12 行）完全一致，老数据无感。 */
-const RESOLUTION_PRESETS = {
-  '720p':  { label: '1280 × 720',            perRow: 5,  rows: 8 },
-  '900p':  { label: '1600 × 900',            perRow: 6,  rows: 10 },
-  '1080p': { label: '1080p（1920 × 1080）',   perRow: 8,  rows: 12 },
-  '2k':    { label: '2K（2560 × 1440）',      perRow: 10, rows: 16 },
-  '4k':    { label: '4K（3840 × 2160）',      perRow: 12, rows: 20 },
+/* 窗口大小只分大窗口 / 小窗口两档：
+ * 大窗口保持原有 8 本/行、12 行/页（96 部）；小窗口减到 4 本/行、8 行/页（32 部）。
+ * 列数变少 → 卡片变宽 → 封面与 cqw 控件等比放大，用「减少数量」换取单个作品的展示面积。 */
+const WINDOW_PRESETS = {
+  large: { label: '大窗口', perRow: 8, rows: 12 },
+  small: { label: '小窗口', perRow: 4, rows: 8 }
 };
-function resolutionKey() {
-  const k = state.boot?.settings?.resolution;
-  if (k === 'custom' || (k && RESOLUTION_PRESETS[k])) return k;
-  // 老数据没有 resolution 字段：若「每行本数」已被手动改过，按自定义处理，别让档位悄悄覆盖。
-  const per = Number(state.boot?.settings?.perRow);
-  return per && per !== 8 ? 'custom' : '1080p';
+/** 档位由真实窗口尺寸自动判定，不再由设置页选择：
+ *  点标题栏右上角的最大化 / 还原按钮后，视口几乎占满可用屏幕即大窗口，否则小窗口。
+ *  用相对屏幕的比例而不是固定像素，才能适配 1366×768 到 4K 等不同显示器与系统缩放。 */
+function autoWindowKey() {
+  const s = window.screen || {};
+  const sw = s.availWidth || s.width || 0, sh = s.availHeight || s.height || 0;
+  const iw = window.innerWidth || 0, ih = window.innerHeight || 0;
+  if (!sw || !sh) return 'large';
+  return (iw >= sw * 0.9 && ih >= sh * 0.85) ? 'large' : 'small';
 }
-function resolutionInfo() {
-  const k = resolutionKey(), p = RESOLUTION_PRESETS[k];
-  const cols = pageCols(), rows = pageRows(cols);
-  return p ? `当前 ${p.label}：每行 ${cols} 本 · 每页 ${rows} 行 · 每页 ${cols * rows} 部`
-           : `当前自定义：每行 ${cols} 本 · 每页 ${rows} 行 · 每页 ${cols * rows} 部`;
+function windowSize() { return autoWindowKey(); }
+function windowPreset() { return WINDOW_PRESETS[windowSize()]; }
+/** 后端 /api/home 的每行容量也读同一档位，窗口变化时把真实档位同步过去（内部字段，无 UI）。 */
+async function pushWindowKey(key) {
+  await api('/api/settings', { method: 'POST', body: { windowSize: key } });
+  if (state.boot?.settings) {
+    state.boot.settings.windowSize = key;
+    state.boot.settings.perRow = WINDOW_PRESETS[key].perRow;
+  }
 }
-/** 每行本数决定列数与封面大小：列数少 → 卡片宽 → 封面按比例放大。 */
-function applyPerRow() {
-  const n = Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8));
-  document.documentElement.style.setProperty('--cols', n);
-}
-/** 档位 class 供 CSS 做内容区间距的轻量适配；列数与每页数量由 --cols / pageCapacity 负责。 */
+/** 列数完全由窗口档位派生，写进 --cols 供 .grid 与 cqw 控件等比缩放。 */
+function applyPerRow() { document.documentElement.style.setProperty('--cols', pageCols()); }
+/** 档位 class 只微调内容区间距；列数与每页数量由 --cols / pageCapacity 负责。 */
 function applyDisplayPreset() {
-  document.body.classList.remove(...Object.keys(RESOLUTION_PRESETS).map(k => 'res-' + k), 'res-custom');
-  document.body.classList.add('res-' + resolutionKey());
+  document.body.classList.remove('win-large', 'win-small');
+  document.body.classList.add('win-' + windowSize());
 }
-/* 左侧导航栏模式：fixed=常驻式（加宽、始终展开）；collapsible=收纳式（默认窄条，悬停展开、移开收起）。
- * navPinned 记录收纳式下用汉堡按钮「钉住展开」的状态，避免鼠标移开又被收起。 */
-let navPinned = false;
+/* 左侧导航栏：fixed=常驻式（始终展开、不显示三条杠）；collapsible=收纳式
+ * （平时宽度 0，点左侧三条杠展开并挤压右侧主区域，再点收起）。展开状态记在 body.nav-open。 */
 function navMode() { return state.boot?.settings?.navMode === 'collapsible' ? 'collapsible' : 'fixed'; }
 function applyNavMode() {
   const mode = navMode(), side = $('.sidebar');
   document.body.classList.toggle('nav-fixed', mode === 'fixed');
   document.body.classList.toggle('nav-collapsible', mode === 'collapsible');
-  navPinned = false;
-  if (side) side.classList.toggle('collapsed', mode === 'collapsible');
+  document.body.classList.remove('nav-open');
+  if (side) side.classList.remove('collapsed', 'nav-open');
 }
-/* 收纳式：鼠标移入临时展开、移出收起；被汉堡按钮钉住时不自动收起。 */
-const $sideNav = $('#sidebar');
-if ($sideNav) {
-  $sideNav.addEventListener('mouseenter', () => {
-    if (navMode() === 'collapsible' && !navPinned) $sideNav.classList.remove('collapsed');
-  });
-  $sideNav.addEventListener('mouseleave', () => {
-    if (navMode() === 'collapsible' && !navPinned) $sideNav.classList.add('collapsed');
-  });
+function toggleNavOpen(force) {
+  if (navMode() !== 'collapsible') return;
+  const open = force === undefined ? !document.body.classList.contains('nav-open') : !!force;
+  document.body.classList.toggle('nav-open', open);
+  $('.sidebar')?.classList.toggle('nav-open', open);
 }
 /* 背景分成内容区 / 左栏 / 顶栏：三套设置独立生效，互不覆盖。 */
 const BG_AREAS_UI = {
@@ -761,6 +761,27 @@ function bgTextInk(color) {
     .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
   return lum < 0.42 ? ['#f8fafc', '#cbd5e1'] : ['#1f2937', '#5b6b82'];
 }
+/** 导航栏文字颜色设置：'' = 跟随背景自动；否则是 #RRGGBB。 */
+function navTextColorVal() {
+  const c = String(state.boot?.settings?.navTextColor || '').toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(c) ? c : '';
+}
+/** 由主文字色派生略淡的次级色（图标 / 次要文字），深底浅字与浅底深字都自然。 */
+function navInkPair(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const rgb = [n >> 16, (n >> 8) & 255, n & 255];
+  const lum = rgb.reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const target = lum < 128 ? 255 : 0; // 深色字往白靠，浅色字往黑靠
+  return [hex, '#' + rgb.map(v => Math.round(v + (target - v) * 0.28).toString(16).padStart(2, '0')).join('')];
+}
+/** 区域文字色默认按背景明暗自动；左栏允许用户在「个性化设置 · 导航栏文字」里指定固定颜色。 */
+function areaInk(cfg, s, ink, muted) {
+  if (cfg.area === 'nav') {
+    const c = String(s?.navTextColor || '').toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(c)) return navInkPair(c);
+  }
+  return [ink, muted];
+}
 function applyOneBackground(root, cfg, s) {
   const mode = s[cfg.mode] || 'default';
   const set = (name, value) => root.style.setProperty(name, value);
@@ -781,12 +802,13 @@ function applyOneBackground(root, cfg, s) {
     set(cfg.filterVar, blurPx > 0 ? `blur(${blurPx}px)` : 'none');
     // 模糊延展自带柔和底色，压暗一点即可；纯色填充压得更轻，避免过渡色被压成死黑。
     set(cfg.overlayVar, blurEdge ? 'rgba(15,23,42,.34)' : contain ? 'rgba(15,23,42,.22)' : 'rgba(15,23,42,.58)');
-    set(cfg.ink, '#f8fafc'); set(cfg.muted, '#cbd5e1');
+    const [ink, muted] = areaInk(cfg, s, '#f8fafc', '#cbd5e1');
+    set(cfg.ink, ink); set(cfg.muted, muted);
     return;
   }
   const savedColor = String(s[cfg.color] || '');
   const color = mode === 'color' && /^#[0-9a-f]{6}$/i.test(savedColor) ? savedColor : cfg.fallback;
-  const [ink, muted] = mode === 'color' ? bgTextInk(color) : [cfg.inkDefault, cfg.mutedDefault];
+  const [ink, muted] = areaInk(cfg, s, ...(mode === 'color' ? bgTextInk(color) : [cfg.inkDefault, cfg.mutedDefault]));
   set(cfg.panel, color);
   set(cfg.imageVar, 'none');
   set(cfg.sizeVar, 'cover'); set(cfg.repeatVar, 'no-repeat'); set(cfg.posVar, 'center center');
@@ -808,12 +830,9 @@ function setListPage(total) {
   state.pages = Math.max(1, Math.ceil(total / pageCapacity()));
   state.page = Math.max(1, Math.min(state.page || 1, state.pages));
 }
-function pageCols() { return Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8)); }
-/** 每页行数由分辨率档位决定（自定义档沿用旧的「最接近 100」规则），保证每页都是整行。 */
-function pageRows(cols = pageCols()) {
-  const p = RESOLUTION_PRESETS[resolutionKey()];
-  return p ? p.rows : Math.max(1, Math.floor(100 / cols));
-}
+function pageCols() { return windowPreset().perRow; }
+/** 每页行数由窗口档位决定，保证每页都是整行。 */
+function pageRows() { return windowPreset().rows; }
 function pageCapacity() { const cols = pageCols(); return cols * pageRows(cols); }
 /** 分页栏固定格式并居中：上一页 → 第 x / y 页 → 跳转 → 下一页。 */
 function pager() {
@@ -845,10 +864,8 @@ function gotoPage(n) {
   closeMenus(); $('#content').scrollTop = 0;
   return render();
 }
-/** 首页每行本数：与后端 /api/home 共用同一钳制规则。 */
-function homePerRow() {
-  return Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8));
-}
+/** 首页每行本数：与窗口档位、后端 /api/home 共用同一派生规则。 */
+function homePerRow() { return pageCols(); }
 /** 随机推荐只显示一行；换一批时按这个数量重抽候选池。 */
 function homeRandomCount() { return homePerRow(); }
 /** 最近添加当前应该显示的条数：初始四行，每次「查看更多」加两行。 */
@@ -1867,45 +1884,220 @@ async function deleteBookmark(id) {
     refreshBookmarks(r.items); toast('书签已删除');
   } catch (e) { toast(e.message); }
 }
+/* 个人中心：参考 Steam 展柜布局 —— 顶部资料卡 + 主栏展柜堆叠 + 右侧信息栏。
+ * 展柜标题统一用 .showcase-head（渐变背景衬托、文字左对齐）；
+ * 「我的书评 / 我的收藏」只换标题，下面的内容保持原样。 */
+const SHOWCASE_ICONS = {
+  book: '<path d="M12 6c-2-1.4-5-2-8-2v14c3 0 6 .6 8 2 2-1.4 5-2 8-2V4c-3 0-6 .6-8 2z"/><path d="M12 6v14"/>',
+  heart: '<path d="M20.8 5.6a5 5 0 0 0-7.1 0L12 7.3l-1.7-1.7a5 5 0 0 0-7.1 7.1L12 21l8.8-8.3a5 5 0 0 0 0-7.1z"/>',
+  quote: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>',
+  star: '<path d="M12 3l2.7 5.6 6.3.9-4.5 4.4 1 6.1L12 17l-5.5 3 1-6.1L3 9.5l6.3-.9z"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
+};
+function showcaseIcon(kind) {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SHOWCASE_ICONS[kind] || SHOWCASE_ICONS.star}</svg>`;
+}
+function showcaseHead(title, note = '') {
+  return `<div class="showcase-head"><h2>${esc(title)}</h2>${note ? `<span>${esc(note)}</span>` : ''}</div>`;
+}
+/* 顶栏头像与名字：有自定义头像就显示图片，否则退回首字母。 */
+function applyTopAvatar(u) {
+  const el = $('#avatar'); if (!el) return;
+  const name = u?.name || '本地用户';
+  if (u?.avatar) el.innerHTML = `<img src="${esc(u.avatar)}" alt="">`;
+  else el.textContent = name.slice(0, 1).toUpperCase();
+  el.title = name;
+}
+/* 本地图片居中裁正方形并压成小 JPEG dataURL，直接随库文件持久化，不依赖原图路径。 */
+function squareImageDataUrl(file, size = 256) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('读取图片失败'));
+    fr.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('不是有效的图片文件'));
+      img.onload = () => {
+        const s = Math.min(img.width, img.height);
+        const c = document.createElement('canvas'); c.width = c.height = size;
+        c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+        resolve(c.toDataURL('image/jpeg', 0.86));
+      };
+      img.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+/* 编辑个人资料：只开放头像、名字、个性签名，改完原地刷新个人中心，不跳设置页。 */
+function openProfileEditor() {
+  const u = state.profile?.user || state.boot.user || {};
+  const name = u.name || '本地用户', sig = u.signature || '';
+  let avatar = u.avatar || '';
+  const preview = () => {
+    const n = ($('#peName')?.value || '').trim() || '本地用户';
+    const el = $('#peAvatar'); if (!el) return;
+    el.innerHTML = avatar ? `<img src="${esc(avatar)}" alt="">` : esc(n.slice(0, 1).toUpperCase());
+  };
+  modal('编辑个人资料', `
+    <div class="pe-row">
+      <div class="pe-avatar" id="peAvatar"></div>
+      <div class="pe-avatar-actions">
+        <label class="btn small" for="peAvatarFile">更换头像</label>
+        <input type="file" id="peAvatarFile" accept="image/*" hidden>
+        <button type="button" class="btn small" id="peAvatarClear">恢复默认</button>
+        <div class="hint" style="margin:6px 0 0">选好图片自动裁成正方形小图，随书库一起保存</div>
+      </div>
+    </div>
+    <div class="form-row"><label>名字</label><input type="text" id="peName" maxlength="40" value="${esc(name)}"></div>
+    <div class="form-row"><label>个性签名</label><input type="text" id="peSignature" maxlength="120" value="${esc(sig)}" placeholder="写一句个性签名"></div>
+  `, `<span class="spacer"></span><button class="btn" data-close>取消</button><button class="btn primary" id="peSave">保存</button>`, true);
+  preview();
+  $('#peAvatarFile').onchange = async e => {
+    const f = e.target.files?.[0]; if (!f) return;
+    try { avatar = await squareImageDataUrl(f); preview(); }
+    catch (err) { toast(err.message || '头像读取失败'); }
+    e.target.value = '';
+  };
+  $('#peAvatarClear').onclick = () => { avatar = ''; preview(); };
+  $('#peName').oninput = preview;
+  $('#peSave').onclick = async () => {
+    const n = ($('#peName').value || '').trim();
+    if (!n) return toast('名字不能为空');
+    try {
+      const r = await api('/api/profile', { method: 'POST', body: { name: n, avatar, signature: ($('#peSignature').value || '').trim() } });
+      state.boot.user = r.user;
+      if (state.profile) state.profile.user = r.user;
+      applyTopAvatar(r.user);
+      closeModal();
+      await render();
+      toast('个人资料已保存');
+    } catch (err) { toast(err.message); }
+  };
+}
 function viewProfile() {
   const p = state.profile, u = p.user || {}, st = p.stats || {};
   const name = u.name || '本地用户';
+  const signature = u.signature || '还没有个性签名';
   const avatar = u.avatar
     ? `<img src="${esc(u.avatar)}" alt="">`
     : esc(String(name).slice(0, 1).toUpperCase());
   const reviews = p.reviews || [], favorites = p.favorites || [];
+  const comics = Number(st.comics) || 0, favCount = favorites.length, reviewCount = reviews.length;
+  const avgRating = st.avgRating || '—';
   const stats = [
-    ['书库作品', st.comics ?? 0], ['收藏', st.favorites ?? 0],
-    ['书评', st.reviews ?? 0], ['平均评分', st.avgRating || '—']
+    ['书库作品', comics], ['收藏', favCount],
+    ['书评', reviewCount], ['平均评分', avgRating]
   ];
+  // 徽章展柜：已达成的是真实数据，未达成的留空槽，与 Steam 徽章柜一致。
+  const badges = [
+    { icon: 'book', value: comics, label: '藏书家', tone: 'violet', on: comics > 0 },
+    { icon: 'heart', value: favCount, label: '收藏家', tone: 'rose', on: favCount > 0 },
+    { icon: 'quote', value: reviewCount, label: '评论家', tone: 'blue', on: reviewCount > 0 },
+    { icon: 'star', value: avgRating, label: '鉴赏家', tone: 'amber', on: Number(st.avgRating) > 0 },
+    { icon: 'compass', value: '—', label: '探索者', tone: 'gray', on: false },
+    { icon: 'clock', value: '—', label: '常读者', tone: 'gray', on: false }
+  ];
+  const litCount = badges.filter(b => b.on).length;
+  // 回顾展柜的封面：优先收藏，其次书评所属作品，最多 4 张、按 id 去重。
+  const seen = new Set(), covers = [];
+  for (const c of [...favorites, ...reviews.map(r => r.comic).filter(Boolean)]) {
+    if (!c?.id || seen.has(c.id)) continue;
+    seen.add(c.id); covers.push(c);
+    if (covers.length >= 4) break;
+  }
+  const recapHtml = `<section class="showcase">
+    ${showcaseHead('书架回顾', '本机书架 · 数据总览')}
+    <div class="showcase-body"><div class="recap">
+      <div class="recap-numbers">
+        <div class="recap-big"><b>${esc(comics)}</b><span>书库作品</span></div>
+        <div class="recap-cells">
+          <div><b>${esc(favCount)}</b><span>已收藏</span></div>
+          <div><b>${esc(reviewCount)}</b><span>条书评</span></div>
+          <div><b>${esc(avgRating)}</b><span>平均评分</span></div>
+        </div>
+      </div>
+      <div class="recap-covers">${covers.length ? covers.map(c => `
+        <button type="button" class="recap-cover ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-detail="${esc(c.id)}" title="${esc(c.title)}">
+          ${c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}
+        </button>`).join('') : ''}</div>
+    </div></div>
+  </section>`;
+  const badgeHtml = `<section class="showcase">
+    ${showcaseHead('徽章收藏家', `${litCount} / ${badges.length} 已点亮`)}
+    <div class="showcase-body">
+      <div class="badge-case">${badges.map(b => `
+        <div class="badge-item ${b.on ? 'lit' : 'locked'} tone-${b.tone}">
+          <div class="badge-disc">${showcaseIcon(b.icon)}</div>
+          <b>${esc(b.value)}</b><span>${esc(b.label)}</span>
+        </div>`).join('')}</div>
+      <div class="badge-case-foot">
+        <div><b>${litCount}</b><span>已点亮的徽章</span></div>
+        <div><b>${esc(comics)}</b><span>书库作品</span></div>
+      </div>
+    </div>
+  </section>`;
+  const asideHtml = `<aside class="profile-aside">
+    <div class="aside-card">
+      <div class="aside-title">当前状态</div>
+      <div class="aside-online"><i></i>本地书架在线</div>
+    </div>
+    <div class="aside-card">
+      <div class="aside-title">书架数据</div>
+      <div class="aside-rows">
+        <div><span>作品</span><b>${esc(comics)}</b></div>
+        <div><span>书评</span><b>${esc(reviewCount)}</b></div>
+        <div><span>收藏</span><b>${esc(favCount)}</b></div>
+      </div>
+    </div>
+    <div class="aside-card">
+      <div class="aside-title">最近书评</div>
+      ${reviews.length ? `<div class="aside-reviews">${reviews.slice(0, 3).map(r => `
+        <button type="button" class="aside-review" data-detail="${esc(r.comic?.id || '')}">
+          <b>${esc(r.comic?.title || '未知作品')}</b>
+          <small>${esc(String(r.createdAt || '').slice(0, 10))}</small>
+        </button>`).join('')}</div>` : '<div class="aside-empty">暂无书评</div>'}
+    </div>
+  </aside>`;
   return `<div class="profile-page">
     <header class="profile-hero">
       <div class="profile-hero-avatar">${avatar}</div>
-      <div class="profile-hero-name"><h1>${esc(name)}</h1><span>个人中心 · 本机书架使用者</span></div>
-      <div class="profile-stat-strip">${stats.map(([label, value]) =>
-        `<div><b>${esc(value)}</b><span>${label}</span></div>`).join('')}</div>
+      <div class="profile-hero-info">
+        <div class="profile-hero-name"><h1>${esc(name)}</h1><span class="profile-signature">${esc(signature)}</span></div>
+        <div class="profile-stat-strip">${stats.map(([label, value]) =>
+          `<div><b>${esc(value)}</b><span>${label}</span></div>`).join('')}</div>
+      </div>
+      <div class="profile-hero-side">
+        <button type="button" class="btn small" id="editProfile">编辑个人资料</button>
+      </div>
     </header>
-    <section class="profile-section">
-      <div class="profile-section-head"><h2>我的书评</h2><span>${reviews.length} 条</span></div>
-      ${reviews.length ? `<div class="profile-review-list">${reviews.map(r => {
-        const cover = r.comic?.coverUrl
-          ? `<img class="profile-review-cover" data-src="${esc(r.comic.coverUrl)}" alt="">`
-          : '<span class="profile-review-cover profile-review-nocover">无封面</span>';
-        return `<article class="profile-review-card ${r.comic?.harmonyExempt ? 'harmony-exempt' : ''}">${cover}<div class="profile-review-body">
-          <button type="button" class="profile-review-title" data-detail="${esc(r.comic?.id || '')}">${esc(r.comic?.title || '未知作品')}</button>
-          <div class="profile-review-meta">${esc(String(r.createdAt || '').slice(0, 10))}</div>
-          <p class="profile-review-text">${esc(r.text || '')}</p>
-        </div></article>`;
-      }).join('')}</div>` : '<div class="empty" style="padding:26px">还没有写过书评</div>'}
-    </section>
-    <section class="profile-section profile-favorites-section">
-      <div class="profile-section-head"><h2>我的收藏</h2><span>${favorites.length} 部</span></div>
-      ${favorites.length ? `<div class="profile-fav-row">${favorites.slice(0, 12).map(c => `
-        <button type="button" class="profile-fav ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-detail="${esc(c.id)}">
-          <span class="profile-fav-cover">${c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}</span>
-          <b>${esc(c.title)}</b>
-        </button>`).join('')}</div>` : '<div class="hint" style="margin:0">还没有收藏作品</div>'}
-    </section>
+    <div class="profile-columns">
+      <div class="profile-main">
+        ${badgeHtml}
+        ${recapHtml}
+        <section class="profile-section showcase">
+          <div class="profile-section-head showcase-head"><h2>我的书评</h2><span>${reviews.length} 条</span></div>
+          ${reviews.length ? `<div class="profile-review-list">${reviews.map(r => {
+            const cover = r.comic?.coverUrl
+              ? `<img class="profile-review-cover" data-src="${esc(r.comic.coverUrl)}" alt="">`
+              : '<span class="profile-review-cover profile-review-nocover">无封面</span>';
+            return `<article class="profile-review-card ${r.comic?.harmonyExempt ? 'harmony-exempt' : ''}">${cover}<div class="profile-review-body">
+              <button type="button" class="profile-review-title" data-detail="${esc(r.comic?.id || '')}">${esc(r.comic?.title || '未知作品')}</button>
+              <div class="profile-review-meta">${esc(String(r.createdAt || '').slice(0, 10))}</div>
+              <p class="profile-review-text">${esc(r.text || '')}</p>
+            </div></article>`;
+          }).join('')}</div>` : '<div class="empty" style="padding:26px">还没有写过书评</div>'}
+        </section>
+        <section class="profile-section profile-favorites-section showcase">
+          <div class="profile-section-head showcase-head"><h2>我的收藏</h2><span>${favorites.length} 部</span></div>
+          ${favorites.length ? `<div class="profile-fav-row">${favorites.slice(0, 12).map(c => `
+            <button type="button" class="profile-fav ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-detail="${esc(c.id)}">
+              <span class="profile-fav-cover">${c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}</span>
+              <b>${esc(c.title)}</b>
+            </button>`).join('')}</div>` : '<div class="hint" style="margin:0">还没有收藏作品</div>'}
+        </section>
+      </div>
+      ${asideHtml}
+    </div>
   </div>`;
 }
 
@@ -2212,7 +2404,7 @@ function markRecNav(targetId) {
 /** 详情下方：按共同分类标签数量推荐相似漫画。单行横向滚动，最多展示「一行容量 × 2」部。 */
 function viewRecommendations() {
   const r = state.recommend || { items: [], total: 0 };
-  const per = Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8));
+  const per = pageCols();
   const list = (r.items || []).slice(0, per * 2);
   const e = state.recBatches[state.comicId];
   const batch = e ? e.batch : 1;
@@ -2463,7 +2655,7 @@ function recSync() {
   const vp = $('#recViewport'), range = $('#recRange'), count = $('#recCount');
   if (!vp) return;
   const step = recStep(), idx = recIndex(), n = vp.querySelectorAll('.card').length;
-  const per = Math.max(2, Math.min(12, Number(state.boot?.settings?.perRow) || 8));
+  const per = pageCols();
   // 滑块按连续滚动进度走，像传送带上的指针，不按整格跳。
   if (range && step) {
     const max = Number(range.max) || 0;
@@ -4138,15 +4330,14 @@ function paintBgArea(area) {
 function fmtBytes(n) {
   return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 }
-/** 设置页「历史背景」区块：所有用过的图片都留在本地缓存，可重新应用 / 逐条删除 / 按需清除。 */
+/** 设置页「历史背景」区块：每张图片下直接勾选使用范围，勾选/取消都可逆，不是「应用到」那种加法操作。
+ *  一个区域只能用一张图，勾选别处时该区域原来的勾选会由后端自动解除（互斥）。 */
 function bgHistoryHtml() {
   const h = state.bgHistory || { items: [], count: 0, bytes: 0 };
-  const target = state.bgHistTarget || 'content';
   const areas = [['content', '内容区'], ['nav', '左侧导航栏'], ['top', '顶部栏']];
   const unused = h.items.filter(x => !x.usedBy?.length).length;
-  return `<div class="hint" style="margin:0 0 10px">每次选的图片都会<b>复制到软件本地缓存目录</b>（data/bg-history），不再引用你电脑里的原文件：原图删除、移动或改名都不会影响已保存的背景。下面是用过的全部背景，可以重新应用，也可以按需清除缓存。</div>
-    <div class="form-row"><label>应用到</label>
-      <select id="bgHistTarget" style="width:170px">${areas.map(([v, l]) => `<option value="${v}" ${v === target ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+  return `<div class="hint" style="margin:0 0 10px">每次选的图片都会<b>复制到软件本地缓存目录</b>（data/bg-history），不再引用你电脑里的原文件：原图删除、移动或改名都不会影响已保存的背景。下面每张图都可以<b>勾选使用范围</b>，取消勾选即让该区域恢复默认背景；一个区域只能选一张图。</div>
+    <div class="form-row">
       <button type="button" class="btn small" id="bgHistRefresh">刷新</button>
       <button type="button" class="btn small" id="bgHistClearUnused" ${unused ? '' : 'disabled'}>清除未使用${unused ? `（${unused}）` : ''}</button>
       <button type="button" class="btn small danger" id="bgHistClearAll" ${h.count ? '' : 'disabled'}>清空全部历史</button>
@@ -4156,9 +4347,9 @@ function bgHistoryHtml() {
         <img src="/api/settings/bg-history/file?id=${encodeURIComponent(x.id)}" loading="lazy" decoding="async" alt="${esc(x.name)}">
         <div class="bghist-info"><div class="bghist-name" title="${esc(x.name)}">${esc(x.name)}</div>
           <div class="hint" style="margin:0">${esc(fmtBytes(x.size || 0))} · ${esc(String(x.addedAt || '').slice(0, 16).replace('T', ' '))}</div>
-          <div class="hint" style="margin:0">${x.usedBy?.length ? '使用中：' + esc(x.usedBy.map(a => BG_AREAS_UI[a]?.title || a).join('、')) : '未使用'}</div></div>
-        <div class="bghist-ops"><button type="button" class="btn small primary" data-bghistapply="${esc(x.id)}">应用</button>
-          <button type="button" class="btn small danger" data-bghistdel="${esc(x.id)}">删除</button></div>
+          <div class="bghist-scopes">${areas.map(([a, l]) =>
+            `<label class="bghist-scope"><input type="checkbox" data-bghistscope="${esc(x.id)}:${a}" ${x.usedBy?.includes(a) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div></div>
+        <div class="bghist-ops"><button type="button" class="btn small danger" data-bghistdel="${esc(x.id)}">删除</button></div>
       </div>`).join('')}</div>` : '<div class="hint" style="margin:0">还没有历史背景。上传一张后就会自动保存在这里。</div>'}`;
 }
 async function loadBgHistory() {
@@ -4181,15 +4372,31 @@ function syncAfterBgHistory(r) {
   applyAppBackground();
   repaintBgHistory();
 }
-async function refreshBgHistory() { await loadBgHistory(); repaintBgHistory(); toast('历史背景已刷新'); }
-async function applyBgHistory(id) {
-  state.bgHistTarget = $('#bgHistTarget')?.value || state.bgHistTarget || 'content';
-  const area = state.bgHistTarget;
+/** 固定左栏文字色：写盘后重刷背景变量与预设选中态，不整页重绘、不跳回顶部。 */
+async function saveNavTextColor(v) {
+  const color = /^#[0-9a-f]{6}$/i.test(String(v || '')) ? String(v).toLowerCase() : '';
   try {
-    const r = await api('/api/settings/bg-history/apply', { method: 'POST', body: { id, area } });
+    const r = await api('/api/settings', { method: 'POST', body: { navTextColor: color } });
+    state.boot.settings = r.settings;
+    applyAppBackground();
+    document.querySelectorAll('#navTextPresets [data-navtext]').forEach(b =>
+      b.classList.toggle('on', (b.dataset.navtext || '') === color));
+    const inp = $('#setNavTextColor');
+    if (inp) inp.value = color || '#1f2937';
+    toast(color ? '导航栏文字颜色已更新' : '导航栏文字改为跟随背景');
+  } catch (e) { toast('保存失败：' + e.message); }
+}
+async function refreshBgHistory() { await loadBgHistory(); repaintBgHistory(); toast('历史背景已刷新'); }
+/** 勾选 / 取消勾选某张历史背景在某个区域的使用：可逆，且一个区域只保留一张图。 */
+async function toggleBgHistoryScope(id, area, on) {
+  try {
+    const r = await api('/api/settings/bg-history/scope', { method: 'POST', body: { id, area, on } });
     syncAfterBgHistory(r);
-    toast('已应用到' + (BG_AREAS_UI[area]?.title || '内容区'));
-  } catch (e) { toast('应用失败：' + e.message); }
+    toast(on ? '已用于' + (BG_AREAS_UI[area]?.title || '该区域') : '已取消' + (BG_AREAS_UI[area]?.title || '该区域') + '的使用');
+  } catch (e) {
+    toast('设置失败：' + e.message);
+    repaintBgHistory(); // 回滚勾选框，避免显示与实际状态不一致
+  }
 }
 async function deleteBgHistory(id) {
   const it = (state.bgHistory?.items || []).find(x => x.id === id);
@@ -4527,22 +4734,30 @@ function viewSettings() {
     </nav>
     <div class="settings-groups">
   <section class="set-card" id="setAppBg" data-setcat="personal"><h2>软件背景</h2>
-    <div class="hint" style="margin:0 0 12px">内容区、左侧导航栏、顶部栏可以分别设置默认 / 纯色 / 图片背景；三处互不影响。图片会存进软件本地缓存，原文件删除也不会丢失，用过的都留在下方「历史背景」里。</div>
+    <div class="hint" style="margin:0 0 12px">内容区、左侧导航栏、顶部栏可以分别设置默认 / 纯色 / 图片背景；三处互不影响。图片会存进软件本地缓存，原文件删除也不会丢失，用过的都留在下面「历史背景」里。</div>
     ${appBgAreaHtml('content', '内容区', '作品列表和详情页所在的主区域')}
     ${appBgAreaHtml('nav', '左侧导航栏', '书库列表与标签快捷入口所在区域')}
     ${appBgAreaHtml('top', '顶部栏', '搜索框与上方工具栏所在区域')}
+  </section>
+  <section class="set-card" id="setBgHistory" data-setcat="personal"><h2>历史背景</h2>
     <div class="appbg-history" id="bgHistoryBox">${bgHistoryHtml()}</div>
   </section>
-  <section class="set-card" id="setDisplay" data-setcat="personal"><h2>显示与布局</h2>
-    <div class="hint" style="margin:0 0 12px">按屏幕分辨率选择档位，软件会据此调整每行本数与每页显示的作品数量，封面和卡片控件等比缩放；也可在「常规 · 每行本数」里单独微调，微调后档位会标为自定义。</div>
-    <div class="form-row"><label>分辨率</label>
-      <select id="setResolution" style="width:260px">${Object.entries(RESOLUTION_PRESETS).map(([k, p]) => `<option value="${k}" ${k === resolutionKey() ? 'selected' : ''}>${esc(p.label)} · 每行 ${p.perRow} 本 / 每页 ${p.perRow * p.rows} 部</option>`).join('')}<option value="custom" disabled ${resolutionKey() === 'custom' ? 'selected' : ''}>自定义（在「常规」里改每行本数）</option></select>
-      <span class="hint" style="margin:0" id="resInfo">${esc(resolutionInfo())}</span></div>
-    <div class="form-row"><label>左侧导航栏</label>
-      <select id="setNavMode" style="width:260px">
-        <option value="fixed" ${navMode() === 'fixed' ? 'selected' : ''}>常驻式（加宽至 224px，始终展开）</option>
-        <option value="collapsible" ${navMode() === 'collapsible' ? 'selected' : ''}>收纳式（默认 52px，悬停展开 / 移开收起）</option></select>
-      <span class="hint" style="margin:0">收纳式下点顶部按钮可钉住展开；两种模式都会记住，重启后不变</span></div>
+  <section class="set-card" id="setNavText" data-setcat="personal"><h2>导航栏文字</h2>
+    <div class="hint" style="margin:0 0 12px">左侧导航栏用了背景图后文字可能看不清。这里可以固定文字颜色；选「跟随背景」则按底色明暗自动切换深浅字。</div>
+    <div class="form-row"><label>文字颜色</label>
+      <div class="appbg-presets" id="navTextPresets">
+        ${[['', '跟随背景', 'linear-gradient(135deg,#1f2937 50%,#f8fafc 50%)'], ['#1f2937', '深灰', '#1f2937'], ['#000000', '纯黑', '#000000'], ['#f8fafc', '浅白', '#f8fafc'], ['#ffffff', '纯白', '#ffffff']]
+          .map(([v, l, bg]) => `<button type="button" class="appbg-preset ${v === navTextColorVal() ? 'on' : ''}" data-navtext="${v}" title="${esc(l)}"><span style="background:${bg}"></span>${esc(l)}</button>`).join('')}
+      </div>
+      <input type="color" id="setNavTextColor" value="${esc(navTextColorVal() || '#1f2937')}" title="自定义颜色">
+      <span class="hint" style="margin:0">选完立即生效，重启后保留</span></div>
+  </section>
+  <section class="set-card" id="setNavSection" data-setcat="general"><h2>左侧导航栏</h2>
+    <div class="hint" style="margin:0 0 12px">常驻式始终展开；收纳式平时收起，点左上角<b>三条杠按钮</b>展开时会把右侧展示页面挤压变窄，再点一次收回。切换后立即生效，重启后保留。</div>
+    <div class="form-row"><label>显示方式</label>
+      <select id="setNavModeSel" style="width:260px">
+        <option value="fixed" ${navMode() === 'fixed' ? 'selected' : ''}>常驻导航栏（始终展开）</option>
+        <option value="collapsible" ${navMode() === 'collapsible' ? 'selected' : ''}>收纳导航栏（点三条杠弹出）</option></select></div>
   </section>
   <section class="set-card" id="setHarmony" data-setcat="security"><h2>和谐模式</h2>
     <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setHarmonyDefault" ${s.harmonyDefaultOn ? 'checked' : ''}>启动时默认开启和谐模式</label>
@@ -4567,9 +4782,6 @@ function viewSettings() {
     : '<div class="hint">尚未添加书库</div>'}
   </section>
   <section class="set-card" id="setGeneral" data-setcat="general"><h2>常规</h2>
-  <div class="form-row"><label>显示名称</label><input type="text" id="setName" value="${esc(state.profile.user.name)}"><button class="btn small" id="saveName">保存</button></div>
-  <div class="form-row"><label>每行本数</label><select id="setPerRow">${Array.from({length:11},(_,i)=>i+2).map(n=>`<option value="${n}" ${n===(Number(s.perRow)||8)?'selected':''}>${n} 本</option>`).join('')}</select>
-    <span class="hint" style="margin:0">选择后立即生效；封面等比缩放，默认 8 本</span></div>
   <div class="form-row"><label>阅读历史保留</label><input type="number" id="setHistoryLimit" min="1" max="500" step="1" value="${historyCap()}">
     <span class="hint" style="margin:0">最近读过的作品保留几本（1–500，默认 50）。只存阅读记录，不影响运行速度</span></div>
   </section>
@@ -5731,6 +5943,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'detailEditCancel') return cancelDetailEdit();
   if (btn.id === 'coverWidthReset') return setDetailCoverWidth(0);
   if ('close' in d || btn.classList.contains('modal-close')) return closeModal();
+  if (btn.id === 'editProfile') return openProfileEditor();
   if (btn.dataset.view === 'home') return navHome();
   if (btn.dataset.view) return go(btn.dataset.view);
   if (d.expand) { state.expanded[d.expand] = !state.expanded[d.expand]; return renderNav(); }
@@ -6076,14 +6289,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'homeMore') return appendHomeRecent();
   // 相似推荐「换一批」：推进批号重抽权重，重新渲染详情（同一个作品复用候选池，不重新请求）。
   if (btn.id === 'recReroll') { rerollRec(); return render(); }
-  if (btn.id === 'hamburger') {
-    const side = $('.sidebar');
-    if (navMode() === 'collapsible') { // 收纳式：点一下钉住展开，再点解除钉住并收起
-      navPinned = !navPinned;
-      side.classList.toggle('collapsed', !navPinned);
-    } else side.classList.toggle('collapsed');
-    return;
-  }
+  if (btn.id === 'hamburger') { toggleNavOpen(); return; } // 收纳式：点三条杠弹出 / 再点收起
   if (btn.id === 'toggleTags') { state.showAllTags = !state.showAllTags; return render(); }
   if (btn.id === 'submitReview') {
     const text = $('#reviewText').value.trim(); if (!text) return toast('请先写点什么');
@@ -6093,7 +6299,6 @@ document.addEventListener('click', async e => {
     return render();
   }
   if (btn.id === 'fetchMeta') return fetchMeta();
-  if (btn.id === 'saveName') { await api('/api/user', { method: 'POST', body: { name: $('#setName').value.trim() || '本地用户' } }); await bootstrap(true); return toast('已保存'); }
   const hkSet = btn.dataset.hkset, hkDef = btn.dataset.hkdefault, hkClr = btn.dataset.hkclear;
   if (hkSet) { hotkeyCapture = hkSet; return renderHotkeyPanel(); }
   if (hkDef) { hotkeyCapture = null; const a = HOTKEY_ACTIONS.find(x => x.key === hkDef); return saveHotkey(hkDef, a ? a.def : ''); }
@@ -6132,8 +6337,8 @@ document.addEventListener('click', async e => {
     if (inp) { inp.value = ''; inp.click(); }
     return;
   }
-  /* 历史背景缓存：重新应用 / 逐条删除 / 清除未使用 / 清空全部 */
-  if (d.bghistapply) return applyBgHistory(d.bghistapply);
+  /* 历史背景缓存：逐条删除 / 清除未使用 / 清空全部；使用范围在 change 事件里勾选 */
+  if (d.navtext !== undefined) return saveNavTextColor(d.navtext);
   if (d.bghistdel) return deleteBgHistory(d.bghistdel);
   if (btn.id === 'bgHistRefresh') return refreshBgHistory();
   if (btn.id === 'bgHistClearUnused') return clearBgHistory(false);
@@ -6170,9 +6375,7 @@ document.addEventListener('click', async e => {
       onlineMetadata: $('#setOnline') ? $('#setOnline').checked : !!state.boot.settings.onlineMetadata,
       metadataBaseUrl: $('#setBase') ? $('#setBase').value.trim() : (state.boot.settings.metadataBaseUrl || ''),
       metadataSearchPath: $('#setPath') ? $('#setPath').value.trim() : (state.boot.settings.metadataSearchPath || ''),
-      proxy: proxyVal, perRow: Number($('#setPerRow').value),
-      resolution: $('#setResolution') ? $('#setResolution').value : resolutionKey(),
-      navMode: $('#setNavMode') ? $('#setNavMode').value : navMode(),
+      proxy: proxyVal,
       browserFetch, historyLimit, jmUser, jmPass, harmonyDefaultOn, harmonyExemptTags
     };
     // 改密码类型而没重新设密码时，旧密码按旧格式存着会永远校验不过，直接清掉。
@@ -6707,7 +6910,11 @@ document.addEventListener('input', e => {
   if (val) val.textContent = n + 'px';
 });
 document.addEventListener('change', async e => {
-  if (e.target?.id === 'bgHistTarget') { state.bgHistTarget = e.target.value; return; }
+  const scopeEl = e.target?.closest?.('input[data-bghistscope]');
+  if (scopeEl) {
+    const [id, area] = scopeEl.dataset.bghistscope.split(':');
+    return toggleBgHistoryScope(id, area, scopeEl.checked);
+  }
   // 设置页「背景图片」文件选择：选完文件立即预览并上传，不再依赖系统对话框。
   const bgFile = e.target?.closest?.('input[data-bgfile]');
   if (bgFile) {
@@ -6750,30 +6957,16 @@ document.addEventListener('change', async e => {
     else { toast('颜色格式应为 #RRGGBB'); e.target.value = currentBg().toUpperCase(); }
     return;
   }
-  if (e.target.id === 'setResolution') {
-    const p = RESOLUTION_PRESETS[e.target.value];
-    if (!p) return; // 「自定义」只作展示，实际调整在「常规 · 每行本数」
-    try {
-      await api('/api/settings', { method: 'POST', body: { resolution: e.target.value, perRow: p.perRow } });
-      await bootstrap(true);
-      toast(`${p.label}：每行 ${p.perRow} 本 · 每页 ${p.perRow * p.rows} 部`);
-    } catch (err) { toast(err.message); }
-    return;
-  }
-  if (e.target.id === 'setNavMode') {
+  if (e.target.id === 'setNavModeSel') {
     try {
       await api('/api/settings', { method: 'POST', body: { navMode: e.target.value } });
       state.boot.settings.navMode = e.target.value;
       applyNavMode();
-      toast(e.target.value === 'collapsible' ? '左侧导航栏：收纳式' : '左侧导航栏：常驻式');
+      toast(e.target.value === 'collapsible' ? '左侧导航栏：收纳式（点三条杠弹出）' : '左侧导航栏：常驻式');
     } catch (err) { toast(err.message); }
     return;
   }
-  if (e.target.id !== 'setPerRow') return;
-  try {
-    await api('/api/settings', { method: 'POST', body: { perRow: Number(e.target.value), resolution: 'custom' } });
-    await bootstrap(true); toast('每行本数已更新（分辨率档位变为自定义）');
-  } catch (err) { toast(err.message); }
+  if (e.target.id === 'setNavTextColor') return saveNavTextColor(e.target.value);
 });
 document.addEventListener('focusin', e => { if (e.target?.id === 'pageJump') e.target.select(); });
 let searchTimer;
@@ -6878,7 +7071,7 @@ function kbActivate() {
   const ae = document.activeElement;
   if (ae instanceof HTMLElement && ae.matches('input,textarea,[contenteditable]')) ae.blur();
   // 每次进入模式都提示：既是操作说明，也能自证加载的是新脚本（按 ↓ 没弹 = 客户端仍在跑旧代码）。
-  toast('键盘选择模式 · b1717 · ↑↓←→ 移动 · Enter 打开/翻页 · Esc 退出');
+  toast('键盘选择模式 · b1848 · ↑↓←→ 移动 · Enter 打开/翻页 · Esc 退出');
   kbFocus(items[kbBestStart(items)]);
 }
 /** 分区标题栏里的按钮（换一批）并入该分区第一行卡片，避免 ↑↓ 把它当独立行打断作品浏览。 */
@@ -7036,8 +7229,24 @@ document.addEventListener('keyup', e => {
   if (hold.dir && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' ', 'ArrowLeft', 'ArrowRight'].includes(e.key)) stopKeyHold();
 });
 window.addEventListener('blur', stopKeyHold);
+let windowResizeTimer = 0;
 window.addEventListener('resize', () => {
   if (reader && habit().direction === 'down') { setScreenHeight(); refreshTops(); scrollToGroup(scr.group, 0); }
+  // 右上角最大化 / 还原按钮改变窗口尺寸：自动切大 / 小窗口，并同步后端容量后重绘本页。
+  clearTimeout(windowResizeTimer);
+  windowResizeTimer = setTimeout(async () => {
+    const key = autoWindowKey();
+    applyPerRow(); applyDisplayPreset();
+    const saved = state.boot?.settings?.windowSize === 'small' ? 'small' : 'large';
+    if (key === saved) return;
+    try {
+      await pushWindowKey(key);
+      const keep = $('#content')?.scrollTop || 0;
+      if (state.view !== 'settings') await render(); // 设置页无档位内容，重绘只会丢正在输入的表单
+      const c = $('#content'); if (c) c.scrollTop = keep;
+      toast(key === 'small' ? '小窗口：每行 4 本 · 每页 32 部，封面更大' : '大窗口：每行 8 本 · 每页 96 部');
+    } catch (e) { toast(e.message); }
+  }, 220);
 });
 /** 离开设置页时，若批量抓取仍在进行先说明情况（抓取不会被离开打断）。 */
 async function confirmLeaveSettings() {

@@ -22,8 +22,10 @@ const DEFAULT = () => ({
   ignoredTags: [],   // 无效标签库：[{ field, name, createdAt }]，添加后立刻从全库对应字段里清除
   readerThemes: [],  // 保存的阅读背景方案
   bookmarks: [],     // 书签：{ id, comicId, page, reason, createdAt, updatedAt }
-  user: { name: '本地用户', avatar: '' },
-  settings: { metadataProvider: 'local', onlineMetadata: false, perRow: 8, historyLimit: 50,
+  user: { name: '本地用户', avatar: '', signature: '' },
+  // windowSize=大/小窗口两档，由客户端按真实窗口尺寸自动同步（无设置页入口，perRow 为派生值）；
+  // navTextColor 为空串时左栏文字按背景明暗自动，填 #RRGGBB 则固定颜色。
+  settings: { metadataProvider: 'local', onlineMetadata: false, windowSize: 'large', perRow: 8, navTextColor: '', historyLimit: 50,
     // 软件整体背景：default=内置浅色，color=纯色，image=本地图片（文件存 data/ 下）
     // fit=图片适配方式（cover 填充裁切 / contain 完整显示 / fill 拉伸 / tile 平铺），pos=对齐位置。
     // edge=完整显示时留边的过渡方式（blur 模糊延展 / color 纯色），edgeColor=过渡色，edgeBlur=模糊半径。
