@@ -4,9 +4,16 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>IceDay</title>
-<link rel="stylesheet" href="/styles.css?v=202612151848">
+<link rel="stylesheet" href="/styles.css?v=202612161540">
 </head>
 <body>
+<!-- 阅读器高清化滤镜：unsharp mask 锐化 + 轻微提对比，开关由工具栏「高清」按钮控制。 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <filter id="readerHqFilter" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feConvolveMatrix in="SourceGraphic" order="3" preserveAlpha="true"
+      kernelMatrix="0 -0.5 0 -0.5 3 -0.5 0 -0.5 0" divisor="1" bias="0"/>
+  </filter>
+</defs></svg>
 <div class="app">
   <button class="hamburger" id="hamburger" title="展开 / 收起左侧导航栏" aria-label="展开或收起左侧导航栏">
     <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -36,6 +43,7 @@
       <div class="search-wrap">
         <input id="searchInput" class="search" type="search" placeholder="搜索" autocomplete="off">
         <svg class="search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <div id="searchHistory" class="search-history" hidden></div>
       </div>
       <div class="top-actions">
         <button class="tool" id="sortBtn">
@@ -45,11 +53,8 @@
         <button class="tool" id="refreshBtn">
           <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6"/><path d="M20 4v7h-7"/></svg><span>刷新</span>
         </button>
-        <button class="tool" id="manageBtn" title="进入/退出删除模式">
-          <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg><span>删除</span>
-        </button>
-        <button class="tool" id="moveBtn" title="批量移动收藏作品到其他收藏夹">
-          <svg viewBox="0 0 24 24"><path d="M4 12h14M14 8l4 4-4 4M20 5v14"/></svg><span>移动</span>
+        <button class="tool" id="selectBtn" title="选择作品：可批量删除、移动、压缩转发">
+          <svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>选择</span>
         </button>
         <button class="tool" id="addBtn">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span>
@@ -93,6 +98,36 @@
   });
 })();
 </script>
-<script src="/app.js?v=202612151848"></script>
+<!-- 前端按职责拆分为多个经典脚本：不需要构建步骤，按顺序加载并共享全局作用域。
+     模块说明见各文件头注释与 ARCHITECTURE.md；顺序有依赖，调整时务必保持依赖在前。 -->
+<script src="/js/core.js?v=202612161800"></script>
+<script src="/js/plugins.js?v=202612161800"></script>
+<script src="/js/harmony.js?v=202612161800"></script>
+<script src="/js/routing.js?v=202612161800"></script>
+<script src="/js/appearance.js?v=202612161800"></script>
+<script src="/js/render.js?v=202612161800"></script>
+<script src="/js/views-home.js?v=202612161800"></script>
+<script src="/js/duplicates.js?v=202612161800"></script>
+<script src="/js/profile.js?v=202612161800"></script>
+<script src="/js/detail.js?v=202612161800"></script>
+<script src="/js/recommend.js?v=202612161800"></script>
+<script src="/js/detail-edit.js?v=202612161800"></script>
+<script src="/js/carousels.js?v=202612161800"></script>
+<script src="/js/modals.js?v=202612161800"></script>
+<script src="/js/library-actions.js?v=202612161800"></script>
+<script src="/js/selection.js?v=202612161800"></script>
+<script src="/js/drag.js?v=202612161800"></script>
+<script src="/js/nav.js?v=202612161800"></script>
+<script src="/js/backgrounds.js?v=202612161800"></script>
+<script src="/js/settings.js?v=202612161800"></script>
+<script src="/js/reader.js?v=202612161800"></script>
+<script src="/js/reader-crop.js?v=202612161800"></script>
+<script src="/js/reader-ui.js?v=202612161800"></script>
+<script src="/js/ui-events.js?v=202612161800"></script>
+<script src="/js/fetch-tools.js?v=202612161800"></script>
+<script src="/js/settings-events.js?v=202612161800"></script>
+<script src="/js/search.js?v=202612161800"></script>
+<script src="/js/keyboard.js?v=202612161800"></script>
+<script src="/app.js?v=202612161800"></script>
 </body>
 </html>

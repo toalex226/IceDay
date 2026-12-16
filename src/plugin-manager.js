@@ -1,10 +1,11 @@
 'use strict';
 
 /**
- * 额外功能插件管理器。
- * 插件是软件根目录 plugins/extra-fetch/ 里的独立目录：存在即启用，删掉即停用。
- * 安装走 GitHub main 分支的 zip，下载后自动解压；断网/超时/地址错误都会明确报错。
- * 这里只做「装 / 卸 / 资源读取 / 后端钩子」，具体功能代码在插件目录里。
+ * 插件管理器（支持多个插件包）。
+ * 插件是 plugins/<目录>/ 里的独立目录，必须有 plugin.json；目录存在即「已安装」。
+ * 是否加载由 data/plugin-state.json 里的 enabled 控制，缺省为 true。
+ * 删除会移除整个插件目录及相关 zip，并清掉状态；本模块只做扫描 / 启停 / 删除 / 资源服务 / 后端分发。
+ * 具体功能代码在前端插件目录内，核心只保留加载入口与极少量接入点。
  */
 const fs = require('fs');
 const path = require('path');
@@ -12,14 +13,24 @@ const { execFile } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const PLUGINS_DIR = path.join(ROOT, 'plugins');
-const PLUGIN_ID = 'extra-fetch';
-const PLUGIN_DIR = path.join(PLUGINS_DIR, PLUGIN_ID);
+const STATE_FILE = path.join(ROOT, 'data', 'plugin-state.json');
+const EXTRA_ID = 'extra-fetch';
+const PLUGIN_DIR = path.join(PLUGINS_DIR, EXTRA_ID);
 const DOWNLOAD_URL = 'https://raw.githubusercontent.com/toalex226/IceDay/main/plugins/extra-fetch.zip';
 const DOWNLOAD_TIMEOUT = 30000;
 const MAX_ZIP = 20 * 1024 * 1024;
 
+const KNOWN = {
+  [EXTRA_ID]: {
+    name: '批量 / 自动抓取插件',
+    description: '可选插件：批量抓取元数据、自动抓取设置、抓取窗口与失败库重抓。',
+    downloadUrl: DOWNLOAD_URL
+  }
+};
+
 let ctx = null;
-let cached = null;
+let stateCache = null;
+const handlerCache = new Map();
 
 function getFetch() {
   try {
@@ -31,56 +42,203 @@ function getFetch() {
   return typeof global.fetch === 'function' ? global.fetch : null;
 }
 
-function readManifest(dir = PLUGIN_DIR) {
-  try {
-    const fp = path.join(dir, 'plugin.json');
-    if (!fs.existsSync(fp)) return null;
-    const m = JSON.parse(fs.readFileSync(fp, 'utf8'));
-    return (m && m.id === PLUGIN_ID) ? m : null;
-  } catch (_) { return null; }
-}
-
-function status() {
-  const manifest = readManifest();
+function normalizeManifest(m, dir) {
+  if (!m || typeof m !== 'object') return null;
+  const folder = path.basename(dir);
+  const id = String(m.id || folder).trim();
+  if (!id) return null;
   return {
-    id: PLUGIN_ID,
-    installed: !!manifest,
-    name: manifest?.name || '批量 / 自动抓取插件',
-    version: manifest?.version || '',
-    description: manifest?.description || '',
-    path: PLUGIN_DIR,
-    url: DOWNLOAD_URL,
-    backend: manifest?.backend || 'backend.js',
-    frontend: manifest?.frontend || 'frontend.js'
+    ...m,
+    id,
+    name: String(m.name || id),
+    version: String(m.version || ''),
+    description: String(m.description || ''),
+    backend: String(m.backend || 'backend.js'),
+    frontend: String(m.frontend || 'frontend.js'),
+    folder,
+    _dir: dir
   };
 }
 
-function invalidate() { cached = null; }
-
-function setContext(value) { ctx = value; invalidate(); }
-
-/** 安装后才加载插件后端；未安装 / 文件损坏时一律返回 null，由调用方回 404。 */
-function handler() {
-  if (!status().installed) return null;
-  if (cached) return cached;
+function readManifestAt(dir) {
   try {
-    const entry = path.join(PLUGIN_DIR, status().backend || 'backend.js');
+    const fp = path.join(dir, 'plugin.json');
+    if (!fs.existsSync(fp)) return null;
+    return normalizeManifest(JSON.parse(fs.readFileSync(fp, 'utf8')), dir);
+  } catch (_) { return null; }
+}
+
+/** 只扫 plugins/ 的直属目录，不递归；损坏/缺 manifest 的目录忽略。 */
+function scanInstalled() {
+  let entries = [];
+  try { entries = fs.readdirSync(PLUGINS_DIR, { withFileTypes: true }); }
+  catch (_) { return []; }
+  const out = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue;
+    const m = readManifestAt(path.join(PLUGINS_DIR, ent.name));
+    if (m) out.push(m);
+  }
+  out.sort((a, b) => {
+    const ra = a.id === EXTRA_ID ? 0 : 1;
+    const rb = b.id === EXTRA_ID ? 0 : 1;
+    return ra - rb || a.name.localeCompare(b.name, 'zh');
+  });
+  return out;
+}
+
+function readState() {
+  if (stateCache) return stateCache;
+  let obj = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) obj = parsed;
+  } catch (_) { /* 未启用过或文件损坏时按默认启用 */ }
+  stateCache = obj;
+  return obj;
+}
+
+function writeState(state) {
+  fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+  stateCache = state;
+}
+
+function enabledFor(manifest) {
+  return readState()[manifest.id] !== false;
+}
+
+function findInstalled(key) {
+  const raw = String(key || '').trim();
+  if (!raw) return null;
+  const list = scanInstalled();
+  const exact = list.find(p => p.id === raw || p.folder === raw || p.name === raw);
+  if (exact) return exact;
+  const low = raw.toLowerCase();
+  return list.find(p => p.id.toLowerCase() === low || p.folder.toLowerCase() === low || p.name.toLowerCase() === low) || null;
+}
+
+function entryStatus(manifest) {
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    version: manifest.version,
+    description: manifest.description,
+    installed: true,
+    enabled: enabledFor(manifest),
+    path: manifest._dir,
+    folder: manifest.folder,
+    backend: manifest.backend,
+    frontend: manifest.frontend,
+    removable: true,
+    installable: false
+  };
+}
+
+function stubStatus(id) {
+  const known = KNOWN[id];
+  if (!known) return null;
+  return {
+    id,
+    name: known.name,
+    version: '',
+    description: known.description,
+    installed: false,
+    enabled: false,
+    path: id === EXTRA_ID ? PLUGIN_DIR : '',
+    url: known.downloadUrl || '',
+    backend: 'backend.js',
+    frontend: 'frontend.js',
+    removable: false,
+    installable: true
+  };
+}
+
+function list() {
+  return scanInstalled().map(entryStatus);
+}
+
+function available() {
+  const installed = new Set(scanInstalled().map(p => p.id));
+  return Object.keys(KNOWN).filter(id => !installed.has(id)).map(stubStatus).filter(Boolean);
+}
+
+function status(id = EXTRA_ID) {
+  const manifest = findInstalled(id);
+  if (manifest) return entryStatus(manifest);
+  return stubStatus(String(id || EXTRA_ID).toLowerCase());
+}
+
+function setEnabled(id, enabled) {
+  const manifest = findInstalled(id);
+  if (!manifest) return null;
+  const state = { ...readState(), [manifest.id]: !!enabled };
+  writeState(state);
+  return entryStatus(manifest);
+}
+
+function isEnabled(id) {
+  const manifest = findInstalled(id);
+  return !!manifest && enabledFor(manifest);
+}
+
+function loadHandlerFor(manifest) {
+  if (!manifest || !enabledFor(manifest)) return null;
+  if (handlerCache.has(manifest.id)) return handlerCache.get(manifest.id);
+  try {
+    const entry = path.join(manifest._dir, manifest.backend || 'backend.js');
     const create = require(entry);
-    cached = typeof create === 'function' ? create(ctx || {}) : create;
-    return cached || null;
+    const loaded = typeof create === 'function' ? create(ctx || {}) : create;
+    const value = loaded || null;
+    handlerCache.set(manifest.id, value);
+    return value;
   } catch (e) {
-    console.error('[IceDay] 加载额外功能插件失败：', e.message);
+    console.error(`[IceDay] 加载插件 ${manifest.name || manifest.id} 失败：`, e.message);
     return null;
   }
 }
 
+function handler(key = EXTRA_ID) {
+  const manifest = findInstalled(key);
+  if (!manifest) return null;
+  return loadHandlerFor(manifest);
+}
+
+/** 给所有已加载插件一次处理请求的机会；插件返回 truthy 或已写响应即视为接管。 */
+async function dispatch(req, res, u, body) {
+  for (const manifest of scanInstalled()) {
+    if (!enabledFor(manifest)) continue;
+    const plugin = loadHandlerFor(manifest);
+    if (!plugin || typeof plugin.handle !== 'function') continue;
+    const out = await plugin.handle(req, res, u, body);
+    if (out || res.headersSent) return true;
+  }
+  return false;
+}
+
+function invalidate(key) {
+  if (key) handlerCache.delete(key);
+  else handlerCache.clear();
+}
+
+function reload() {
+  stateCache = null;
+  handlerCache.clear();
+}
+
+function setContext(value) {
+  ctx = value;
+  handlerCache.clear();
+}
+
 /** 只放行白名单里的前端资源，避免插件清单被篡改后读到任意文件。 */
-function asset(name) {
-  const allow = new Set(['frontend.js', 'frontend.css']);
-  if (!allow.has(String(name || ''))) return null;
-  if (!status().installed) return null;
+function asset(key, name) {
+  const file = String(name || '');
+  if (!new Set(['frontend.js', 'frontend.css']).has(file)) return null;
+  const manifest = findInstalled(key);
+  if (!manifest || !enabledFor(manifest)) return null;
   try {
-    const fp = path.join(PLUGIN_DIR, name);
+    const fp = path.join(manifest._dir, file);
     return fs.existsSync(fp) ? fs.readFileSync(fp) : null;
   } catch (_) { return null; }
 }
@@ -124,8 +282,10 @@ async function extract(zip, dest) {
   }
 }
 
-async function install() {
-  const before = status();
+/** 当前只有 extra-fetch 支持从 GitHub 在线安装；其他插件直接以项目内目录形式存在。 */
+async function install(id = EXTRA_ID) {
+  if (String(id).toLowerCase() !== EXTRA_ID) throw new Error('该插件包不支持在线下载安装');
+  const before = status(EXTRA_ID);
   if (before.installed) return { ...before, changed: false, message: '插件包已安装' };
   fs.mkdirSync(PLUGINS_DIR, { recursive: true });
   const tmp = path.join(PLUGINS_DIR, `.extra-fetch-${Date.now()}.zip`);
@@ -133,10 +293,12 @@ async function install() {
     const buf = await download();
     fs.writeFileSync(tmp, buf);
     await extract(tmp, PLUGIN_DIR);
-    const m = readManifest();
-    if (!m) throw new Error('插件包内容不完整：缺少 plugin.json');
-    invalidate();
-    return { ...status(), changed: true, message: `已安装 ${m.name || PLUGIN_ID} ${m.version || ''}`.trim() };
+    const m = readManifestAt(PLUGIN_DIR);
+    if (!m || m.id !== EXTRA_ID) throw new Error('插件包内容不完整：缺少 plugin.json 或 id 不符');
+    const state = { ...readState(), [EXTRA_ID]: true };
+    writeState(state);
+    invalidate(EXTRA_ID);
+    return { ...entryStatus(m), changed: true, message: `已安装 ${m.name || EXTRA_ID} ${m.version || ''}`.trim() };
   } catch (e) {
     // 解压失败时不留半个插件目录，否则下次会误判成「已安装」。
     try { fs.rmSync(PLUGIN_DIR, { recursive: true, force: true }); } catch (_) {}
@@ -146,13 +308,30 @@ async function install() {
   }
 }
 
-function uninstall() {
-  const before = status();
-  if (!before.installed) return { ...before, changed: false, message: '插件包未安装' };
-  fs.rmSync(PLUGIN_DIR, { recursive: true, force: true });
-  try { fs.unlinkSync(path.join(PLUGINS_DIR, 'extra-fetch.zip')); } catch (_) {}
-  invalidate();
-  return { ...status(), changed: true, message: '插件包已删除，额外功能已停用；如需恢复必须从 GitHub 重新下载' };
+function uninstall(key = EXTRA_ID) {
+  const manifest = findInstalled(key);
+  if (!manifest) {
+    const known = stubStatus(String(key || EXTRA_ID).toLowerCase());
+    if (known) return { ...known, changed: false, message: '插件包未安装' };
+    throw new Error('插件不存在或未安装');
+  }
+  const before = { ...entryStatus(manifest) };
+  const name = manifest.name;
+  try { fs.rmSync(manifest._dir, { recursive: true, force: true }); } catch (_) {}
+  // 同时清理同名的本地压缩包，避免删除后残留旧包误导重新安装。
+  for (const file of new Set([`${manifest.id}.zip`, `${manifest.folder}.zip`])) {
+    try { fs.unlinkSync(path.join(PLUGINS_DIR, file)); } catch (_) {}
+  }
+  const state = { ...readState() };
+  delete state[manifest.id];
+  writeState(state);
+  invalidate(manifest.id);
+  return { ...before, installed: false, enabled: false, changed: true, message: `已删除 ${name}，相关功能已停用` };
 }
 
-module.exports = { status, install, uninstall, asset, handler, setContext, invalidate, DOWNLOAD_URL, PLUGIN_DIR };
+module.exports = {
+  list, available, snapshot: () => ({ plugins: list(), available: available() }),
+  status, install, uninstall, asset, handler, dispatch, setEnabled, isEnabled,
+  findInstalled, setContext, invalidate, reload,
+  DOWNLOAD_URL, PLUGIN_DIR, PLUGINS_DIR, STATE_FILE
+};

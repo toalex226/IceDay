@@ -1,0 +1,71 @@
+'use strict';
+
+/**
+ * JMComic-Tag-Skill 后端：单部作品按禁漫号抓取元数据。
+ * 仅当插件已安装且已加载时才会由 src/plugin-manager.js 调用；删除插件目录后这个接口自然消失。
+ */
+const store = require('../../src/store');
+const {
+  applyFetched,
+  displayTitleOf,
+  fetchOnline,
+  nowISO,
+  publicComic,
+  renameComicFolderToTitle,
+  sendJson
+} = require('../../src/api-shared');
+
+async function handle(req, res, u, body) {
+  const p = u.pathname;
+  const method = req.method.toUpperCase();
+  const m = p.match(/^\/api\/comics\/([^/]+)\/fetch-metadata$/);
+  if (!m || method !== 'POST') return null;
+
+  const c = store.comic(decodeURIComponent(m[1]));
+  if (!c) { sendJson(res, 404, { error: '作品不存在' }); return true; }
+  if (!c.code) { sendJson(res, 400, { error: '请先填写禁漫号' }); return true; }
+
+  let remote;
+  try {
+    remote = await fetchOnline(c.code, store.settings, { strict: true, force: true, retry: true });
+  } catch (e) {
+    sendJson(res, 400, { error: '抓取失败：' + (e.message || '网络不可达或被网站拦截') });
+    return true;
+  }
+  if (!remote) { sendJson(res, 400, { error: '抓取失败：未解析到作品信息' }); return true; }
+
+  let codeNote = '', authNote = '', renameNote = '', renamedFolder = false;
+  // 明确点击抓取时，用网站的分类标签/作者/人物覆盖旧的文件夹伪标签。
+  applyFetched(c, remote, 'online', { replaceLists: true });
+  authNote = remote.loggedIn ? '已用登录态抓取' : '未登录抓取（登录后才可见的标签可能缺失）';
+  c.metaFetchedAt = nowISO(); // 标记为已抓取，批量抓取据此跳过，手工编辑来源后也不重复抓
+  if (remote.publishDate) c.publishDate = remote.publishDate;
+  if (remote.code) {
+    // 站点把旧编号跳到新编号：更新记录并说明，避免用户以为禁漫号被改错了。
+    if (remote.redirectedFrom) codeNote = `站点已改号：${remote.redirectedFrom} → ${remote.code}`;
+    c.code = remote.code;
+  }
+  // 一键抓取作品名并改名：界面只显示作品名（不带禁漫号），本地文件夹用「作品名_禁漫号」。
+  // 抓到的标题始终覆盖旧值（包括之前误带编号的展示名）；用户手动改过的名字也按这次抓取结果纠正。
+  {
+    const name = displayTitleOf(remote.title || c.title, c.code);
+    if (name) {
+      c.title = name;
+      if (!c.isBundle && renameComicFolderToTitle(c, name)) {
+        renamedFolder = true;
+        renameNote = `已重命名为「${c.folderName}」`;
+      }
+    }
+  }
+
+  store.upsertComic(c);
+  const out = publicComic(c, true);
+  if (codeNote) out.codeNote = codeNote;
+  if (renamedFolder) out.renamedFolder = true;
+  if (renameNote) out.renameNote = renameNote;
+  if (authNote) out.authNote = authNote;
+  sendJson(res, 200, out);
+  return true;
+}
+
+module.exports = function create() { return { handle }; };

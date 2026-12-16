@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, screen } = require('electron');
 const path = require('path');
 const { start } = require('../server.js');
 const store = require('../src/store');
@@ -28,14 +28,33 @@ async function createWindow() {
   // 端口 0 = 由系统分配空闲端口，避免与已运行的服务/浏览器模式冲突
   const { port, server: srv } = await start(0);
   server = srv;
+  // 启动即最大化（保留标题栏）。关键：用屏幕工作区尺寸做初始尺寸，让页面首帧就按全屏渲染。
+  // 若先用 1180x800 建窗、ready-to-show 再 maximize，页面会先按小窗口画一遍（4 列/32 本），
+  // resize 后才重绘成全屏数量（8 列/64 本），用户就看到「先窗口化、再跳全屏」的闪烁。
+  // 用工作区尺寸初始化既不破坏 ready-to-show 的无闪烁显示，也让首帧档位一次到位。
+  let initW = 1180, initH = 800;
+  try {
+    const wa = screen.getPrimaryDisplay().workAreaSize;
+    if (wa && wa.width > 0 && wa.height > 0) { initW = wa.width; initH = wa.height; }
+  } catch (_) { /* 无屏幕信息时退回默认尺寸 */ }
   win = new BrowserWindow({
-    width: 1180, height: 800, minWidth: 760, minHeight: 520,
+    width: initW, height: initH, minWidth: 760, minHeight: 520,
     title: 'IceDay', backgroundColor: '#ffffff', show: false,
     icon: path.join(__dirname, '..', 'public', 'icon.png'),
     webPreferences: { nodeIntegration: false, contextIsolation: true, spellcheck: false }
   });
-  // 启动即最大化（保留标题栏）；点标题栏的向下还原才会回到 1180x800 的普通窗口
-  win.once('ready-to-show', () => { win.maximize(); win.show(); });
+  // 置为最大化状态；页面首帧已是全屏尺寸，不会再跳档。
+  // 用 setNormalBounds 把「还原」后的尺寸设回原来的 1180x800（居中），保留原来的窗口语义。
+  win.once('ready-to-show', () => {
+    try {
+      const wa = screen.getPrimaryDisplay().workAreaSize;
+      const nx = Math.max(0, Math.round((wa.width - 1180) / 2));
+      const ny = Math.max(0, Math.round((wa.height - 800) / 2));
+      win.setNormalBounds({ x: nx, y: ny, width: 1180, height: 800 });
+    } catch (_) {}
+    win.maximize();
+    win.show();
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };

@@ -1,0 +1,333 @@
+/* IceDay 前端 · render.js
+ * 主渲染器与作品卡片：视图分发、懒加载封面队列、缩略图回填。
+ * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
+ */
+'use strict';
+
+/** 列表重绘后恢复滚动：立刻设一次，再在布局稳定前补两次，避免闪回顶部。 */
+function applyContentScroll(content, top) {
+  if (!content) return;
+  const put = () => { if (content.isConnected) content.scrollTop = top; };
+  put();
+  if (!top) return;
+  requestAnimationFrame(put);
+  setTimeout(put, 120);
+}
+let renderToken = 0;
+async function render() {
+  const token = ++renderToken;
+  const fresh = () => token === renderToken; // 快速切换时丢弃过期的异步结果
+  const sc = state.restoreScroll || 0;
+  state.restoreScroll = 0;
+  // 重绘会替换整块 DOM：只从「当前这部作品」的 textarea 收拢草稿，避免切标签时丢字。
+  // reviewDraftFor 记录当前 DOM 属于哪部作品；换作品 / 发表 / 确认离开时会被清掉，
+  // 否则旧文字会被重新收回 state，串到下一部作品或造成「已发表却提示未发表」。
+  const draftBox = $('#reviewText');
+  if (draftBox && state.view === 'detail' && state.reviewDraftFor === state.comicId) {
+    state.reviewDraft = draftBox.value;
+  }
+  const v = state.view;
+  const content = $('#content');
+  const prevView = state.prevView;        // 用于判断「是否刚进入设置页」，决定要不要重放分区动画
+  state.prevView = v;
+  // 离开详情页时丢弃编辑草稿：只有点「保存修改」才落盘。
+  if (v !== 'detail' && state.detailEditing) {
+    state.detailEditing = false; state.detailEditId = null; state.detailDraft = null; state.detailPicked = null;
+  }
+  if (v !== 'settings' && hotkeyCapture) hotkeyCapture = null; // 离开设置页取消录入
+  if (v !== 'reader') closeReader();
+  if (['recycle', 'bookmarks', 'detail'].includes(v) && state.selectMode) { state.selectMode = false; state.selected.clear(); }
+  // 失败库的选择只对失败库有效：离开这一栏就退出，避免把别的列表也画成可勾选、并弹出失败库操作栏。
+  if (state.selectMode && state.selectKind === 'failed' && v !== 'failed') { state.selectMode = false; state.selected.clear(); }
+  try {
+    if (v === 'home') { await loadHome(); if (!fresh()) return; content.innerHTML = viewHome(); }
+    else if (v === 'recycle') { state.recycle = await api('/api/recycle'); if (!fresh()) return; setListPage(state.recycle?.items?.length || 0); content.innerHTML = viewRecycle(); }
+    else if (v === 'bookmarks') { state.bookmarks = await api('/api/bookmarks'); if (!fresh()) return; setListPage(state.bookmarks?.items?.length || 0); content.innerHTML = viewBookmarks(); }
+    else if (v === 'history') {
+      const r = await api('/api/history');
+      if (!fresh()) return;
+      state.comics = r.items || []; state.total = r.items?.length || 0;
+      setListPage(state.total);
+      content.innerHTML = viewGrid();
+    }
+    else if (v === 'forward') {
+      const r = await api('/api/forward/list');
+      if (!fresh()) return;
+      content.innerHTML = viewForward(r.items || []);
+    }
+    else if (v === 'failed') {
+      const r = await api('/api/failed/list');
+      if (!fresh()) return;
+      state.failed = r; setListPage(r.items.length);
+      // 左栏徽标读的是启动时的 boot 快照；进失败库时用实时数量校正一次。
+      if (state.boot?.stats && state.boot.stats.failedCount !== r.count) {
+        state.boot.stats.failedCount = r.count; renderNav();
+      }
+      state.failedReasons = new Map(r.items.map(it => [it.id, it.reason]));
+      state.comics = r.items.slice((state.page - 1) * pageCapacity(), state.page * pageCapacity());
+      state.total = r.items.length;
+      content.innerHTML = viewGrid();
+    }
+    else if (v === 'detail') {
+      if (state.recommendFor !== state.comicId) state.recommendFor = state.comicId;
+      const url = '/api/comics/' + encodeURIComponent(state.comicId);
+      const [detail] = await Promise.all([api(url)]);
+      if (!fresh()) return;
+      // 合集成员不在书库单独显示：除「从合集详情点分册」外，任何入口进到成员详情，
+      // 都统一改弹它所属合集的主作品页（由合集页提供分册选择，不再单独暴露成员）。
+      const fromBundle = !!state.fromBundle;
+      delete state.fromBundle;
+      if (detail.bundleInfo?.id && !fromBundle) {
+        // 用 noHistory 替换当前条目，避免返回时又落回成员详情形成循环。
+        return go('detail', { comicId: detail.bundleInfo.id }, true);
+      }
+      // 打开详情即记入阅读历史（只刷 lastRead，不动阅读进度）。同一 id 本次会话只记一次，
+      // 避免详情页内收藏/改标签/编辑等重绘反复更新时间。失败不影响页面展示。
+      if (!state.historyMarked.has(state.comicId)) {
+        state.historyMarked.add(state.comicId);
+        api('/api/comics/' + encodeURIComponent(state.comicId) + '/visit', { method: 'POST', body: {} }).catch(() => {});
+      }
+      // 没有已发表书评的旧分数一律清掉：既是「未发表不算分」，也防止继续留在高分榜。
+      if (detail.rating > 0 && !(detail.reviews || []).length) {
+        await api(url + '/rate', { method: 'POST', body: { score: 0 } });
+        if (!fresh()) return;
+        detail.rating = 0;
+      }
+      // 推荐按作品缓存批号：只有首次进入该作品才取候选池建批，重进复用同一批不被刷掉。
+      const recEntry = await prepareRec(state.comicId);
+      if (!fresh()) return;
+      state.detail = detail;
+      state.recommend = { items: recEntry.items, total: recEntry.pool.length, fallback: !!recEntry.fallback };
+      content.innerHTML = viewDetail();
+      state.reviewDraftFor = state.comicId; // 这份 DOM（含 textarea）属于当前作品
+    }
+    else if (v === 'profile' || v === 'settings') {
+      // 历史背景列表只在首次进入设置页拉取；之后由各操作直接更新 state.bgHistory。
+      if (v === 'settings' && !state.bgHistory) { await loadBgHistory(); if (!fresh()) return; }
+      state.profile = await api('/api/profile'); if (!fresh()) return;
+      content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
+      if (v === 'settings') {
+      paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus(); fillJmAccount();
+      paintPluginCard(); await mountExtraPlugin();
+    }
+    }
+    else {
+      const params = new URLSearchParams({ sort: state.sort });
+      if (state.q) params.set('q', state.q);
+      if (v === 'favorites') params.set('favorite', 'true');
+      if (v === 'collection') params.set('collection', state.collectionId);
+      if (v === 'folder') params.set('folder', state.folderPath);
+      if (v === 'tag') { params.set('tag', state.tag); params.set('tagMode', 'comic'); params.set('tagField', state.tagField || 'tags'); }
+      if (pagedView()) { params.set('page', state.page); params.set('limit', pageCapacity()); params.set('cols', pageCols()); }
+      const dupFolder = v === 'folder' && !!(state.boot?.folders || []).find(f => f.isDuplicates && f.path === state.folderPath);
+      const [r, dupData] = await Promise.all([
+        api('/api/comics?' + params),
+        dupFolder ? api('/api/duplicates/list').catch(() => ({ items: [] })) : Promise.resolve(null)
+      ]);
+      if (!fresh()) return;
+      state.comics = r.items; state.total = r.total;
+      state.failedCount = r.failedCount || 0;
+      state.pages = r.pages || 1; state.page = r.page || (pagedView() ? state.page : 1);
+      if (dupFolder) {
+        state.dupInfo = new Map();
+        for (const it of (dupData?.items || [])) if (it.keeper) state.dupInfo.set(it.id, it.keeper);
+      }
+      content.innerHTML = viewGrid();
+    }
+  } catch (e) { if (!fresh()) return; content.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
+  const globalRefresh = $('#refreshBtn');
+  if (globalRefresh) globalRefresh.title = state.view === 'detail'
+    ? '仅刷新当前作品的数据（阅读进度、收藏、标签等）'
+    : '重新扫描所有书库并更新作品';
+  // 封面/分页栏会陆续把内容撑高，单次赋值容易被浏览器钳到顶部：立刻、下一帧、稍后各校正一次。
+  applyContentScroll(content, sc);
+  playViewEnter(v, prevView); // 仅切换视图时播放整页滑入；同视图重绘不重放，避免闪烁
+  $('#content').classList.toggle('select-mode', state.selectMode);
+  const selectBtn = $('#selectBtn');
+  if (selectBtn) selectBtn.classList.toggle('active-mode', state.selectMode);
+  if (state.selectMode) content.insertAdjacentHTML('afterbegin',
+    state.selectKind === 'failed' ? failedSelectBar() : selectBar());
+  if (v === 'settings') { applySettingsCategory(prevView !== 'settings'); syncQaRows(); }
+  setupCoverLoading();
+  setupRecommendCarousel();
+  setupBundleCarousel();
+  adaptWideCover();
+  setupDetailEdit();
+  syncKbFocus(); // 键盘选择模式：重绘后按语义 id 恢复选中高亮；当前页没有该项则退出模式
+  // 顶部一行：询问是否回到上次翻到的那一页（用户主动点左侧导航进来时才出现）
+  const pr = state.pendingResume;
+  if (pr && pr.view === state.view && pagedView() && state.page === 1) {
+    content.insertAdjacentHTML('afterbegin', `<div class="resume-hint">上次看到第 <b>${pr.page}</b> 页。
+      <button class="lnk" id="resumeYes">返回上次进度</button><button class="lnk" id="resumeNo">不，从第一页开始</button></div>`);
+    $('#resumeYes').onclick = async () => {
+      state.page = pr.page; state.pageMemory[pr.key] = pr.page;
+      state.pendingResume = null; await render();
+    };
+    $('#resumeNo').onclick = () => {
+      delete state.pageMemory[pr.key]; state.pendingResume = null;
+      document.querySelector('.resume-hint')?.remove();
+    };
+  }
+  // 通用「返回上一页」：除详情页（已有自己的返回按钮）外，只要历史里还有上一页就给入口；
+  // 标签搜索等空结果页也能靠它回到刚才的作品详情。
+  if (state.view !== 'detail' && state.backStack.length) {
+    content.insertAdjacentHTML('afterbegin', `<div class="nav-back"><button class="nav-back-btn" data-back title="快捷键 Alt + ←">‹ 返回上一页</button><span class="nav-back-prev">${esc(backLabel(state.backStack.at(-1)))}</span></div>`);
+  }
+  // 跳去其他书库后的一次性提示：可返回刚才阅读的那本推荐漫画详情
+  const rr = state.recReturn;
+  if (rr) {
+    content.insertAdjacentHTML('afterbegin', `<div class="rec-return-hint" id="recReturnHint">
+      <span>刚才阅读《<b>${esc(rr.title || '该作品')}</b>》${rr.page ? `，读到第 ${rr.page + 1} 页` : ''}。是否返回刚才阅读的页面？</span>
+      <button class="lnk" id="recReturnYes">返回</button><button class="lnk" id="recReturnNo">忽略</button></div>`);
+  }
+  renderTags();
+}
+
+function card(c, subText, subTitle, fromRec = false) {
+  // 默认副标题只显示前几个 tag（超出的靠 CSS 单行省略），鼠标悬停可看完整列表。
+  // 注意：调用处必须传明确的对象，不能用 list.map(card)——map 的第二参数是索引，
+  // 会被当成 subText，把 tag 显示成 0、1、2…
+  const tags = visibleMeta(c.tags, 'tags').filter(Boolean).map(String);
+  const sub = subText === undefined ? (tags.length ? tags.slice(0, 4).join(' · ') : '') : subText;
+  const tip = subTitle === undefined && subText === undefined ? tags.join(' · ') : subTitle;
+  // 删除模式连失联作品（本地文件夹已不存在）也能选中，直接移除记录；移动模式只允许非失联的收藏作品
+  const sel = state.selectMode && (state.selectKind === 'delete' || (c.favorite && !c.lost));
+  // 相似推荐里的卡片走「推荐阅读」通道：退出后要落到被阅读作品的详情页，而不是原详情
+  const attrs = sel ? `data-sel="${c.id}"` : (c.lost ? '' : `data-${fromRec ? 'recread' : 'read'}="${c.id}"`);
+  // 合集封面：第一话在最上层，后面的封面逐张向右上露出一点边缘，像一摞书；
+  // 全部绝对定位在 .card-cover 内，外层尺寸与普通卡片完全一致，不影响排版。
+  const cover = c.lost ? '<div class="lost-cover"><span>关联漫画已失联</span></div>'
+    : c.isBundle ? (() => {
+      const imgs = (c.bundleCovers || []).slice(0, 5);
+      if (!imgs.length) return '<div class="ph">合集</div>';
+      return `<div class="bundle-stack">${imgs.map((src, i) =>
+        `<img class="bundle-sheet sheet-${i}" decoding="async" data-src="${src}" alt="">`).join('')}
+        <span class="bundle-badge">${c.bundleCount || imgs.length} 部</span></div>`;
+    })()
+    : (c.coverUrl ? `<img decoding="async" data-src="${c.coverUrl}"${c.coverFullUrl ? ` data-full="${esc(c.coverFullUrl)}"` : ''} alt="">` : '<div class="ph">无封面</div>');
+  const controls = sel ? `<span class="select-dot ${state.selected.has(c.id) ? 'on' : ''}"></span>`
+    : c.lost ? `<button class="card-detail" data-detail="${c.id}">详情</button>`
+    : `<button class="card-fav ${c.favorite ? 'on' : ''}" data-fav="${c.id}" title="${c.favorite ? '取消收藏' : '收藏'}">${c.favorite ? '♥' : '♡'}</button>
+      <button class="card-del" data-delcomic="${c.id}" title="删除作品">×</button>
+      <button class="card-detail" data-detail="${c.id}">详情</button>`;
+  return `<div class="card ${coverClass(c)} ${c.lost ? 'lost' : ''} ${c.isBundle ? 'bundle' : ''} ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''} ${c.harmonyExempt ? 'harmony-exempt' : ''}" style="${coverStyle(c)}" ${attrs}>
+    <div class="card-cover">${cover}${controls}${c.inFailed ? '<span class="card-flag">抓取失败</span>' : ''}</div>
+    <div class="card-title" title="${esc(c.fullTitle || c.title)}">${esc(c.title)}</div>
+    ${c.altTitle ? `<div class="card-alt" title="${esc(c.altTitle)}">${esc(c.altTitle)}</div>` : ''}
+    <div class="card-sub"${tip ? ` title="${esc(tip)}"` : ''}>${sub ? esc(sub) : '&nbsp;'}</div>
+  </div>`;
+}
+/** 网格列数始终等于设置里的「每行本数」，作品数量不影响封面大小。
+ *  单个卡片有最大宽度上限，防止每行本数很少时封面被拉得过大。 */
+function gridOpen(id = '') {
+  const per = homePerRow();
+  return `<div class="grid"${id ? ` id="${id}"` : ''} style="--cols:${per};max-width:${per * 480 + (per - 1) * 20}px">`;
+}
+function section(title, list, extra = '', foot = '', gridId = '') {
+  if (!list?.length) return '';
+  return `<div class="section"><h2>${title}${extra}</h2>${gridOpen(gridId)}${list.map(c => card(c)).join('')}</div>${foot ? `<div class="section-foot"${gridId ? ` id="${gridId}Foot"` : ''}>${foot}</div>` : ''}</div>`;
+}
+/* 封面低并发懒加载：原生 loading="lazy" 在下滑时会一次放出几十个 /thumb 请求。
+ * 缺缓存的 /thumb 会流式回退原图（浏览器异步解码），随后由下方的回填逻辑生成缓存。
+ * 改成「进入视口附近才排队、同时在途最多 3 张」，首屏不会被几十张原图同时解码卡住。 */
+let coverQueue = [], coverActive = 0, coverObserver = null, coverInFlight = new Set();
+const COVER_MAX_ACTIVE = 3;
+const COVER_LOAD_TIMEOUT = 20000;
+/** 释放一个在途名额；load / error / 超时 / 节点被重绘摘掉都会走到这里，靠 Set 保证只算一次。 */
+function releaseCover(img) {
+  if (!coverInFlight.delete(img)) return;
+  coverActive = coverInFlight.size;
+  pumpCovers();
+}
+function pumpCovers() {
+  while (coverActive < COVER_MAX_ACTIVE && coverQueue.length) {
+    const img = coverQueue.shift();
+    if (!img.isConnected || !img.dataset.src) continue;
+    const src = img.dataset.src;
+    delete img.dataset.src;
+    coverInFlight.add(img); coverActive = coverInFlight.size;
+    let timer = 0;
+    const done = () => { clearTimeout(timer); releaseCover(img); };
+    img.addEventListener('load', done, { once: true });
+    img.addEventListener('error', done, { once: true });
+    timer = setTimeout(done, COVER_LOAD_TIMEOUT); // 缩略图卡住也不能把 3 个名额永久占住
+    img.src = src;
+  }
+}
+function setupCoverLoading(root = document) {
+  // 重绘（阅读后 refreshDetail 重建详情）会把旧 img 从 DOM 里换掉，它们永远等不到 load/error。
+  // 先把这些在途项释放，否则 3 个名额被永久占住，新页面所有封面都会白着。
+  coverQueue = coverQueue.filter(img => img.isConnected); // 切页后旧的排队项直接丢掉
+  for (const img of [...coverInFlight]) if (!img.isConnected) releaseCover(img);
+  if (!coverObserver) {
+    coverObserver = new IntersectionObserver(entries => {
+      for (const en of entries) if (en.isIntersecting) {
+        coverObserver.unobserve(en.target);
+        coverQueue.push(en.target);
+      }
+      pumpCovers();
+    }, { root: $('#content'), rootMargin: '400px 400px' }); // 相似推荐的横向轮播也提前预载
+  }
+  root.querySelectorAll('img[data-src]').forEach(img => coverObserver.observe(img));
+  pumpCovers();
+}
+/* 缩略图渲染进程回填：/thumb 缺缓存时后端流式回退原图，图片已在浏览器侧异步解码完成。
+ * 趁解码结果还在，把封面画到 220px 画布导出小 jpeg 上传缓存，之后永久命中 /thumb。
+ * 旧方案在主进程用 nativeImage 每 30ms 同步解码一张排队生成，全库 2700+ 张排队期间
+ * 服务进程被反复卡住，是加载卡顿的主因；现在生成与主进程完全解耦。 */
+const thumbFillQueue = [], thumbFillDone = new Set();
+let thumbFillActive = 0;
+function scheduleThumbFill(img) {
+  const src = img.currentSrc || img.src || '';
+  if (!src.includes('/thumb?')) return;
+  const m = /[?&]id=([^&]+)/.exec(src);
+  if (!m) return;
+  const id = decodeURIComponent(m[1]);
+  // naturalWidth=220 说明命中的是已生成的缩略图（或恰好 220px 的原图），不必回填。
+  if (!id || thumbFillDone.has(id) || img.naturalWidth === 220) return;
+  thumbFillDone.add(id);
+  thumbFillQueue.push({ id, img });
+  pumpThumbFill();
+}
+async function pumpThumbFill() {
+  while (thumbFillActive < 2 && thumbFillQueue.length) {
+    const job = thumbFillQueue.shift();
+    thumbFillActive++;
+    try { await fillThumb(job); } catch (_) { /* 回填失败只是少一张缓存，封面显示不受影响 */ }
+    thumbFillActive--;
+  }
+}
+async function fillThumb({ id, img }) {
+  // 优先直接用已解码的 <img>（零额外请求）；元素被重绘摘掉才回源重取（命中浏览器内存缓存）。
+  let source, sw, sh;
+  if (img.isConnected && img.complete && img.naturalWidth > 0) {
+    source = img; sw = img.naturalWidth; sh = img.naturalHeight;
+  } else {
+    const blob = await (await fetch(img.currentSrc || img.src, { cache: 'force-cache' })).blob();
+    source = await createImageBitmap(blob); sw = source.width; sh = source.height;
+  }
+  const th = Math.max(1, Math.round(sh * (220 / sw)));
+  const canvas = document.createElement('canvas');
+  canvas.width = 220; canvas.height = th;
+  canvas.getContext('2d').drawImage(source, 0, 0, 220, th);
+  if (typeof source.close === 'function') source.close();
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.74));
+  if (!blob) return;
+  const jpeg = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+  await api('/api/thumb', { method: 'POST', body: { id, jpeg } });
+}
+// IMG 的 load 不冒泡但会经过捕获阶段：一个全局监听器即可覆盖所有渲染入口的封面。
+document.addEventListener('load', e => {
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG') return;
+  // 横版封面在竖卡片里靠高度撑开，220px 缩略图高度不够会糊：检测到横图就换原图。
+  // 竖图保持缩略图（尺寸刚好匹配、省流量）。换过一次即打标，避免原图 load 再触发时反复替换。
+  if (img.dataset.full && !img.dataset.fullDone && img.src.includes('/thumb?') &&
+      img.naturalWidth > 0 && img.naturalWidth > img.naturalHeight * 1.06) {
+    img.dataset.fullDone = '1';
+    img.src = img.dataset.full;
+    return; // 原图加载完成后仍会走这里，但 src 不含 /thumb，两个分支都跳过
+  }
+  scheduleThumbFill(img);
+  applyAutoCrop(img); // 阅读器页面加载完成后按设置裁剪白边（非阅读器图片会被内部判据跳过）
+}, true);
