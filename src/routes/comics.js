@@ -1,0 +1,180 @@
+/* IceDay 后端路由 · comics.js
+ * 作品列表、首页、个人中心数据、合集创建/编辑/解散与候选。
+ * 由 src/api.js 按顺序调度；业务代码从原 handle() 原样迁出，统一从 api-shared 取共享能力。
+ */
+'use strict';
+
+const {
+  alignedRanges,
+  bundleMembers,
+  createBundle,
+  dissolveBundle,
+  editBundle,
+  matchQuery,
+  publicComic,
+  queryComics,
+  sendJson,
+  sortComics,
+  store,
+  visibleComics,
+  windowPerRow
+} = require('../api-shared');
+
+module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
+  const p = u.pathname;
+  const method = req.method.toUpperCase();
+
+
+  if (p === '/api/comics' && method === 'GET') {
+    const list = queryComics(u.searchParams);
+    const total = list.length;
+    // 搜索命中里有多少部属于「抓取失败库」：前端据此提示，避免用户以为这些记录丢了。
+    const failedCount = list.filter(c => c.inFailed).length;
+    // 不传 page 时保持原来的全量返回；传 page 时按 limit 切片，页码自动钳制到有效范围
+    const rawPage = u.searchParams.get('page');
+    if (rawPage === null) return sendJson(res, 200, { total, failedCount, items: list.map(c => publicComic(c)) });
+    const limit = Math.max(1, Math.min(500, Number(u.searchParams.get('limit')) || 100));
+    const rawCols = u.searchParams.get('cols');
+    const cols = rawCols === null ? 0 : Math.max(1, Math.min(limit, Number(rawCols) || 0));
+    const ranges = cols ? alignedRanges(total, cols, limit) : null;
+    const pages = ranges ? ranges.length : Math.max(1, Math.ceil(total / limit));
+    const nPage = Number(rawPage);
+    const page = Math.max(1, Math.min(Number.isFinite(nPage) ? Math.floor(nPage) || 1 : 1, pages));
+    const [from, to] = ranges ? ranges[page - 1] : [(page - 1) * limit, page * limit];
+    const pageItems = list.slice(from, to);
+    // 缺缓存的封面由前端解码后回填（POST /api/thumb），后端不再排队生成。
+    return sendJson(res, 200, {
+      total, failedCount, page, pages, limit,
+      items: pageItems.map(c => publicComic(c))
+    });
+  }
+
+  if (p === '/api/home' && method === 'GET') {
+    const all = visibleComics().filter(c => !c.lost);
+    const take = windowPerRow();
+    // 高分榜 / 收藏 / 随机推荐各一行，收藏最多两行；最近添加初始两行，前端「查看更多」每次加两行，
+    // 由 recent/random 参数按行数要数据，避免一次把整个书库下发给首页。
+    const want = (key, fallback) => {
+      const raw = Number(u.searchParams.get(key));
+      return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback;
+    };
+    const recentTake = Math.min(all.length, Math.max(take, want('recent', take * 2)));
+    const randomTake = Math.min(all.length, Math.max(1, want('random', take)));
+    // 高分榜只认「已发表书评」的评分：只点星星没发表书评、或书评被删掉，都不该继续留在榜上。
+    const byAdded = sortComics(all, 'added'); // 最近添加与收藏共用一次排序，不再对同一库排两遍
+    const topRated = sortComics(all.filter(c => c.rating > 0 && (c.reviews || []).length > 0), 'rating').slice(0, take).map(c => publicComic(c));
+    const newlyAdded = byAdded.slice(0, recentTake).map(c => publicComic(c));
+    const favorites = byAdded.filter(c => c.favorite).slice(0, take * 2).map(c => publicComic(c));
+    const random = (() => {
+      const pool = (u.searchParams.get('pool') || '').split(',').filter(Boolean);
+      if (!pool.length) return sortComics(all, 'random').slice(0, randomTake).map(c => publicComic(c));
+      const seen = new Set(), picked = [];
+      for (const id of pool) {
+        const c = store.comic(id);
+        if (c && !c.lost && !seen.has(c.id)) { seen.add(c.id); picked.push(c); }
+        if (picked.length >= randomTake) break;
+      }
+      // 缓存池比当前窗口的一行容量短（小窗口切大窗口：池里只有 4 个 id，一行要 8 部），
+      // 用新随机作品补足满一行，已展示的那几部保持不动，切窗口不该把整批随机推荐换掉。
+      if (picked.length < randomTake) {
+        for (const c of sortComics(all, 'random')) {
+          if (seen.has(c.id)) continue;
+          seen.add(c.id); picked.push(c);
+          if (picked.length >= randomTake) break;
+        }
+      }
+      return picked.slice(0, randomTake).map(c => publicComic(c));
+    })();
+    // 首页封面（含合集前 5 张成员封面）缺缓存时同样由前端解码后回填，后端不再排队生成，
+    // 主进程保持空闲，滚动加载不再被同步解码打断。
+    return sendJson(res, 200, {
+      recentTotal: all.length, // 「最近添加」还能再展开多少，前端据此决定是否显示「查看更多」
+      topRated, newlyAdded, favorites, random
+    });
+  }
+
+  /* 个人中心编辑资料：只允许改名字 / 头像 / 个性签名三项，其余用户数据不开放写入。
+     头像由前端裁成 256px 正方形 JPEG 的 dataURL 后随库文件一起持久化，不依赖本地图片路径。 */
+  if (p === '/api/profile' && method === 'POST') {
+    const name = String(body.name ?? '').trim().slice(0, 40);
+    const signature = String(body.signature ?? '').trim().slice(0, 120);
+    const avatar = String(body.avatar ?? '').trim();
+    if (!name) return sendJson(res, 400, { error: '名字不能为空' });
+    if (avatar && !/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(avatar))
+      return sendJson(res, 400, { error: '头像格式无效' });
+    if (avatar.length > 600 * 1024) return sendJson(res, 400, { error: '头像图片过大' });
+    store.data.user = { ...(store.data.user || {}), name, avatar, signature };
+    store.save();
+    return sendJson(res, 200, { user: store.data.user });
+  }
+
+  if (p === '/api/profile' && method === 'GET') {
+    const all = visibleComics().filter(c => !c.lost);
+    const reviews = [];
+    // 书评是用户数据，失联作品的也保留展示；但数字统计一律按可见作品计算。
+    for (const c of store.comics) for (const r of c.reviews || []) reviews.push({ ...r, comic: publicComic(c) });
+    reviews.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return sendJson(res, 200, {
+      user: store.data.user,
+      favorites: sortComics(all.filter(c => c.favorite), 'added').map(c => publicComic(c)),
+      reviews,
+      stats: {
+        comics: all.length,
+        favorites: all.filter(c => c.favorite).length,
+        reviews: reviews.length,
+        avgRating: (() => { const r = all.filter(c => c.rating > 0 && (c.reviews || []).length); return r.length ? +(r.reduce((s, c) => s + c.rating, 0) / r.length).toFixed(1) : 0; })()
+      }
+    });
+  }
+
+  /* ---------- 合集：创建 / 编辑 / 解散 / 成员 / 候选 ---------- */
+  if (p === '/api/bundles' && method === 'POST') {
+    try {
+      const { bundle: b, released } = createBundle(body);
+      return sendJson(res, 200, {
+        bundle: publicComic(b, true),
+        message: `已把 ${b.bundleIds.length} 部作品整合成合集` + (released ? `，其中 ${released} 部已移出抓取失败库` : '')
+      });
+    } catch (e) { return sendJson(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/bundles/edit' && method === 'POST') {
+    const b = store.comic(String(body.id || ''));
+    if (!b || !b.isBundle) return sendJson(res, 404, { error: '合集不存在' });
+    try {
+      const { bundle: edited, released } = editBundle(b, body);
+      return sendJson(res, 200, {
+        bundle: publicComic(edited, true),
+        message: '合集已更新' + (released ? `，其中 ${released} 部已移出抓取失败库` : '')
+      });
+    } catch (e) { return sendJson(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/bundles/dissolve' && method === 'POST') {
+    const b = store.comic(String(body.id || ''));
+    if (!b || !b.isBundle) return sendJson(res, 404, { error: '合集不存在' });
+    const n = dissolveBundle(b);
+    return sendJson(res, 200, { removed: n, title: b.title, message: `已解散合集，${n} 部作品已回到书库` });
+  }
+  const bundleMembersRoute = p.match(/^\/api\/bundles\/([^/]+)\/members$/);
+  if (bundleMembersRoute && method === 'GET') {
+    const b = store.comic(decodeURIComponent(bundleMembersRoute[1]));
+    if (!b || !b.isBundle) return sendJson(res, 404, { error: '合集不存在' });
+    return sendJson(res, 200, {
+      total: (b.bundleIds || []).length,
+      items: bundleMembers(b).map((m, i) => ({ ...publicComic(m), order: i + 1 }))
+    });
+  }
+  if (p === '/api/bundles/candidates' && method === 'GET') {
+    // 制作/编辑合集时的候选：排除失联、合集本身、已在其他合集的作品、以及当前作品本体（self）；支持标题/禁漫号搜索。
+    const q = (u.searchParams.get('q') || '').trim().toLowerCase();
+    const exceptId = u.searchParams.get('except') || '';
+    const selfId = u.searchParams.get('self') || '';
+    const limit = Math.max(1, Math.min(200, Number(u.searchParams.get('limit')) || 80));
+    // 检视库里的重复件不该进合集：它同时带 inDuplicates，加入后会既在检视库又在合集，状态错乱。
+    // 抓取失败件则允许选：合集代表整部作品、标签从成员并集继承，加入时会自动移出失败库。
+    let list = store.comics.filter(c => !c.lost && !c.inDuplicates && !c.isBundle && c.id !== selfId && (!c.inBundleId || c.inBundleId === exceptId));
+    if (q) list = list.filter(c => matchQuery(c, q));
+    list = sortComics(list, 'added').slice(0, limit);
+    return sendJson(res, 200, { total: list.length, items: list.map(c => publicComic(c)) });
+  }
+  return false;
+};
