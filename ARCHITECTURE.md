@@ -1,6 +1,6 @@
 # IceDay 系统架构与接口文档
 
-> 适用版本：当前工作树（基于 `0.33.0`，含尚未发布的新增功能）。最后整理：2026-12-10。
+> 适用版本：当前工作树（`0.36.0`）。最后整理：2026-12-16。
 >
 > 这份文档面向后续开发者与 AI 协作者：先讲**系统怎么分层**，再讲**数据长什么样**，然后按**业务链路**把功能串起来，最后给出**完整接口清单**与**开发约定**。
 > 不需要先读完全部源码；遇到某个功能时，从「功能链路」找到入口，再回到「接口表」查参数和副作用即可。
@@ -11,11 +11,11 @@
 
 | 想做什么 | 先看哪里 |
 | --- | --- |
-| 加一个前端页面 / 改交互 | §4 前端架构 → §5.9 导航与分页 → `public/app.js` 的 `state` / `render()` / 事件委托 |
-| 加一个 HTTP 接口 | §3 后端架构 → §7 接口总表 → `src/api.js` 的 `handle()` |
+| 加一个前端页面 / 改交互 | §4 前端架构（模块地图）→ §5.9 导航与分页 → `public/js/core.js` 的 `state`、`render.js` 的 `render()`、`ui-events.js` 的点击事件委托 |
+| 加一个 HTTP 接口 | §3 后端架构 → §7 接口总表 → `src/api.js` 的 `handle()` 调度 → `src/routes/<业务域>.js` |
 | 改数据字段 / 默认值 | §2 数据模型 → `src/store.js` 的 `DEFAULT()` / `normalize*()` |
-| 改阅读器 / 翻页 / 书签 | §5.7 阅读链路 → `public/app.js` 的 `reader` / `show()` / `animateBookFlip()` / `src/habits.js` |
-| 改合集逻辑 | §5.4 合集链路 → `src/store.js#withBundleTags()` / `src/api.js` 的 `createBundle/editBundle/dissolveBundle` |
+| 改阅读器 / 翻页 / 书签 | §5.7 阅读链路 → `public/js/reader.js` / `reader-ui.js` / `reader-crop.js`，习惯表在 `src/habits.js` |
+| 改合集逻辑 | §5.4 合集链路 → `src/store.js#withBundleTags()` / `src/api-shared.js` 的 `createBundle/editBundle/dissolveBundle`，路由在 `src/routes/comics.js` |
 | 改标签逻辑 | §5.5 标签体系 → `src/store.js#renameTag/suggestTags/purgeIgnored*` / `/api/tags/*` |
 | 改抓取 / 反爬 | §5.2 元数据链路 → `src/metadata.js` / `src/fetch-window.js` / `src/browser-cdp.js` / `src/proxy.js` |
 | 查某个接口的参数 | §7 按业务域分组的接口表 |
@@ -45,18 +45,18 @@ start.bat / npm start
   └─ desktop/main.js
        ├─ 单实例锁 requestSingleInstanceLock()（second-instance 先判 win 是否 isDestroyed，失效则重建；主窗口 closed 时把 win 置空，避免对已销毁对象调 focus/isMinimized 抛「Object has been destroyed」打崩主进程）
        ├─ server.start(0)  ── 创建 http 服务，绑定 127.0.0.1:<动态端口>
-       │    └─ src/api.js#handle()   ── 所有 /api/* 请求
+       │    └─ src/api.js#handle()   ── 所有 /api/* 请求（顺序调度 src/routes/*.js）
        ├─ BrowserWindow 加载 http://127.0.0.1:<port>
        ├─ 页面就绪后 applyProxy(store.settings.proxy)（只影响联网抓取，不影响本地页面）
        └─ 关闭窗口时执行 JS 钩子 window.__iceDayExitState() 判断未完成操作
 ```
 
-服务端在加载 `src/api.js` 时还会做启动自愈：`sanitizeAppRoot()` 防止把程序目录当书库，`adoptOrphans()` 处理检视库孤儿，失败库 `ensureFolder()` 等。
+服务端在加载 `src/api-shared.js`（由 `src/api.js` 引入）时还会做启动自愈：`sanitizeAppRoot()` 防止把程序目录当书库，`adoptOrphans()` 处理检视库孤儿，失败库 `ensureFolder()` 等。
 
 ### 1.3 技术栈与约束
 
 - Node.js 18+，零第三方运行时依赖（HTTP 服务手写）。
-- 前端：原生 HTML/CSS/JS，无构建步骤；`public/app.js` 单文件状态机。
+- 前端：原生 HTML/CSS/JS，无构建步骤；按职责拆为 `public/js/*.js`，由 `public/index.html` 按依赖顺序加载，共享全局作用域；`public/app.js` 是最后的启动入口。
 - Electron 仅用于桌面壳与原生能力；浏览器模式下相关接口返回「仅桌面客户端可用」。
 - 所有图片从本地磁盘读取；列表用 `/thumb` 缩略图，详情阅读用 `/media` 原图。
 - 本地 HTTP 服务虽然只绑 `127.0.0.1`，仍会被任意网页经 CSRF / DNS rebinding 打到本地端口；`server.js` 统一校验 `Host` 必须是回环、`Origin` 必须是回环且不接受 `null`、`Sec-Fetch-Site` 不接受 `cross-site`。桌面端与浏览器模式都是同源访问，主进程 Node fetch 不带这些头，不受影响。
@@ -69,7 +69,7 @@ start.bat / npm start
                                                                     │
                                                           withBundleTags() 读时派生
                                                                     ↓
-                                HTTP /api/*  ──publicComic()──> JSON ──> app.js state ──> view*() ──> DOM
+                                HTTP /api/*  ──publicComic()──> JSON ──> 前端 state ──> view*() ──> DOM
                                                                     ↑
 用户操作 ──事件委托──> api() POST ──> store.upsertComic() / 业务模块 ──┘
 ```
@@ -156,8 +156,8 @@ start.bat / npm start
 | `bookMode` | false | 书卷模式开关 |
 | `browserFetch` | true | 站点拦截时是否借软件内抓取窗口 |
 | `jmUser` / `jmPass` | '' / '' | 禁漫账号。**登录是可选增强、不是前提**：填了就带登录态抓（字段更全），登不上（VPN 不通 / 密码错 / 本机没 jmcomic）照常退回匿名 / 抓取窗口，不中断抓取，只在状态栏记一句本次未登录；`optionalJmLogin()` 预检失败不返回 400，`loginNote` 随批量状态回传。密码存本机 `data/library.json`，`publicSettings()`/bootstrap 仍不下发、只回 `jmPassSet`，设置页改用 `GET /api/jm/account` 单独回填（输入框默认明文 + 小眼睛切换掩码） |
-| `harmonyDefaultOn` / `harmonyPass` / `harmonyPassType` | false / '' / 'pin' | 和谐模式开关状态（**顶栏一键切换后写回，退出软件再进仍是上次状态**；设置页 checkbox 与顶栏开关共用此字段、双向同步）、密码（`pin` 4–12 位数字；`gesture` 九宫格连线 `1-2-5-6`）；密码不下发 bootstrap，只回 `harmonyPassSet` / `harmonyPassType` |
-| `harmonySecurityAnswers` / `harmonyExemptTags` | ['','',''] / [] | 三道预留密保答案（答对任一题才能设置/改密码，留空=保留原答案）；豁免标签命中任一元数据字段时该作品不模糊，接口派生 `harmonyExempt` |
+| `harmonyDefaultOn` / `harmonyPass` / `harmonyPassType` | false / '' / 'pin' | 和谐模式开关状态（**顶栏一键切换后写回，退出软件再进仍是上次状态**；设置页 checkbox 与顶栏开关共用此字段、双向同步）、密码固定为 `pin`（4–12 位数字）。进入和谐模式无需密码，仅退出时需要校验；设置/修改密码不再要求先答密保。密码不下发 bootstrap，只回 `harmonyPassSet` / `harmonyPassType` |
+| `harmonySecurityQuestions` / `harmonySecurityAnswers` / `harmonyExemptTags` | [''] / [''] / [] | 1–5 道密保问题与答案（保存时至少一道有答案；答案仅用于清除密码时验证，答对任意一道即可，或改输正确当前密码）；豁免标签命中任一元数据字段时该作品不模糊，接口派生 `harmonyExempt` |
 
 | `onlineMetadata` / `metadataProvider` / `metadataBaseUrl` / `metadataSearchPath` | 见 `DEFAULT()` | 在线元数据配置，站点地址可填多个 |
 | `proxy` | '' | `off` / `auto` / `system` / `http://host:port` |
@@ -174,21 +174,43 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ---
 
-## 3. 后端架构（`src/api.js`）
+## 3. 后端架构（`src/api.js` + `src/routes/`）
 
 ### 3.1 请求分发
 
 `server.js` 的统一入口：
 
 ```
-/api/*  → api.handle(req, res, url)
-/media  → api.serveMedia(res, url)      原图，按 id 找 path，受 allowedRoots() 白名单保护
-/thumb  → api.serveThumb(res, url)      220px 缩略图，缺失时按需生成
+/api/*  → api.handle(req, res, url)      入口只读请求体，然后按顺序调度 src/routes/*.js
+/media  → api.serveMedia(res, url)       原图（实现位于 src/api-shared.js），受 allowedRoots() 白名单保护
+/thumb  → api.serveThumb(res, url)       220px 缩略图（实现位于 src/api-shared.js），缺失时回退原图
 其它 GET → public/ 静态文件
 异常 → sendJson(res, 500, { error: e.message })
 ```
 
-`api.handle()` 内是**平铺的顺序匹配**，没有中间件框架。匹配顺序有意义：静态路径（如 `/api/comics/move`）必须放在动态 `/api/comics/:id` 之前。
+`api.handle()` 仍是**顺序匹配、没有中间件框架**：它按 `sections` 数组顺序依次 `await` 每个路由模块，模块返回真值或已写出响应（`res.headersSent`）就停止，否则继续；全部未命中最后统一 404。模块顺序与拆分前的 `if` 链一致，因此保留了匹配优先级——静态路径（如 `/api/comics/move`）仍在动态 `/api/comics/:id` 之前。
+
+| 路由模块（`src/routes/`） | 职责 |
+| --- | --- |
+| `plugins.js` | 插件包列表、安装/启停/删除、前端资源；已加载插件的后端接口统一分发（批量抓取、单部抓取等） |
+| `system.js` | bootstrap、落盘、缩略图回填、阅读背景方案 |
+| `comics.js` | 作品列表、首页、个人中心数据、合集与候选 |
+| `comics-actions.js` | 移动、相似推荐、详情、删除、批量删除、取消收藏、回收站、书签 |
+| `comic-actions.js` | 单部作品的评分/书评/收藏/标签/进度/访问/封面/刷新/习惯/重抓元数据 |
+| `library.js` | 书库根目录浏览、选择、预览、添加、刷新扫描 |
+| `duplicates.js` | 重复作品检视库的清单、比对、编辑、自愈、删除/移动/还原/替换 |
+| `history-failed.js` | 阅读历史与抓取失败库 |
+| `library-nav.js` | 左侧书库导航排序/显示名/层级/属性/定位 |
+| `forward.js` | 转发压缩包列表、创建、内容、删除、定位 |
+| `library-ops.js` | 书库目录移动、移除书库、清理缺失书库与失联记录 |
+| `tags.js` | 收藏夹、书架标签、固定标签、无效标签库、标签重命名/建议/清理 |
+| `settings.js` | 代理设置与 `/api/settings` 保存 |
+| `backgrounds.js` | 背景图片与历史背景的上传/读取/删除/清理 |
+| `integrations.js` | 和谐模式校验、禁漫账号、抓取窗口、剪贴板/元数据导入 |
+
+共享工具与内存缓存集中在 `src/api-shared.js`：公开数据转换、查询/排序、合集动作、元数据导入、背景与设置投影、以及媒体/缩略图服务。模块加载时还会执行原有的启动自愈与数据迁移。`src/api.js` 对外仍只导出 `handle / serveMedia / serveThumb` 与插件使用的 `helpers`，`server.js` 和插件无需感知拆分。
+
+`src/plugin-manager.js` 统一管理 `plugins/` 下的插件包：扫描 `plugin.json`、维护 `data/plugin-state.json` 的加载状态、读取前端资源、懒加载后端 handler，并把非 `/api/plugins*` 请求按「已加载插件」依次分发。已安装插件目录存在即存在；是否加载由 enabled 控制（缺省加载）。删除会移除整个插件目录、对应 zip 与状态记录。
 
 ### 3.2 响应约定
 
@@ -202,21 +224,53 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | --- | --- | --- |
 | `store.comic(id)` 惰性 Map 索引 | `src/store.js` | 约 20x 查找提速；`upsertComic()` 失效索引 |
 | `facets/stats` 按 `_rev` 缓存 | `src/store.js` | 数据不变不重算标签云与统计 |
-| `queryCache` 按 `_rev + 查询条件` 缓存 | `src/api.js` | 翻页/切视图不重排 2500+ 条 |
+| `queryCache` 按 `_rev + 查询条件` 缓存 | `src/api-shared.js` | 翻页/切视图不重排 2500+ 条 |
 | `saveSoon()` 节流写盘 | `src/store.js` | 阅读进度高频写只改内存，1.2s 后合并落盘；关 reader 时 `/api/flush` 立即落盘 |
-| `alignedRanges()` 整行分页 | `src/api.js` | 页码按「列数 × 行数」切，除末页外都是整行 |
+| `alignedRanges()` 整行分页 | `src/api-shared.js` | 页码按「列数 × 行数」切，除末页外都是整行 |
 | `queueThumbs()` 缩略图异步队列 | `src/thumbs.js` | 当前页优先生成，不阻塞列表响应；`/thumb` 缺缓存时只排高优队列并回退原图，**绝不在请求里同步 `makeThumb()` 解码大图**（一屏几十张会打满主进程） |
-| Fisher–Yates 随机洗牌 | `src/api.js#sortComics` | 换一批等概率；旧的 `sort(() => Math.random()-0.5)` 比较器不一致，分布偏向原顺序 |
+| Fisher–Yates 随机洗牌 | `src/api-shared.js#sortComics` | 换一批等概率；旧的 `sort(() => Math.random()-0.5)` 比较器不一致，分布偏向原顺序 |
 | `compactExcludedMeta()` 一次性瘦身 | `src/store.js` | 旧版把全局无效标签抄进每部作品的 `excludedMeta`（本机 258851/258863 条、约 4.7MB）；启动时只删「同字段同名且与 `ignoredTags` 重合」的登记，保留用户单独删过的值，改动前留 `.excluded-compact.bak` |
-| 批量抓取合并落盘 | `src/api.js#runBatchFetch` | 每 1.5s 写一次，结束强写；失败名单收尾统一重写 |
+| 批量抓取合并落盘 | `plugins/extra-fetch/backend.js` | 每 1.5s 写一次，结束强写；失败名单收尾统一重写 |
 
 ---
 
-## 4. 前端架构（`public/app.js`）
+## 4. 前端架构（`public/js/` + `public/app.js`）
+
+前端不使用打包器，但不再是单文件：`public/index.html` 按依赖顺序用普通 `<script>` 加载 `public/js/*.js`，最后加载 `public/app.js` 启动。所有脚本共享全局作用域（函数/常量直接用全局名互相调用），因此新增模块时只需把文件加入 `index.html` 且保证依赖在前；无需 import/export。
+
+| 前端模块（`public/js/`） | 职责 |
+| --- | --- |
+| `core.js` | 基础层：`$`/`esc`/`api` 请求、Toast、耗时遮罩、SVG 图标、全局 `state`、`visibleMeta` 等共享工具 |
+| `plugins.js` | 插件运行时：拉取 `/api/plugins`、查询启停状态、按顺序加载启用插件的 frontend.js |
+| `harmony.js` | 和谐模式：密码/密保问答、模糊开关、封面样式 |
+| `routing.js` | bootstrap、hash 路由、返回栈、详情草稿离开确认、左侧导航与标签渲染 |
+| `appearance.js` | 窗口档位、每行列数、导航模式、三区背景应用、分页与首页数量、背景保存 |
+| `render.js` | 主渲染器、作品卡片、懒加载封面队列、缩略图回填 |
+| `views-home.js` | 首页/书库/合集/搜索/文件夹/历史/转发等列表视图 |
+| `duplicates.js` | 重复作品检视库：比对、编辑、预览、还原/替换/删除；回收站与书签视图 |
+| `profile.js` | 个人中心与资料编辑 |
+| `detail.js` | 作品详情、书评展示/编辑、详情刷新、清空阅读进度 |
+| `recommend.js` | 相似推荐的稳定分批抽签算法与推荐视图 |
+| `detail-edit.js` | 详情编辑模式：封面旋转/镜像/宽度、标签批量删除 |
+| `carousels.js` | 详情推荐轮播与合集分册轮播 |
+| `modals.js` | 通用弹窗、确认框、标签选择器 |
+| `library-actions.js` | 添加/导入、重复提示、删除、收藏夹、合集编辑与排序 |
+| `selection.js` | 多选模式批量操作、转发页、回收站操作 |
+| `drag.js` | 卡片/导航项/标签拖拽 |
+| `nav.js` | 抓取失败库、书库右键菜单、文件夹导航动作、框选 |
+| `backgrounds.js` | 阅读背景与颜色选择器、历史背景、各区域背景预览 |
+| `settings.js` | 设置页：快捷键、无效标签库、插件包列表（加载/删除）、设置分类 |
+| `reader.js` / `reader-crop.js` / `reader-ui.js` | 阅读器核心（习惯/自动阅读/缩放/滚动/翻页）、自动裁剪白边、界面与书签/顺序阅读 |
+| `ui-events.js` | 全局 UI 事件：焦点刷新、滚轮、全局点击事件委托 |
+| `fetch-tools.js` | 剪贴板导入、代理、禁漫账号、抓取窗口、批量抓取状态 |
+| `settings-events.js` | 设置页/全局输入事件 |
+| `search.js` | 搜索历史与搜索框联动 |
+| `keyboard.js` | 键盘导航模式 |
+| `public/app.js` | 最后加载的启动入口：窗口事件、退出确认、hashchange、滚动节流、悬浮导航、`bootstrap()` |
 
 ### 4.1 全局状态 `state`
 
-单文件状态机，核心字段：
+无构建的多脚本状态机，所有模块共享 `core.js` 声明的 `state`。核心字段：
 
 - 视图：`view / comicId / tag / tagField / q / sort / folderPath / collectionId`
 - 数据：`boot / home / comics / detail / profile / recycle / bookmarks / recommend / failed`
@@ -282,7 +336,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 5.2 元数据抓取与失败库
 
-1. 单部：`/api/comics/:id/fetch-metadata` → `fetchOnline(code, settings, {strict,force,retry})`。抓取成功后除写标签/作者/人物/简介外，还走一遍重命名：`displayTitleOf()` 把站点标题清洗为「仅作品名」（剥掉末尾禁漫号、站点名不采信）写进 `c.title` 供界面显示，`renameComicFolderToTitle()` 再把本地文件夹改成「作品名_禁漫号」（ID 不变、书签/合集/书评引用不受影响），返回 `renameNote` 供前端提示；合集不改名。批量重抓与详情编辑改名的展示名也统一按此约定（显示仅作品名，文件夹才带编号）。
+1. 单部（由 `JMComic-Tag-Skill` 插件后端提供）：`/api/comics/:id/fetch-metadata` → `fetchOnline(code, settings, {strict,force,retry})`。抓取成功后除写标签/作者/人物/简介外，还走一遍重命名：`displayTitleOf()` 把站点标题清洗为「仅作品名」（剥掉末尾禁漫号、站点名不采信）写进 `c.title` 供界面显示，`renameComicFolderToTitle()` 再把本地文件夹改成「作品名_禁漫号」（ID 不变、书签/合集/书评引用不受影响），返回 `renameNote` 供前端提示；合集不改名。批量重抓与详情编辑改名的展示名也统一按此约定（显示仅作品名，文件夹才带编号）。
 2. 批量：`/api/metadata/batch-fetch` 按 `scope` 分三路 → `startBatch(batchPending())`（待抓取）、`startFailedRetry()`（失败库）、`startBatch(batchAllTargets(includeManual), 'all')`（重抓全库，合集成员逐个抓、失败不进失败库、不改文件夹名）；前端轮询 `/api/metadata/batch-status`。`batchPending()` 对 `metaSource=online` 但 `title` 仍是纯禁漫号的压缩包导入件开例外，允许重抓补作品名；`applyMetadata()` 只覆盖「看起来像禁漫号」的标题（不碰用户自定义名），`renameComicFolderToTitle()` 不再因 `inBundleId` 跳过改名。
 3. `src/metadata.js` 的 `fetchOnline()`：
    - 站点地址多候选，成功过的本次运行内优先；
@@ -361,7 +415,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 5.8 设置与个人中心
 
-- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 通用设置**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主；保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（默认开关、数字/九宫格密码、三道密保、豁免标签）与无效标签库；个性化组含阅读习惯、背景；通用组含常规、快捷键、剪贴板导入、自动抓取、批量抓取、重复、失联、书库。无效标签清单默认折叠在 `<details class="ign-details">` 里，只显示条数，展开后才逐条显示与解除。
+- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 通用设置**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主；保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（默认开关、数字密码、1–5 道密保、豁免标签）与无效标签库；个性化组含阅读习惯、背景；通用组含常规、快捷键、剪贴板导入、自动抓取、批量抓取、重复、失联、书库。无效标签清单默认折叠在 `<details class="ign-details">` 里，只显示条数，展开后才逐条显示与解除。
 - 保存设置走 `/api/settings`，校验 `defaultHabitId`、`autoReadInterval`、`historyLimit` 与所有 `hotkey*`；保存后 `bootstrap(true)` 保持滚动位置。
 - 个人中心：`/api/profile` 汇总收藏、书评、统计；统计只算可见作品，但书评保留失联作品的。
 
@@ -373,13 +427,23 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 - `backStack` 记录视图、查询词、分组、页码与滚动位置；重复导航与绕圈导航会去重/截断，避免「返回」来回跳。
 - **连点两次左栏「首页」＝清空所有浏览页**：`navHome()` 第一次点击仍走 `go('home')` 正常压栈，已在首页时的第二次点击调 `clearBrowsePages()` 清掉 `backStack / pageMemory / pendingResume / recReturn`，重绘后顶部「返回上一页」条消失并保留当前滚动位置；只清界面浏览状态，不动作品数据、阅读历史（阅读记录）与磁盘文件。
 
+### 5.10 插件包与 JMComic-Tag-Skill
+
+- 插件位于 `plugins/<目录>/`，必须包含 `plugin.json`（`id/name/version/backend/frontend`）；目录存在即已安装。`data/plugin-state.json` 按插件 id 记录 loaded 状态，缺省为加载。
+- 启动时前端 `bootstrap()` 调 `refreshPluginState()` 取列表，再 `loadPluginFrontends()` 逐个加载启用插件的 `frontend.js`（`/api/plugins/:id/asset` 只放行 `frontend.js/frontend.css`，且要求插件已加载）。后端由 `src/plugin-manager.js#dispatch()` 只把请求交给已加载插件；禁用的插件接口自然 404。
+- 目前两个插件包：
+  - `JMComic-Tag-Skill` (`plugins/JMComic-Tag-Skill/`)：详情页禁漫号字段/编辑、按禁漫号抓取 tag 按钮、`Ctrl+Shift+F` 抓取当前作品、`/api/comics/:id/fetch-metadata` 后端。详情页通过 `window.IceDayJmTag.detailFieldHtml/detailActionHtml` 接入，未加载时字段与按钮都不出现。
+  - `extra-fetch` (`plugins/extra-fetch/`)：批量抓取与自动抓取设置，仍通过原 GitHub zip 安装；同样支持加载开关。
+- 设置 → 插件包管理列出已安装插件，每行「加载」复选框（切换后自动刷新页面）与「删除插件」按钮；删除会递归移除插件目录、同名 zip 与状态记录，不触碰其他插件。在线安装只支持 `extra-fetch`。
+- 单部抓取与批量抓取的接口已从 `src/routes/comic-actions.js`、原插件特判中迁出/移除兜底；`fetch-metadata` 在 JM 插件卸载后返回 404，批量接口在 extra-fetch 卸载后返回 404。
+
 ---
 
 ## 6. 非 API 路由
 
 | 路径 | 处理 | 说明 |
 | --- | --- | --- |
-| `/` 与静态资源 | `server.js#serveStatic` | 先解码路径、`isUnder(file, PUBLIC)` 判白名单，再从 `public/` 读 `index.html` / `app.js` / `styles.css` / `icon.png`；同前缀兄弟目录与 `..%2f` 穿越一律 404 |
+| `/` 与静态资源 | `server.js#serveStatic` | 先解码路径、`isUnder(file, PUBLIC)` 判白名单，再从 `public/` 读 `index.html` / `app.js` / `js/*.js` / `styles.css` / `icon.png`；同前缀兄弟目录与 `..%2f` 穿越一律 404 |
 | `/media?p=<绝对路径>` | `api.serveMedia` | 原图；`allowedRoots()` 限制在已添加书库与已入库作品目录内 |
 | `/thumb?id=<comicId>` | `api.serveThumb` | 缩略图；无缓存时排进高优队列后台生成 220px jpg，**本次直接回退原图**（流式发送），下次请求命中缓存 |
 
@@ -398,8 +462,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | GET | `/api/home` | `pool=<id,id,...>`、`recent=<条数>`、`random=<条数>` 可选 | `topRated / newlyAdded / favorites / random / recentTotal`；每行 `perRow` 本，`newlyAdded` 默认 4 行、`random` 默认 1 行（其余 1 行）；`recent` 按前端 `homeRecentRows` 行数请求，钳到 `recentTotal=可见未失联作品总数`，始终按 `addedAt` 降序；随机池缓存，仅刷新/换一批时换。首页「最近添加」右下角显示最后一部作品的入库时间（`YYYY-MM.DD`，本地时区）与「查看更多」，点击 `homeRecentRows += 2` 后**只把新增两行的卡片追加到 `#homeRecentGrid`、刷新 `#homeRecentFoot`**（不整页重绘，保留已解码封面/滚动位置/`content-visibility` 状态）；**返回前把本次显示作品与合集前 5 张成员封面排进高优缩略图预热队列**，避免滚动到附近时 `/thumb` 同步解码大图 |
 | GET | `/api/profile` | — | `user / favorites / reviews / stats` |
 | POST | `/api/settings` | 任意 `settings` 字段 | 校验后 `Object.assign(store.settings, body)` 并保存；和谐模式字段另行校验密码格式、密保答案与豁免标签，密码/答案不下发 |
-| POST | `/api/harmony/verify` | `pass` | 校验和谐模式密码；没设密码回 `{ok:true,noPass:true}`，密码只在服务端比对 |
-| POST | `/api/harmony/security-check` | `answers[3]` | 三道预留密保答对任一题即 `{ok:true}`；未设置答案回 `notSet:true` |
+| POST | `/api/harmony/verify` | `pass` | 校验和谐模式密码（退出和谐模式 / 清除密码时用）；没设密码回 `{ok:true,noPass:true}`，密码只在服务端比对 |
+| POST | `/api/harmony/security-check` | `answers[]` | 1–5 道密保答对任一题即 `{ok:true}`（清除密码时可代替当前密码）；未设置答案回 `notSet:true` |
 | POST | `/api/user` | `name / avatar` | 更新本地用户资料并保存 |
 | GET | `/api/reader-themes` | — | `{themes}` |
 | POST | `/api/reader-themes` | `name, color(#RRGGBB)` | 同名覆盖，返回 `{themes, theme}` |
@@ -437,7 +501,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `shelfTag` | `tag, remove?` | 作品级 shelfTags 增删 |
 | GET/POST/DELETE | `/api/pin-tags` | `tag, field` | 左栏快捷入口增删（详情长按拖来，按字段筛作品） |
 | `habit` | `habitId` | 本部阅读习惯；空串恢复默认 |
-| `fetch-metadata` | — | 单部抓取；成功后一键按作品名重命名本地文件夹（显示仅名称、目录为「作品名_禁漫号」），返回 `renameNote/codeNote/renamedFolder` |
+| `fetch-metadata` | — | **由 JMComic-Tag-Skill 插件后端接管**；未安装/未加载时无此接口。成功后一键按作品名重命名本地文件夹（显示仅名称、目录为「作品名_禁漫号」），返回 `renameNote/codeNote/renamedFolder` |
 
 `DELETE /api/comics/:id/review/:reviewId`：删除书评；删完最后一条时评分归零（历史评分仍可被此接口清理）。
 
@@ -565,8 +629,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 8.3 接口/前端改动检查清单
 
-1. 新增 `data-*` 可点元素 → 同步更新 `app.js` 全局 click 的 selector。
-2. 新增后端 action（如 `bundleMeta`）→ 同步更新 `api.js` 的正则白名单，否则分支永远不可达。
+1. 新增 `data-*` 可点元素 → 同步更新 `public/js/ui-events.js` 全局 click 的 selector。
+2. 新增后端 action（如 `bundleMeta`）→ 同步更新 `src/routes/comic-actions.js` 的正则白名单，否则分支永远不可达。
 3. 新增视图 → 同步 `applyHash()` 白名单、`render()` 分支、`PAGED_VIEWS`、`renderNav()` 计数。
 4. 涉及排序字段 → 先 `String(v ?? '')` 再 `localeCompare`，避免历史数据缺字段导致整页 500。
 5. 涉及合集元数据 → 记住标签是读时派生，写要落到分册或 `bundleMeta`。
