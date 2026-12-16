@@ -4,6 +4,10 @@ data/*.json.bak
 data/*.bak
 data/*.txt
 data/thumbs/
+data/archives/
+data/bg-history/
+output/
+*.miora
 duplicates/
 failed/
 *.log
