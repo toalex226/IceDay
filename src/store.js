@@ -47,17 +47,27 @@ const DEFAULT = () => ({
     // 密码只留在本地 library.json，不下发前端（见 api.js 的 publicSettings）。
     browserFetch: true, jmUser: '', jmPass: '',
     // 和谐模式：默认是否开启；密码只存本机 library.json，不下发 bootstrap。
-    // passType=pin（4–12 位数字）或 gesture（九宫格连线，存 "1-5-2-3" 这类序列）。
-    // securityAnswers 存三道预留问题的答案（归一化后），设置/修改密码前需答对其中一题。
-    // exemptTags 里的标签（任一元数据字段命中）不被和谐模糊，留作接口。
+    // 密码固定为纯数字（4–12 位），harmonyPass 只存数字串；passType 是历史字段，固定 pin。
+    // securityQuestions / securityAnswers 是等长的变长数组（默认 1 道，用户可增删到 1–5 道）：
+    // 前者为自定义问题文本（空串=用前端内置预设题），后者为对应答案（归一化后），逐行一一对应。
+    // 设置/修改密码前需答对其中一题；exemptTags 里的标签（任一元数据字段命中）不被和谐模糊，留作接口。
     harmonyDefaultOn: false, harmonyPass: '', harmonyPassType: 'pin',
-    harmonySecurityAnswers: ['', '', ''], harmonyExemptTags: [] },
+    harmonySecurityQuestions: [''], harmonySecurityAnswers: [''], harmonyExemptTags: [],
+    // 搜索历史：最多 30 条最近关键词，最新在前；跟随设置持久化，重启后仍在。
+    searchHistory: [],
+    // 转发压缩包默认密码：压缩时用 Bandizip 加密，密码只存本机 library.json，不下发前端。
+    zipPass: '',
+    // 阅读器自动裁剪白边：只在显示层裁，不改原图文件。
+    // tolerance=与底色的最大通道差容差（4–80，越大裁得越多）；smartBg=从四角取底色（支持黑边/泛黄纸色），关闭则只认纯白。
+    autoCrop: false, cropTolerance: 28, cropSmartBg: true },
   createdAt: nowISO()
 });
 
 class Store {
   constructor() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+    // 上次保存若卡在 rename（Windows 文件占用 / 进程被强关），tmp 里是比正式文件更新的数据，先恢复。
+    this.recoverTmp();
     this.data = this.load();
     // 高频写盘节流：翻页进度等只在内存改，攒一批后再落盘，避免每次同步序列化整个库。
     this._saveTimer = null;
@@ -163,10 +173,42 @@ class Store {
       const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
       const d = Object.assign(DEFAULT(), raw);
       d.settings = Object.assign(DEFAULT().settings, raw.settings || {});
+      // 旧 extra-fetch 前端曾把模板占位符直接当 input value，保存设置后会把站点地址/搜索模板/代理/禁漫账号
+      // 写成字面量（例如 ${...}）。只识别这四条精确的旧占位符，修好后空串会回落到程序内默认值。
+      {
+        const bad = {
+          metadataBaseUrl: "${esc(s.metadataBaseUrl || 'https://18comic.vip')}",
+          metadataSearchPath: "${esc(s.metadataSearchPath || '/search/photos?search_query={code}')}",
+          proxy: "${esc(s.proxy || '')}",
+          jmUser: "${esc(s.jmUser || '')}"
+        };
+        for (const [k, v] of Object.entries(bad)) if (d.settings[k] === v) d.settings[k] = '';
+      }
       if (!HABIT_IDS.has(d.settings.defaultHabitId)) d.settings.defaultHabitId = DEFAULT_HABIT_ID;
-      if (!Array.isArray(d.settings.harmonySecurityAnswers)) d.settings.harmonySecurityAnswers = ['', '', ''];
+      if (!Array.isArray(d.settings.harmonySecurityQuestions)) d.settings.harmonySecurityQuestions = [''];
+      if (!Array.isArray(d.settings.harmonySecurityAnswers)) d.settings.harmonySecurityAnswers = [''];
+      // 密保问题由旧的固定 3 道改为可增删：规整成等长、逐行对应的变长数组，
+      // 剔除「问题与答案都空」的空行；一道都没设置时只留 1 行（默认只有一个问题）。
+      {
+        const qs = d.settings.harmonySecurityQuestions, as = d.settings.harmonySecurityAnswers;
+        const rows = [];
+        for (let i = 0, n = Math.max(qs.length, as.length); i < n; i++) {
+          const q = String(qs[i] ?? '').trim(), a = String(as[i] ?? '').trim();
+          if (q || a) rows.push([q, a]);
+        }
+        if (!rows.length) rows.push(['', '']);
+        d.settings.harmonySecurityQuestions = rows.map(r => r[0]);
+        d.settings.harmonySecurityAnswers = rows.map(r => r[1]);
+      }
       if (!Array.isArray(d.settings.harmonyExemptTags)) d.settings.harmonyExemptTags = [];
-      if (!['pin', 'gesture'].includes(d.settings.harmonyPassType)) d.settings.harmonyPassType = 'pin';
+      // 搜索历史：加载旧数据时补齐，去空/去重/限长，避免历史脏数据越积越多。
+      d.settings.searchHistory = Array.isArray(d.settings.searchHistory)
+        ? [...new Set(d.settings.searchHistory.map(x => String(x ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)).filter(Boolean))].slice(0, 30)
+        : [];
+      // 九宫格手势密码已移除：旧数据若停在 gesture，手势序列不是合法数字密码，
+      // 留着会永远校验不过，直接清掉旧密码并复位为 pin。
+      if (d.settings.harmonyPassType === 'gesture') d.settings.harmonyPass = '';
+      d.settings.harmonyPassType = 'pin';
       d.settings.harmonyDefaultOn = !!d.settings.harmonyDefaultOn;
       if (!Array.isArray(d.readerThemes)) d.readerThemes = [];
       if (!Array.isArray(d.bookmarks)) d.bookmarks = [];
@@ -223,16 +265,71 @@ class Store {
     return true;
   }
 
+  /**
+   * 启动时恢复上次未落盘的数据：每个进程用独立 tmp，崩溃/占用后会留下比正式文件更新的快照。
+   * 只恢复「mtime 更新且 JSON 有效且含作品」的 tmp；恢复前先备份正式文件，绝不静默丢弃数据。
+   */
+  recoverTmp() {
+    let names;
+    try { names = fs.readdirSync(DATA_DIR); } catch (_) { return; }
+    const mainStat = fs.existsSync(DATA_FILE) ? fs.statSync(DATA_FILE) : null;
+    const candidates = names.filter(n => n.startsWith('library.json.tmp'))
+      .map(n => path.join(DATA_DIR, n))
+      .filter(p => { try { return fs.statSync(p).isFile(); } catch (_) { return false; } })
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    for (const file of candidates) {
+      try {
+        const stat = fs.statSync(file);
+        if (mainStat && stat.mtimeMs <= mainStat.mtimeMs) continue; // 旧残留，保留不删
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!parsed || !Array.isArray(parsed.comics) || !parsed.comics.length) continue;
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const bak = DATA_FILE + '.pre-recover-' + stamp + '.bak';
+        if (fs.existsSync(DATA_FILE)) fs.copyFileSync(DATA_FILE, bak);
+        fs.renameSync(file, DATA_FILE);
+        console.warn(`[IceDay] 已恢复上次未落盘的数据：${path.basename(file)}（原文件备份为 ${path.basename(bak)}）`);
+        break;
+      } catch (e) {
+        console.warn(`[IceDay] 恢复 ${path.basename(file)} 失败：${e.message}`);
+      }
+    }
+  }
+
   /** 立即落盘（唯一真正写磁盘的入口），并推进数据版本号使派生缓存失效。 */
   save() {
     if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
     this._dirty = false;
     this._rev++;
-    const tmp = DATA_FILE + '.tmp';
+    // 进程独立 tmp：两个实例同时保存不会互相覆盖同一个 library.json.tmp。
+    const tmp = DATA_FILE + '.tmp.' + process.pid;
     // JSON 是程序数据而非人工排版文档：紧凑写盘不改变任何值，能省下约四分之一体积，
     // 也减少每次保存时的字符串分配与磁盘写入。旧文件会在下一次正常保存时自动转为紧凑格式。
-    fs.writeFileSync(tmp, JSON.stringify(this.data), 'utf8');
-    fs.renameSync(tmp, DATA_FILE);
+    const json = JSON.stringify(this.data);
+    fs.writeFileSync(tmp, json, 'utf8');
+    // Windows 上目标文件被杀毒/索引/另一实例短时占用时 rename 会 EPERM/EACCES：短暂重试。
+    let lastErr = null;
+    for (let i = 0; i < 8; i++) {
+      try {
+        fs.renameSync(tmp, DATA_FILE);
+        return true;
+      } catch (e) {
+        lastErr = e;
+        if (!['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'EAGAIN'].includes(e.code)) throw e;
+        const until = Date.now() + 40;
+        while (Date.now() < until) { /* 同步等待，save 本就是同步写盘 */ }
+      }
+    }
+    // 仍被占用：直接覆盖目标文件；成功就清掉 tmp。这是极端回退，正常路径永远走 rename。
+    try {
+      fs.writeFileSync(DATA_FILE, json, 'utf8');
+      try { fs.unlinkSync(tmp); } catch (_) {}
+      console.warn(`[IceDay] 保存回退：rename 持续失败（${lastErr && lastErr.code}），已直接覆盖写入 library.json`);
+      return true;
+    } catch (e) {
+      // 绝不因写盘失败让主进程崩掉；最新数据完整保留在 tmp，下次启动 recoverTmp() 会自动恢复。
+      console.error(`[IceDay] 保存失败：${e.message}；最新数据已保留在 ${path.basename(tmp)}，下次启动会自动恢复`);
+      return false;
+    }
   }
 
   /**
