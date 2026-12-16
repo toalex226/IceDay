@@ -1,0 +1,285 @@
+/* IceDay 前端 · drag.js
+ * 卡片/导航项/标签拖拽：拖动收藏、导航排序、标签固定到左栏。
+ * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
+ */
+'use strict';
+
+/* ---------------- 长按卡片拖到侧栏收藏夹 ---------------- */
+let cardDrag = null;
+function startCardDrag(d) {
+  d.active = true;
+  suppressClick = true;
+  const c = knownComic(d.id);
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost';
+  ghost.innerHTML = `${ic.fav}<span>${esc(c?.title || '')}</span><em>松手放到左侧收藏夹</em>`;
+  document.body.appendChild(ghost);
+  d.ghost = ghost;
+  document.body.classList.add('card-dragging');
+  $('.sidebar').classList.remove('collapsed');
+  state.expanded.favorites = true;
+  renderNav();
+  Object.assign(ghost.style, { left: (d.x + 14) + 'px', top: (d.y + 14) + 'px' });
+  if ((state.boot?.collections || []).length < 2) toast('先点侧栏「收藏夹」旁的 + 新建一个收藏夹');
+}
+function cancelCardDrag() {
+  const d = cardDrag;
+  if (!d) return;
+  clearTimeout(d.timer); cardDrag = null;
+  if (!d.active) return;
+  d.ghost?.remove();
+  document.body.classList.remove('card-dragging');
+  document.querySelectorAll('.drop-target').forEach(x => x.classList.remove('drop-target'));
+  setTimeout(() => { suppressClick = false; }, 90);
+}
+async function applyCardDrag(id, collectionId) {
+  const c = knownComic(id);
+  if (c?.favorite && (c.collectionId || 'default') === collectionId) return toast('作品已在该收藏夹');
+  try {
+    if (c?.favorite) await api('/api/comics/move', { method: 'POST', body: { ids: [id], collectionId } });
+    else await api(`/api/comics/${id}/favorite`, { method: 'POST', body: { value: true, collectionId } });
+    await bootstrap();
+    const name = state.boot.collections.find(x => x.id === collectionId)?.name || '';
+    toast(`已${c?.favorite ? '移动' : '收藏'}到「${name}」`);
+  } catch (e) { toast(e.message); }
+}
+let navDrag = null;
+let tagPinDrag = null; // 详情页标签长按拖到左栏「我的标签」
+document.addEventListener('mousedown', e => {
+  if (e.button !== 0 || state.selectMode) return;
+  // 详情页标签：长按 0.1 秒后可拖到左栏做快捷入口（避开删除 × 与编辑态勾选 chip）。
+  const chip = e.target.closest('.chip[data-searchtag]');
+  if (chip && !e.target.closest('.chip-del,.chip-edit,.chip.pick')) {
+    const d = { tag: chip.dataset.searchtag, field: chip.dataset.kind || 'tags', x: e.clientX, y: e.clientY, active: false, over: false, moved: false };
+    d.timer = setTimeout(() => startTagPinDrag(d), 100);
+    tagPinDrag = d;
+    return;
+  }
+  // 书库导航项本身是 button，必须先于下面的 button 排除判断处理。
+  const nav = e.target.closest('[data-navfolder]');
+  if (nav) {
+    if (e.target.closest('#overlay,#reader,.recycle-row,.delete-bar')) return;
+    const d = { path: nav.dataset.navfolder, x: e.clientX, y: e.clientY, active: false, over: '', after: false, moved: false };
+    d.timer = setTimeout(() => startNavDrag(d), 100);
+    navDrag = d;
+    return;
+  }
+  if (e.target.closest('button,input,select,#overlay,#reader,.recycle-row,.delete-bar')) return;
+  const card = e.target.closest('.card[data-read]');
+  if (!card) return;
+  const d = { id: card.dataset.read, x: e.clientX, y: e.clientY, active: false, target: '' };
+  d.timer = setTimeout(() => startCardDrag(d), 100);
+  cardDrag = d;
+});
+document.addEventListener('mousemove', e => {
+  const d = cardDrag;
+  if (!d) return;
+  if (!d.active) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 14) { clearTimeout(d.timer); cardDrag = null; }
+    return;
+  }
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) d.moved = true;
+  Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
+  document.querySelectorAll('.drop-target').forEach(x => x.classList.remove('drop-target'));
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  let el = under?.closest('[data-collection]');
+  if (!el && under?.closest('.nav-subs-favorites')) {
+    const items = [...document.querySelectorAll('.nav-subs-favorites [data-collection]')];
+    for (const x of items) if (!el || Math.abs(x.getBoundingClientRect().top + x.getBoundingClientRect().height / 2 - e.clientY)
+      < Math.abs(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2 - e.clientY)) el = x;
+  }
+  if (el) { el.classList.add('drop-target'); d.target = el.dataset.collection; }
+  else d.target = '';
+});
+document.addEventListener('mouseup', () => {
+  const d = cardDrag;
+  if (!d) return;
+  clearTimeout(d.timer); cardDrag = null;
+  if (!d.active) return;
+  d.ghost?.remove();
+  document.body.classList.remove('card-dragging');
+  document.querySelectorAll('.drop-target').forEach(x => x.classList.remove('drop-target'));
+  const target = d.target;
+  // 0.1 秒很短：若只是按住后原地松手（没真正拖动），仍按普通点击处理，避免吃掉「打开阅读」
+  if (!d.moved && !target) { suppressClick = false; return; }
+  setTimeout(() => { suppressClick = false; }, 90);
+  if (target) applyCardDrag(d.id, target);
+});
+document.addEventListener('dragstart', e => { if (cardDrag || navDrag) e.preventDefault(); });
+window.addEventListener('blur', () => { cancelCardDrag(); cancelNavDrag(); });
+
+/* ---------- 左侧书库导航项：长按 0.1 秒拖动排序 ---------- */
+function clearNavDropMarks() {
+  document.querySelectorAll('[data-navfolder].drop-before,[data-navfolder].drop-after')
+    .forEach(el => el.classList.remove('drop-before', 'drop-after'));
+  document.querySelectorAll('#navMain .nav-row.drop-as-sub').forEach(el => el.classList.remove('drop-as-sub'));
+}
+function endNavDragVisuals(d) {
+  d.ghost?.remove();
+  document.body.classList.remove('nav-dragging');
+  document.querySelectorAll('[data-navfolder]').forEach(el => el.classList.remove('drop-before', 'drop-after', 'dragging'));
+  clearNavDropMarks();
+}
+function startNavDrag(d) {
+  d.active = true;
+  suppressClick = true;
+  const f = (state.boot?.folders || []).find(x => x.path === d.path);
+  const name = f?.name || pathName(d.path);
+  d.fromLevel = f?.level || 2;
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost nav-drag-ghost';
+  ghost.innerHTML = `${ic.folder}<span>${esc(name)}</span><em>${d.fromLevel === 1 ? '一级' : '二级'} · 拖动调整顺序/层级</em>`;
+  document.body.appendChild(ghost);
+  d.ghost = ghost;
+  document.body.classList.add('nav-dragging');
+  // 折叠时先展开，保证排序目标可见；DOM 重建无妨，后面只按 data-navfolder 定位
+  if (!state.expanded.library) { state.expanded.library = true; renderNav(); }
+  document.querySelectorAll('[data-navfolder]').forEach(el => {
+    if (el.dataset.navfolder === d.path) el.classList.add('dragging');
+  });
+  Object.assign(ghost.style, { left: (d.x + 14) + 'px', top: (d.y + 14) + 'px' });
+}
+function cancelNavDrag() {
+  const d = navDrag;
+  if (!d) return;
+  clearTimeout(d.timer); navDrag = null;
+  if (!d.active) return;
+  endNavDragVisuals(d);
+  setTimeout(() => { suppressClick = false; }, 90);
+}
+async function applyNavDrag(d) {
+  const folders = state.boot?.folders || [];
+  const list = folders.map(f => f.path);
+  if (!list.includes(d.path) || !d.over || d.over === d.path) return;
+  const levels = new Map(folders.map(f => [f.path, f.level || 2]));
+  const rest = list.filter(p => p !== d.path);
+  const level = [1, 2].includes(d.level) ? d.level : (levels.get(d.path) || 2);
+  let idx = -1;
+  if (d.over.startsWith('@')) {
+    // 拖到「本地库」标题/二级区域 = 收回二级；拖到导航空白处 = 提升一级
+    if (d.over === '@library') {
+      idx = rest.findIndex(p => (levels.get(p) || 2) === 2);
+      if (idx < 0) idx = rest.length;
+    } else idx = rest.length;
+  } else {
+    const at = rest.indexOf(d.over);
+    if (at >= 0) idx = at + (d.after ? 1 : 0);
+  }
+  if (idx < 0) return;
+  rest.splice(idx, 0, d.path);
+  const items = rest.map(p => ({ path: p, level: p === d.path ? level : (levels.get(p) || 2) }));
+  const unchanged = folders.every((f, i) => f.path === items[i].path && (f.level || 2) === items[i].level);
+  if (unchanged) return;
+  try {
+    await api('/api/library/reorder', { method: 'POST', body: { items } });
+    await bootstrap();
+    renderNav();
+    toast(level !== (d.fromLevel || 2)
+      ? (level === 1 ? '已提升为一级书库' : '已移为本地库下的二级书库')
+      : '书库顺序已保存');
+  } catch (e) { toast(e.message); renderNav(); }
+}
+document.addEventListener('mousemove', e => {
+  const d = navDrag;
+  if (!d) return;
+  if (!d.active) {
+    // 0.1 秒内就大幅移动：视为普通点击/划过，取消拖拽
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 14) { clearTimeout(d.timer); navDrag = null; }
+    return;
+  }
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) d.moved = true;
+  Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
+  clearNavDropMarks();
+  d.over = ''; d.after = false; d.level = 0;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const el = under?.closest?.('[data-navfolder]');
+  if (el) {
+    const r = el.getBoundingClientRect();
+    d.over = el.dataset.navfolder;
+    d.level = Number(el.dataset.navlevel) || 2;
+    d.after = e.clientY > r.top + r.height / 2;
+    if (d.over !== d.path) el.classList.add(d.after ? 'drop-after' : 'drop-before');
+  } else if (under?.closest?.('[data-view="library"],.nav-subs-library')) {
+    d.over = '@library'; d.level = 2;
+    const row = document.querySelector('#navMain [data-view="library"]')?.closest('.nav-row');
+    row?.classList.add('drop-as-sub');
+  } else if (under?.closest?.('#navMain')) {
+    d.over = '@nav'; d.level = 1;
+  }
+  if (d.ghost?.querySelector('em')) {
+    const lv = [1, 2].includes(d.level) ? d.level : (d.fromLevel || 2);
+    d.ghost.querySelector('em').textContent = lv !== (d.fromLevel || 2)
+      ? (lv === 1 ? '→ 提升为一级' : '→ 收回二级') : '拖动调整顺序/层级';
+  }
+});
+document.addEventListener('mouseup', () => {
+  const d = navDrag;
+  if (!d) return;
+  clearTimeout(d.timer); navDrag = null;
+  if (!d.active) return; // 0.1 秒内松手：按普通点击处理
+  endNavDragVisuals(d);
+  // 长按后原地松手（没真正拖动）：仍按普通点击打开书库
+  if (!d.moved && !d.over) { suppressClick = false; return; }
+  setTimeout(() => { suppressClick = false; }, 90);
+  if (d.over) applyNavDrag(d);
+});
+
+/* ---------- 详情页标签 → 左栏快捷入口（长按拖动） ---------- */
+function startTagPinDrag(d) {
+  d.active = true;
+  suppressClick = true;
+  const kind = PIN_FIELD_LABEL[d.field] || '标签';
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost nav-drag-ghost tag-pin-ghost';
+  ghost.innerHTML = `<em>${kind}</em><span>${esc(d.tag)}</span><small>拖到左栏「我的标签」建立快捷入口</small>`;
+  document.body.appendChild(ghost);
+  d.ghost = ghost;
+  document.body.classList.add('tag-pin-dragging');
+  Object.assign(ghost.style, { left: (d.x + 14) + 'px', top: (d.y + 14) + 'px' });
+}
+function endTagPinDragVisuals(d) {
+  d.ghost?.remove();
+  document.body.classList.remove('tag-pin-dragging');
+  $('#tagSection')?.classList.remove('tag-pin-target');
+}
+function cancelTagPinDrag() {
+  const d = tagPinDrag;
+  if (!d) return;
+  clearTimeout(d.timer); tagPinDrag = null;
+  if (!d.active) return;
+  endTagPinDragVisuals(d);
+  setTimeout(() => { suppressClick = false; }, 90);
+}
+document.addEventListener('mousemove', e => {
+  const d = tagPinDrag;
+  if (!d) return;
+  if (!d.active) {
+    // 长按未满就大幅移动：当普通点击/划过，取消拖拽（让 chip 正常点开搜索）
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 14) { clearTimeout(d.timer); tagPinDrag = null; }
+    return;
+  }
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) d.moved = true;
+  Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  d.over = !!(under && under.closest('#tagSection'));
+  $('#tagSection')?.classList.toggle('tag-pin-target', d.over);
+  if (d.ghost?.querySelector('small')) d.ghost.querySelector('small').textContent = d.over ? '松手即建立快捷入口' : '拖到左栏「我的标签」建立快捷入口';
+});
+document.addEventListener('mouseup', async () => {
+  const d = tagPinDrag;
+  if (!d) return;
+  clearTimeout(d.timer); tagPinDrag = null;
+  if (!d.active) return; // 未长按：按普通点击处理
+  endTagPinDragVisuals(d);
+  if (!d.moved) { suppressClick = false; return; } // 长按后原地松手：仍按普通点击
+  setTimeout(() => { suppressClick = false; }, 90);
+  if (!d.over) return;
+  try {
+    const r = await api('/api/pin-tags', { method: 'POST', body: { tag: d.tag, field: d.field } });
+    state.boot.pinTags = r.pinTags;
+    renderTags();
+    toast(r.added ? `已把「${d.tag}」固定到左栏（${PIN_FIELD_LABEL[d.field] || d.field}）` : '该快捷入口已存在');
+  } catch (e) { toast('添加快捷入口失败：' + (e.message || '未知错误')); }
+});
+window.addEventListener('blur', cancelTagPinDrag);
+document.addEventListener('dragstart', e => { if (tagPinDrag?.active) e.preventDefault(); });
