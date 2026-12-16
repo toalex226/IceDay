@@ -393,7 +393,7 @@ function viewSettings() {
   </section>
     </div>
   </div>
-  <div class="settings-foot">IceDay v0.35 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
+  <div class="settings-foot">IceDay v0.36 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
   </div>`;
 }
 function openSortMenu() {

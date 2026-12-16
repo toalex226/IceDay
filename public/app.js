@@ -1,4 +1,4 @@
-/* IceDay v0.35 — 原生前端入口
+/* IceDay v0.36 — 原生前端入口
  * 应用入口（必须最后加载）：窗口尺寸事件、退出确认钩子、hashchange、滚动节流、悬浮导航与启动 bootstrap。
  * 各功能模块位于 public/js/，加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
