@@ -132,7 +132,7 @@ module.exports = async function handleComicsActions(req, res, u, body, rawBgUplo
   }
 
   if (p === '/api/bookmarks' && method === 'GET') {
-    return sendJson(res, 200, { items: bookmarksPayload() });
+    return sendJson(res, 200, { items: bookmarksPayload(true) });
   }
   if (p === '/api/bookmarks' && method === 'POST') {
     const reason = String(body.reason ?? '').trim().slice(0, 500);
@@ -142,7 +142,7 @@ module.exports = async function handleComicsActions(req, res, u, body, rawBgUplo
       if (!b) return sendJson(res, 404, { error: '书签不存在' });
       b.reason = reason; b.updatedAt = nowISO();
       store.save();
-      return sendJson(res, 200, { items: bookmarksPayload(), bookmark: b });
+      return sendJson(res, 200, { items: bookmarksPayload(true), bookmark: b });
     }
     const comicId = String(body.comicId || ''), page = Number(body.page);
     const c = store.comic(comicId);
@@ -156,14 +156,14 @@ module.exports = async function handleComicsActions(req, res, u, body, rawBgUplo
       store.bookmarks.push(b);
     }
     store.save();
-    return sendJson(res, 200, { items: bookmarksPayload(), bookmark: b });
+    return sendJson(res, 200, { items: bookmarksPayload(true), bookmark: b });
   }
   if (p === '/api/bookmarks' && method === 'DELETE') {
     const id = String(u.searchParams.get('id') || '');
     const before = store.bookmarks.length;
     store.data.bookmarks = store.bookmarks.filter(x => x.id !== id);
     if (store.bookmarks.length !== before) store.save();
-    return sendJson(res, 200, { items: bookmarksPayload(), removed: before - store.bookmarks.length });
+    return sendJson(res, 200, { items: bookmarksPayload(true), removed: before - store.bookmarks.length });
   }
 
   if (p === '/api/recycle' && method === 'GET') {

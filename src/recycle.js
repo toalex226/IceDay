@@ -117,7 +117,7 @@ function listRecycle() {
       id: c.id, title: c.title, code: c.code || '', folderName: c.folderName || '',
       recycledAt: c.recycledAt || '', recycledPath: dest, originalPath: c.path || '',
       folderExists, orphan: false, pageCount: c.pageCount || 0,
-      rating: c.rating || 0, reviews: (c.reviews || []).length
+      reviews: (c.reviews || []).length
     });
   }
   let dirs = [];
@@ -127,7 +127,7 @@ function listRecycle() {
     items.push({
       id: orphanId(e.name), title: e.name, code: '', folderName: e.name,
       recycledAt: '', recycledPath: path.join(DELETE_DIR, e.name), originalPath: '',
-      folderExists: true, orphan: true, pageCount: 0, rating: 0, reviews: 0
+      folderExists: true, orphan: true, pageCount: 0, reviews: 0
     });
   }
   items.sort((a, b) => (b.recycledAt || '').localeCompare(a.recycledAt || '') || naturalCompare(a.title, b.title));

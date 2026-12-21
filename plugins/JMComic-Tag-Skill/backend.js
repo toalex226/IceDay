@@ -1,10 +1,11 @@
 'use strict';
 
 /**
- * JMComic-Tag-Skill 后端：单部作品按禁漫号抓取元数据。
- * 仅当插件已安装且已加载时才会由 src/plugin-manager.js 调用；删除插件目录后这个接口自然消失。
+ * JMComic-Tag-Skill 后端：详情页单部抓取 + 批量 / 自动抓取编排入口。
+ * 仅当插件已安装且已加载时才会由 src/plugin-manager.js 调用；插件卸载后所有接口消失。
  */
 const store = require('../../src/store');
+const batch = require('./batch');
 const {
   applyFetched,
   displayTitleOf,
@@ -15,7 +16,7 @@ const {
   sendJson
 } = require('../../src/api-shared');
 
-async function handle(req, res, u, body) {
+async function handleSingle(req, res, u, body) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
   const m = p.match(/^\/api\/comics\/([^/]+)\/fetch-metadata$/);
@@ -68,4 +69,13 @@ async function handle(req, res, u, body) {
   return true;
 }
 
-module.exports = function create() { return { handle }; };
+module.exports = function create() {
+  const batchPlugin = batch();
+  return {
+    async handle(req, res, u, body) {
+      if (await handleSingle(req, res, u, body)) return true;
+      return batchPlugin.handle(req, res, u, body);
+    },
+    batchStatus: batchPlugin.batchStatus
+  };
+};

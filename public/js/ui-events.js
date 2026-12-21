@@ -36,7 +36,7 @@ document.addEventListener('click', async e => {
   }
   if (suppressClick) { suppressClick = false; return; }
   if (t.closest('.reader-menu') && !t.closest('button')) return;
-  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag]');
+  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-bmlayout],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag]');
   if (!btn) { closeMenus(); return; }
   const d = btn.dataset;
   if (btn.id === 'harmonyToggle') return toggleHarmony();
@@ -71,7 +71,6 @@ document.addEventListener('click', async e => {
   if (btn.id === 'detailPickDelete') return deletePickedTags();
   if (d.picktag) return toggleDetailPick(d.pickfield, d.picktag);
   if (btn.id === 'detailEditCancel') return cancelDetailEdit();
-  if (btn.id === 'coverWidthReset') return setDetailCoverWidth(0);
   if ('close' in d || btn.classList.contains('modal-close')) return closeModal();
   if (btn.id === 'editProfile') return openProfileEditor();
   if (btn.dataset.view === 'home') return navHome();
@@ -90,7 +89,7 @@ document.addEventListener('click', async e => {
   });
   if (d.delcollection) {
     const c = state.boot.collections.find(x => x.id === d.delcollection);
-    return askConfirm('删除收藏夹', `<div style="font-size:13px;color:#666;line-height:1.9">删除收藏夹「${esc(c?.name || '')}」后，其中的 ${c?.count || 0} 部作品会移回默认收藏夹，作品与评分书评都会保留。</div>`, '删除收藏夹').then(async yes => {
+    return askConfirm('删除收藏夹', `<div style="font-size:13px;color:#666;line-height:1.9">删除收藏夹「${esc(c?.name || '')}」后，其中的 ${c?.count || 0} 部作品会移回默认收藏夹，作品与书评都会保留。</div>`, '删除收藏夹').then(async yes => {
       if (!yes) return;
       try { const r = await api('/api/collections?id=' + encodeURIComponent(d.delcollection), { method: 'DELETE' }); state.boot.collections = r.collections; await bootstrap(); if (state.view === 'collection' && state.collectionId === d.delcollection) return go('favorites'); await render(); toast('收藏夹已删除'); }
       catch (e) { toast(e.message); }
@@ -122,8 +121,6 @@ document.addEventListener('click', async e => {
   if (btn.id === 'recReturnYes') { const rr = state.recReturn; if (rr) showRecDetail(rr.comicId); return; }
   if (btn.id === 'recReturnNo') return clearRecReturn();
   if (btn.id === 'failedRetryAll') return retryFailedItems();
-  if (btn.id === 'failedRestoreAll') return restoreFailedItems((state.failed?.items || []).map(c => c.id));
-  if (btn.id === 'failedSelect') return enterSelectMode('failed');
   if (btn.id === 'failedRestoreSel') return restoreFailedItems([...state.selected]);
   if (btn.id === 'failedRetrySel') return retryFailedItems([...state.selected]);
   if (btn.id === 'failedListBtn') return openFailedList();
@@ -149,6 +146,16 @@ document.addEventListener('click', async e => {
   if (d.bmread) return openBookmark(d.bmread);
   if (d.bmedit) return editBookmarkReason(d.bmedit);
   if (d.bmdel) return deleteBookmark(d.bmdel);
+  if (d.bmlayout) {
+    if (d.bmlayout !== bookmarkLayout()) {
+      try {
+        const r = await api('/api/settings', { method: 'POST', body: { bookmarkLayout: d.bmlayout } });
+        state.boot.settings = r.settings;
+      } catch (e) { toast('保存排布失败：' + e.message); return; }
+      state.page = 1; // 两种布局每页容量不同，切回第 1 页避免空页
+    }
+    return render();
+  }
   if (d.preset) return setReaderColor(d.preset);
   if (d.deltheme) {
     const r = await api('/api/reader-themes?id=' + encodeURIComponent(d.deltheme), { method: 'DELETE' });
@@ -196,7 +203,11 @@ document.addEventListener('click', async e => {
   if (btn.id === 'restoreAll') return restoreRecycle(state.recycle.items.filter(x => !x.orphan).map(x => x.id));
   if (btn.id === 'emptyRecycle') return purgeRecycle(null);
   if (d.sel) return toggleSelect(d.sel);
-  if (btn.id === 'selectBtn') return state.selectMode ? exitSelectMode() : enterSelectMode();
+  if (btn.id === 'selectBtn') {
+    if (state.selectMode) return exitSelectMode();
+    // 右上角「选择」按当前页面决定选择模式：失败库带「移出/重抓」，其余（含检视库）走通用模式
+    return enterSelectMode(isFailedFolder() ? 'failed' : 'delete');
+  }
   if (btn.id === 'exitSelect') return exitSelectMode();
   if (btn.id === 'selAll') {
     document.querySelectorAll('.card.selectable').forEach(el => state.selected.add(el.dataset.sel));
@@ -297,6 +308,13 @@ document.addEventListener('click', async e => {
   if (d.gotopage) return gotoPage(d.gotopage);
   if (btn.id === 'pageJumpBtn') return jumpToPage($('#pageJump').value);
   if (d.sort) { state.sort = d.sort; if (pagedView()) state.page = 1; closeMenus(); return render(); }
+  if (d.togglefolder) {
+    const enable = d.enable === '1';
+    const r = await api('/api/library/enabled', { method: 'POST', body: { path: d.togglefolder, enabled: enable } });
+    await bootstrap();
+    toast(r.enabled ? '已启用该书库，作品重新显示' : '已停用该书库，作品暂时隐藏（文件与设置都保留）');
+    return render();
+  }
   if (d.rmfolder) {
     if (!confirm('移除该书库及其中的漫画记录？本地文件不会被删除。')) return;
     const r = await api('/api/library/remove', { method: 'POST', body: { path: d.rmfolder } });
@@ -334,8 +352,8 @@ document.addEventListener('click', async e => {
   if (d.plugindelete) {
     const p = pluginById(d.plugindelete);
     if (!p || !p.installed) return toast('插件包未安装');
-    const extraNote = p.id === 'extra-fetch'
-      ? '以后想恢复，可重新从插件地址下载安装。'
+    const extraNote = ['JMComic-Tag-Skill', 'harmony-mode'].includes(p.id)
+      ? '以后想恢复，可在「可在线安装」里重新下载安装。'
       : '删除后相关设置与功能会一起消失，如需恢复需把插件包重新放回 plugins 目录。';
     const yes = await askConfirm('删除插件包', `<div style="font-size:13px;color:#666;line-height:1.9">将删除「${esc(p.name)}」插件包及其全部文件，<b>删除后无法还原</b>。${esc(extraNote)}<br>确定要删除吗？</div>`, '确认删除');
     if (!yes) return;
@@ -428,7 +446,7 @@ document.addEventListener('click', async e => {
     }
   }
   if (btn.id === 'sortBtn') return openSortMenu();
-  if (btn.id === 'reroll') { state.randomPoolIds = (await api('/api/comics?sort=random')).items.filter(c => !c.lost).slice(0, homeRandomCount()).map(c => c.id); return render(); }
+  if (btn.id === 'reroll') return rerollHomeRandom();
   // 首页「最近添加」：按入库次序每次多显示两行；只追加新卡片，不重建整页。
   if (btn.id === 'homeMore') return appendHomeRecent();
   // 相似推荐「换一批」：推进批号重抽权重，重新渲染详情（同一个作品复用候选池，不重新请求）。
@@ -523,27 +541,31 @@ document.addEventListener('click', async e => {
     const historyLimit = clampHistoryLimit($('#setHistoryLimit')?.value);
     const jmUser = $('#setJmUser') ? $('#setJmUser').value.trim() : '';
     const jmPass = $('#setJmPass') ? $('#setJmPass').value : '';
-    const harmonyDefaultOn = $('#setHarmonyDefault') ? $('#setHarmonyDefault').checked : !!state.boot.settings.harmonyDefaultOn;
-    const harmonyExemptTags = String($('#harmonyExempt')?.value || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
+    // 和谐模式设置来自可选插件：插件未加载时字段不存在，不提交也不改动已保存的值。
+    const harmonyPlugin = window.IceDayHarmony;
+    const hasHarmonyUi = !!(harmonyPlugin && $('#setHarmonyDefault'));
+    const harmonyDefaultOn = hasHarmonyUi ? $('#setHarmonyDefault').checked : null;
+    const harmonyExemptTags = hasHarmonyUi ? String($('#harmonyExempt')?.value || '').split(/[,，]/).map(x => x.trim()).filter(Boolean) : null;
     // 自动抓取设置来自可选插件：没装插件时 DOM 不存在，保留原值，不要让保存按钮整页报错。
     const body = {
       onlineMetadata: $('#setOnline') ? $('#setOnline').checked : !!state.boot.settings.onlineMetadata,
       metadataBaseUrl: $('#setBase') ? $('#setBase').value.trim() : (state.boot.settings.metadataBaseUrl || ''),
       metadataSearchPath: $('#setPath') ? $('#setPath').value.trim() : (state.boot.settings.metadataSearchPath || ''),
       proxy: proxyVal,
-      browserFetch, historyLimit, jmUser, jmPass, harmonyDefaultOn, harmonyExemptTags
+      browserFetch, historyLimit, jmUser, jmPass
     };
+    if (hasHarmonyUi) { body.harmonyDefaultOn = harmonyDefaultOn; body.harmonyExemptTags = harmonyExemptTags; }
     // 压缩密码：留空表示不改动已保存的密码（后端不会下发原密码，无法回填输入框）
     if ($('#setZipPass') && $('#setZipPass').value.trim()) body.zipPass = $('#setZipPass').value;
     // 这个开关也会同步当前状态：若取消勾选等于退出已开启的和谐模式，按退出规则校验密码。
-    if (state.harmony && !harmonyDefaultOn && state.boot?.settings?.harmonyPassSet) {
-      const ok = await askHarmonyPass('退出和谐模式');
+    if (hasHarmonyUi && state.harmony && !harmonyDefaultOn && state.boot?.settings?.harmonyPassSet) {
+      const ok = await harmonyPlugin.askHarmonyPass('退出和谐模式');
       if (!ok) return;
     }
     await api('/api/settings', { method: 'POST', body });
     // 代理改动立即生效，不必重启客户端。
     try { await api('/api/proxy/apply', { method: 'POST', body: { proxy: proxyVal } }); } catch (_) {}
-    state.harmony = harmonyDefaultOn; applyHarmony(); // 设置页开关与顶栏开关是同一状态，双向同步
+    if (hasHarmonyUi) { state.harmony = harmonyDefaultOn; harmonyPlugin.applyHarmony(); } // 设置页开关与顶栏开关是同一状态
     await bootstrap(true); return toast('设置已保存，网络代理已同步');
   }
   if (btn.id === 'cropResetBtn') return resetCropSettings();
@@ -592,7 +614,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'purgeLostBtn') {
     const n = state.boot?.stats?.lost ?? 0;
     if (!n) return toast('当前没有失联作品');
-    const ok = await askConfirm('清理失联记录', `将永久移除 <b>${n}</b> 部失联作品的记录（评分、书评、收藏、进度一并删除）。本地文件夹已不存在，此操作不可撤销。`, '确认清理');
+    const ok = await askConfirm('清理失联记录', `将永久移除 <b>${n}</b> 部失联作品的记录（书评、收藏、进度一并删除）。本地文件夹已不存在，此操作不可撤销。`, '确认清理');
     if (!ok) return;
     try {
       const r = await api('/api/comics/purge-lost', { method: 'POST', body: { all: true } });

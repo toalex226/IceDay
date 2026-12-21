@@ -138,6 +138,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     const archiveRuns = [];
     for (const f of store.folders) {
       if (f.isDuplicates || f.isFailed) continue;
+      if (!store.isFolderEnabled(f)) continue; // 停用的书库不扫描、不解压，作品记录原样保留
       const list = archive.listArchives(f.path);
       for (const a of list) {
         try { archiveRuns.push(await importArchive(a, f.path, settings, true)); }
@@ -212,6 +213,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
     for (const f of store.folders) {
       if (f.isDuplicates || f.isFailed) continue; // 检视库/失败库由自身逻辑管理，不参与普通书库刷新
+      if (!store.isFolderEnabled(f)) continue; // 停用的书库不扫描：既不新增作品，也不把里面的作品误标失联
       const root = f.path;
       const rootKey = pathKey(root) + '/';
       const { entries, errors } = scanRoot(root, {

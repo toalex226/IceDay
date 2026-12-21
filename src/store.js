@@ -38,9 +38,11 @@ const DEFAULT = () => ({
     topBgEdge: 'blur', topBgEdgeColor: '#1f2937', topBgEdgeBlur: 48,
     readerBg: '#1c1c1c', readerBgEnabled: false, readerThemeId: '', autoReadInterval: 5,
     autoReadHotkey: 'Ctrl+Shift+KeyA', defaultHabitId: DEFAULT_HABIT_ID, bookMode: false,
+    bookmarkLayout: 'grid', // 书签页排布：grid=大封面卡片墙 / list=紧凑列表
     // 通用快捷键面板（hotkeyAutoRead 故意不设默认值：老数据靠 autoReadHotkey 兼容，
     // 字段不存在与用户主动清除成空串是两种不同状态，见 actionKey()）。
     hotkeyImportMeta: 'Ctrl+Shift+KeyV', hotkeyFetchMeta: 'Ctrl+Shift+KeyF',
+    hotkeyHarmonyToggle: 'Ctrl+Shift+KeyH', hotkeyScreenLock: 'Ctrl+Shift+KeyL',
     hotkeyFullscreen: 'F11', hotkeyBack: 'Alt+ArrowLeft',
     // 抓取相关开关：browserFetch=直连被反爬拦住时借抓取窗口。
     // 禁漫账号：填了就以登录态抓取（登录后能看到未登录隐藏的标签/人物/原作），
@@ -173,7 +175,7 @@ class Store {
       const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
       const d = Object.assign(DEFAULT(), raw);
       d.settings = Object.assign(DEFAULT().settings, raw.settings || {});
-      // 旧 extra-fetch 前端曾把模板占位符直接当 input value，保存设置后会把站点地址/搜索模板/代理/禁漫账号
+      // 旧抓取插件前端曾把模板占位符直接当 input value，保存设置后会把站点地址/搜索模板/代理/禁漫账号
       // 写成字面量（例如 ${...}）。只识别这四条精确的旧占位符，修好后空串会回落到程序内默认值。
       {
         const bad = {
@@ -695,9 +697,41 @@ class Store {
 
   addFolder(p) {
     if (!this.data.folders.some(f => f.path.toLowerCase() === p.toLowerCase())) {
-      this.data.folders.push({ path: p, addedAt: nowISO() });
+      this.data.folders.push({ path: p, addedAt: nowISO(), enabled: true });
       this.save();
     }
+  }
+
+  /**
+   * 书库是否参与展示。enabled 缺省视为 true（兼容旧数据，不重写 library.json）。
+   * 停用的书库只从「显示层」屏蔽，作品记录、标签、评分一概保留，随时可重新启用。
+   */
+  isFolderEnabled(f) {
+    return !f || f.enabled !== false;
+  }
+
+  /** 作品是否落在某个已停用的书库下（Windows 大小写不敏感，兼容 / 与 \）。 */
+  comicInDisabledFolder(c) {
+    const disabled = this.data.folders.filter(f => f.enabled === false);
+    if (!disabled.length) return false;
+    const p = String(c.folderRoot || path.dirname(c.path || '') || '').toLowerCase();
+    const cp = String(c.path || '').toLowerCase();
+    return disabled.some(f => {
+      const r = String(f.path || '').toLowerCase();
+      if (!r) return false;
+      const hit = x => x === r || x.startsWith(r + path.sep) || x.startsWith(r + '/');
+      return hit(p) || hit(cp);
+    });
+  }
+
+  /** 启用 / 停用书库。检视库等由程序管理的库不允许停用。 */
+  setFolderEnabled(p, enabled) {
+    const f = this.folderByPath(p);
+    if (!f) throw new Error('书库不存在');
+    if (f.isDuplicates || f.isFailed) throw new Error('该库由程序管理，不能停用');
+    f.enabled = enabled === false ? false : true;
+    this.save(); // _rev++ → visible/query/facets/stats/boot 缓存一并失效
+    return f;
   }
 
   /**
@@ -868,6 +902,7 @@ class Store {
     const buckets = { tags: new Map(), authors: new Map(), characters: new Map(), works: new Map() };
     for (const c of this.data.comics) {
       if (c.lost || c.inBundleId || c.inFailed) continue; // 失联/合集成员/失败件不计入标签云
+      if (this.comicInDisabledFolder(c)) continue; // 已停用书库的作品不计入标签云
       // 合集的标签是成员并集，标签云与筛选要按继承后的结果计数。
       const cc = this.withBundleTags(c);
       for (const field of Object.keys(buckets)) {
@@ -892,25 +927,24 @@ class Store {
   /** 统计聚合：多次 reduce/filter 合并为一次遍历，按版本号缓存。recycleCount 由调用层实时覆盖。 */
   stats(deleteDir) {
     if (this._statsCache && this._statsRev === this._rev) return this._statsCache;
-    let comics = 0, pages = 0, favorites = 0, lost = 0, reviews = 0, rated = 0;
+    let comics = 0, pages = 0, favorites = 0, lost = 0, reviews = 0;
     for (const c of this.data.comics) {
-      // 失联作品已从磁盘消失且默认隐藏：只单独计入 lost，绝不进入作品数/页数/收藏/评分等统计。
+      if (this.comicInDisabledFolder(c)) continue; // 已停用书库的作品完全屏蔽，不计入任何统计
+      // 失联作品已从磁盘消失且默认隐藏：只单独计入 lost，绝不进入作品数/页数/收藏等统计。
       // 有 recycledPath 的是真回收站条目，不算失联（回收站数量由 listRecycle 单独提供）。
       if (c.lost) { if (!c.recycledPath) lost++; continue; }
-      if (c.inBundleId) continue; // 合集成员已整合成一部，不重复计入作品/页数/收藏/评分
+      if (c.inBundleId) continue; // 合集成员已整合成一部，不重复计入作品/页数/收藏
       if (c.inFailed) continue;   // 抓取失败件只挂在失败栏，不算书库里的可见作品
       comics++;
       pages += c.pageCount || 0;
       if (c.favorite) favorites++;
-      // 只有已发表书评的评分才算数（点与未发表的临时评分不进入统计）
-      if (c.rating > 0 && (c.reviews || []).length) rated++;
       reviews += (c.reviews || []).length;
     }
     let missingFolders = 0;
     for (const f of this.data.folders) if (!fs.existsSync(f.path)) missingFolders++;
     this._statsCache = {
       comics, pages, favorites, lost, missingFolders,
-      bookmarks: this.data.bookmarks.length, deleteDir, reviews, rated
+      bookmarks: this.data.bookmarks.length, deleteDir, reviews
     };
     this._statsRev = this._rev;
     return this._statsCache;

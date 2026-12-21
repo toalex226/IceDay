@@ -170,6 +170,11 @@ module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
       if (c && !/^#[0-9a-f]{6}$/.test(c)) return sendJson(res, 400, { error: '导航栏文字颜色无效' });
       body.navTextColor = c;
     }
+    // 书签页排布：grid=大封面＋醒目评论的卡片墙；list=原来的紧凑行。
+    if ('bookmarkLayout' in body) {
+      if (!['grid', 'list'].includes(body.bookmarkLayout)) return sendJson(res, 400, { error: '书签排布方式无效' });
+      body.bookmarkLayout = String(body.bookmarkLayout);
+    }
     Object.assign(store.settings, body);
     store.save();
     return sendJson(res, 200, { settings: publicSettings() });

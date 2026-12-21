@@ -24,7 +24,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
   const method = req.method.toUpperCase();
 
 
-  const action = p.match(/^\/api\/comics\/([^/]+)\/(rate|review|favorite|like|meta|bundleMeta|progress|visit|cover|refresh|shelfTag|habit)$/);
+  const action = p.match(/^\/api\/comics\/([^/]+)\/(review|favorite|like|meta|bundleMeta|progress|visit|cover|refresh|shelfTag|habit)$/);
   if (action && method === 'POST') {
     const c = store.comic(decodeURIComponent(action[1]));
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
@@ -149,9 +149,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       store.saveSoon();
       return sendJson(res, 200, { ok: true, progress: c.progress });
     }
-    if (what === 'rate') {
-      c.rating = Math.max(0, Math.min(5, Number(body.score) || 0));
-    } else if (what === 'review') {
+    if (what === 'review') {
       const text = String(body.text || '').trim();
       if (!text) return sendJson(res, 400, { error: '书评不能为空' });
       c.reviews = c.reviews || [];
@@ -162,10 +160,8 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
         existing.text = text;
         existing.updatedAt = nowISO();
       } else {
-        // 前端已去掉星级：新书评不再继承旧评分，score 缺省为 0。
-        c.reviews.unshift({ id: idFrom(nowISO() + Math.random()), text, score: Math.max(0, Math.min(5, Number(body.score) || 0)), createdAt: nowISO() });
+        c.reviews.unshift({ id: idFrom(nowISO() + Math.random()), text, createdAt: nowISO() });
       }
-      if (body.score) c.rating = Math.max(0, Math.min(5, Number(body.score)));
     } else if (what === 'favorite') {
       const on = body.value === undefined ? !c.favorite : !!body.value;
       if (on && c.lost) return sendJson(res, 400, { error: '失联作品无法收藏' });
@@ -240,9 +236,6 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
     const c = store.comic(decodeURIComponent(delReview[1]));
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
     c.reviews = (c.reviews || []).filter(r => r.id !== delReview[2]);
-    // 评分依附于已发表的书评：删掉最后一条书评就把分数清零，
-    // 否则作品会顶着旧分数继续出现在首页「推荐高分作品」里。
-    c.rating = c.reviews.length ? Math.max(0, ...c.reviews.map(r => Number(r.score) || 0)) : 0;
     store.upsertComic(c);
     return sendJson(res, 200, publicComic(c, true));
   }

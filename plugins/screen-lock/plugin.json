@@ -1,0 +1,9 @@
+{
+  "id": "screen-lock",
+  "name": "锁屏",
+  "version": "1.0.0",
+  "description": "可选插件：顶栏立即锁屏、4–12 位数字密码解锁、启动时自动锁屏与无操作自动锁屏。",
+  "backend": "backend.js",
+  "frontend": "frontend.js",
+  "builtin": true
+}

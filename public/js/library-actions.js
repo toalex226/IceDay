@@ -101,7 +101,7 @@ function askDuplicateMove(items) {
       <span class="dup-main"><b>${esc(it.title)}</b>${it.code ? ` <span class="dup-code">${esc(it.code)}</span>` : ''}
         <span class="hint" style="margin:0">${esc(it.reason)} · 与「${esc(it.matchTitle || '已收录作品')}」重复${it.pageCount ? ` · ${it.pageCount} 页` : ''}</span>
         <span class="dup-path">${esc(it.path)}</span></span></label>`).join('');
-    const body = `<div class="hint" style="margin:0 0 10px">检测到以下 <b>${items.length}</b> 个重复文件夹（名称或禁漫号与已收录作品相同）。勾选确认后会把它们<b>移动到项目内 duplicates/ 目录</b>，方便你集中检视；正主作品与其评分书评不受影响。</div>
+    const body = `<div class="hint" style="margin:0 0 10px">检测到以下 <b>${items.length}</b> 个重复文件夹（名称或禁漫号与已收录作品相同）。勾选确认后会把它们<b>移动到项目内 duplicates/ 目录</b>，方便你集中检视；正主作品与其书评不受影响。</div>
       <div class="dup-list">${rows}</div>
       <label class="dup-all"><input type="checkbox" id="dupAll" checked> 全选</label>`;
     const foot = `<span class="spacer"></span><button class="btn" id="dupMoveCancel">稍后处理</button><button class="btn primary" id="dupMoveOk">移入选中的文件夹</button>`;
@@ -136,9 +136,9 @@ function askRemove(ids) {
     const lost = ids.filter(isLost);
     let body = `<div class="rm-list">`;
     if (favs.length) body += `<div><b>收藏作品 ${favs.length} 部</b>：${namesOf(favs)}<br><span class="hint" style="margin:0">可选「仅取消收藏」，本地文件夹与全部数据不变</span></div>`;
-    if (others.length) body += `<div><b>其他作品 ${others.length} 部</b>：${namesOf(others)}<br><span class="hint" style="margin:0">一律移入回收站，保留评分书评并标记「关联漫画已失联」</span></div>`;
+    if (others.length) body += `<div><b>其他作品 ${others.length} 部</b>：${namesOf(others)}<br><span class="hint" style="margin:0">一律移入回收站，保留书评并标记「关联漫画已失联」</span></div>`;
     if (lost.length) body += `<div><b>失联作品 ${lost.length} 部</b>：${namesOf(lost)}<br><span class="hint" style="margin:0">本地文件夹已不存在（书库缺失），将直接移除记录，不进回收站</span></div>`;
-    body += `</div><div class="hint">移入回收站会把漫画文件夹移到 <b>delete/</b>，评分、书评、标签与阅读记录都会保留；作品本身不再可阅读。失联作品只移除软件内的记录，不碰磁盘。${RECYCLE_HINT}</div>`;
+    body += `</div><div class="hint">移入回收站会把漫画文件夹移到 <b>delete/</b>，书评、标签与阅读记录都会保留；作品本身不再可阅读。失联作品只移除软件内的记录，不碰磁盘。${RECYCLE_HINT}</div>`;
     const okLabel = favs.length ? '全部移入回收站' : (others.length ? `移入回收站 (${others.length})` : `移除记录 (${lost.length})`);
     const foot = `<span class="spacer"></span><button class="btn" id="delCancel">取消</button>` +
       (favs.length ? `<button class="btn primary" id="delUnfav">仅取消收藏</button>` : '') +
@@ -173,7 +173,7 @@ async function applyRemove(ids, action) {
   if (moved || unfavorited || purged || failed.length) {
     const parts = [];
     if (unfavorited) parts.push(`已取消收藏 <b>${unfavorited}</b> 部`);
-    if (moved) parts.push(`已移入回收站 <b>${moved}</b> 部，评分与书评保留`);
+    if (moved) parts.push(`已移入回收站 <b>${moved}</b> 部，书评保留`);
     if (purged) parts.push(`已移除失联记录 <b>${purged}</b> 部（本地文件夹已不存在，未改动磁盘）`);
     if (failed.length) parts.push(`<span style="color:#d9534f">${failed.length} 部失败：${esc(failed.map(f => f.title + '(' + f.error + ')').join('；'))}</span>`);
     modal('操作完成', `<div class="hint" style="margin:0 0 8px;font-size:13px">${parts.join('<br>')}</div>` +
@@ -427,7 +427,7 @@ async function saveBundle() {
 async function dissolveCurrentBundle() {
   const c = state.detail;
   if (!c?.isBundle) return;
-  const yes = await askConfirm('解散合集', `<div style="font-size:13px;color:#666;line-height:1.9">解散「${esc(c.title)}」后，其中 ${c.bundleItems?.length || 0} 部作品会全部回到书库，可正常单独阅读。<br><b>不会删除任何作品或本地文件夹</b>；合集本身的评分书评会一并移除。</div>`, '解散合集');
+  const yes = await askConfirm('解散合集', `<div style="font-size:13px;color:#666;line-height:1.9">解散「${esc(c.title)}」后，其中 ${c.bundleItems?.length || 0} 部作品会全部回到书库，可正常单独阅读。<br><b>不会删除任何作品或本地文件夹</b>；合集本身的书评会一并移除。</div>`, '解散合集');
   if (!yes) return;
   try {
     const r = await api('/api/bundles/dissolve', { method: 'POST', body: { id: c.id } });

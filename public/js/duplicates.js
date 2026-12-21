@@ -61,7 +61,7 @@ async function showDupCompare(id) {
     const body = `<div class="hint" style="margin:0 0 12px">系统判定理由：<b>${esc(d.reason)}</b>。<br>
       这是两个<b>独立的文件夹</b>：正主仍留在原书库，另一份是被<b>移动</b>（不是复制）到检视库的实体文件，不额外占用图片副本。<br>${diff}<br>
       拿不准时点「预览内容」<b>并排看两边的实际页面</b>；作品名贴错了可点「编辑信息」用禁漫号抓取正确名字，改动会同步到磁盘文件夹名。<br>
-      <b>方向不对也能反过来：</b>如果<b>正主才是坏的那份</b>，点「改用它」→ 正主进回收站，这份回到正主在书库里的位置，评分 / 书评 / 进度 / 书签一并迁过来。</div>
+      <b>方向不对也能反过来：</b>如果<b>正主才是坏的那份</b>，点「改用它」→ 正主进回收站，这份回到正主在书库里的位置，书评 / 进度 / 书签一并迁过来。</div>
       <div class="cmp-wrap">${side(k, '保留')}${side(it, '待确认')}</div>`;
     const done = () => { pendingConfirm = null; closeModal(); };
     // 正主已失联/不存在：这份是唯一实体，根本不是重复。不弹判重框、不给删除/改用它按钮，
@@ -69,7 +69,7 @@ async function showDupCompare(id) {
     if (!k.exists) {
       const aloneBody = `<div class="hint" style="margin:0 0 12px;line-height:1.9">
         原正主已<b>失联或不存在</b>，检视库里的这份「${esc(it.title || d.item.title || '')}」已经是<b>唯一的实体</b>，不再构成重复，无需比对判定。<br>
-        请把它<b>移回原书库</b>正常阅读；移回后即从检视库移除，评分 / 书评 / 阅读进度都会保留。</div>
+        请把它<b>移回原书库</b>正常阅读；移回后即从检视库移除，书评 / 阅读进度都会保留。</div>
         <div class="cmp-wrap">${side(k, '正主（已失联）')}${side(it, '唯一实体')}</div>`;
       const aloneFoot = `<span class="spacer"></span><button class="btn" data-close>关闭</button><button class="btn primary" id="cmpRestore">移回原书库</button>`;
       modal('正主已失联 · 唯一实体', aloneBody, aloneFoot);
@@ -311,7 +311,7 @@ async function replaceDupItem(id) {
     `<div style="font-size:13px;color:#666;line-height:1.9">确认<b>正主才是坏的那份</b>？<br>
      · 正主的文件夹移入<b>回收站</b>（可在回收站还原或彻底删除）<br>
      · 检视库这份移到正主原来在书库里的位置，并从检视库移出<br>
-     · 正主的评分 / 书评 / 收藏 / 阅读进度 / 书签会一起迁到留下来的这份</div>`, '改用它');
+     · 正主的书评 / 收藏 / 阅读进度 / 书签会一起迁到留下来的这份</div>`, '改用它');
   if (!yes) return;
   try {
     const r = await api('/api/duplicates/replace', { method: 'POST', body: { id } });
@@ -329,7 +329,7 @@ async function deleteDupItem(id) {
   const tip = noEntity
     ? '这条记录<b>没有对应的本地文件夹</b>（纯影子记录），删除只会移除软件内这条记录，<b>不改动磁盘</b>。'
     : gone
-      ? '原正主已失联，这份已是<b>唯一实体</b>。删除后文件夹会移入<b>回收站</b>（可还原或彻底删除），评分 / 书评保留。'
+      ? '原正主已失联，这份已是<b>唯一实体</b>。删除后文件夹会移入<b>回收站</b>（可还原或彻底删除），书评保留。'
       : '确认这是重复作品？检视库里的这份实体文件夹会移入<b>回收站</b>（可在回收站还原或彻底删除），并从检视库移除。<b>留在原书库的正主不受影响</b>。';
   const yes = await askConfirm('删除检视库作品',
     `<div style="font-size:13px;color:#666;line-height:1.9">要删除「${esc(c?.title || '')}」吗？<br>${tip}</div>`,
@@ -352,7 +352,7 @@ function viewRecycle() {
       it.code ? '禁漫号 ' + it.code : '',
       it.recycledAt ? '移入 ' + it.recycledAt.slice(0, 10) : '',
       it.orphan ? 'delete/ 中的文件夹（无作品记录）'
-        : [it.pageCount + ' 页', it.rating ? '评分 ' + it.rating : '', it.reviews ? it.reviews + ' 条书评' : ''].filter(Boolean).join(' · '),
+        : [it.pageCount + ' 页', it.reviews ? it.reviews + ' 条书评' : ''].filter(Boolean).join(' · '),
       it.originalPath ? '原位置 ' + it.originalPath : ''
     ].filter(Boolean).join(' · ');
     return `<div class="recycle-row">
@@ -366,32 +366,80 @@ function viewRecycle() {
   const body = items.length ? `<div class="recycle-list">${rows}</div>`
     : '<div class="empty"><span class="big">◫</span>回收站是空的<br>删除作品时，本地文件夹会移到这里</div>';
   return `<div class="page-head"><h1>回收站</h1><span class="sub">${r.count} 个条目 · 文件夹位于 delete/ · 每页最多 ${cap} 条</span></div>
-    <div class="recycle-bar"><span>移入回收站的作品仍保留书名、评分与书评；「还原」放回原书库，「彻底删除」或「清空回收站」会真正删掉文件夹和记录，释放磁盘空间。</span>
+    <div class="recycle-bar"><span>移入回收站的作品仍保留书名与书评；「还原」放回原书库，「彻底删除」或「清空回收站」会真正删掉文件夹和记录，释放磁盘空间。</span>
       <span class="spacer"></span>
       <button class="btn small" id="restoreAll" ${r.items.some(x => !x.orphan) ? '' : 'disabled'}>全部还原</button>
       <button class="btn small danger-solid" id="emptyRecycle" ${r.count ? '' : 'disabled'}>清空回收站</button></div>${body}${pager()}`;
 }
+/** 书签每页容量：网格卡片更高，按每行列数 × 2 行；列表沿用普通整行容量。 */
+function bookmarkCapacity() {
+  return bookmarkLayout() === 'grid' ? Math.max(1, pageCols()) * 2 : pageCapacity();
+}
 function viewBookmarks() {
-  const all = state.bookmarks?.items || [], cap = pageCapacity();
+  const all = state.bookmarks?.items || [];
+  const layout = bookmarkLayout();
+  const cap = bookmarkCapacity();
   const items = all.slice((state.page - 1) * cap, state.page * cap);
   const comics = new Set(all.map(x => x.comicId)).size;
-  const rows = items.map(b => {
+  const switcher = `<div class="bm-toolbar">
+    <div class="hint" style="margin:0">显示收藏的那一页 · 点图片或「阅读」直达该页 · 书签只记录页码与原因，不改动漫画文件</div>
+    <div class="bm-layout-switch" role="group" aria-label="书签排布方式">
+      <button class="bm-layout-btn ${layout === 'grid' ? 'active' : ''}" data-bmlayout="grid" title="大封面卡片墙">▦ 卡片</button>
+      <button class="bm-layout-btn ${layout === 'list' ? 'active' : ''}" data-bmlayout="list" title="紧凑列表">☰ 列表</button>
+    </div></div>`;
+  if (!items.length) {
+    return `<div class="page-head"><h1>书签</h1><span class="sub">${all.length} 个书签 · ${comics} 部作品</span></div>
+      ${switcher}<div class="empty"><span class="big">◫</span>还没有书签<br>阅读时点顶栏「书签」，可为当前页添加书签并写下原因</div>`;
+  }
+  const cards = items.map(b => {
     const c = b.comic;
-    const thumb = c?.coverUrl ? `<img src="${c.coverUrl}" alt="">` : `<div class="bm-none">${c?.lost ? '关联漫画<br>已失联' : '无封面'}</div>`;
+    const canRead = !!(c && !c.lost);
+    const img = b.pageUrl || c?.coverUrl;
+    const cover = img
+      ? `<img src="${img}" alt="" loading="lazy">`
+      : `<div class="bm-cover-none">${c?.lost ? '已失联' : '该页无图'}</div>`;
     const title = c ? esc(c.title) : '作品记录已移除';
+    const reason = b.reason ? esc(b.reason)
+      : '<span class="bm-quote-empty">未填写原因 · 点「写想法」补充</span>';
+    const meta = `${esc((b.createdAt || '').slice(0, 10))}${b.updatedAt ? ' · 编辑于 ' + esc(b.updatedAt.slice(0, 10)) : ''}${c ? ' · 共 ' + c.pageCount + ' 页' : ''}`;
+    return `<article class="bm-card">
+      <div class="bm-cover ${canRead ? 'bm-cover-read' : ''}" data-bmread="${esc(b.id)}" ${canRead ? '' : 'aria-disabled="true"'}>
+        ${cover}<span class="bm-page-tag">第 ${b.page + 1} 页</span>
+        ${c?.lost ? '<span class="bm-cover-lost">关联漫画已失联</span>' : ''}
+      </div>
+      <div class="bm-card-body">
+        <div class="bm-card-title ${canRead ? 'bm-title-read' : ''}" data-bmread="${esc(b.id)}" ${canRead ? '' : 'aria-disabled="true"'}>${title}</div>
+        <blockquote class="bm-quote">${reason}</blockquote>
+        <div class="bm-card-meta">${meta}</div>
+        <div class="bm-card-actions">
+          <button class="btn small primary" data-bmread="${esc(b.id)}" ${canRead ? '' : 'disabled'}>阅读</button>
+          <button class="btn small" data-bmedit="${esc(b.id)}">写想法</button>
+          <button class="btn small danger" data-bmdel="${esc(b.id)}">删除</button>
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+  const rows = items.map(b => {
+    const c = b.comic, canRead = !!(c && !c.lost);
+    const listImg = b.pageUrl || c?.coverUrl;
+    const thumb = listImg ? `<img src="${listImg}" alt="" loading="lazy">` : `<div class="bm-none">${c?.lost ? '关联漫画<br>已失联' : '该页无图'}</div>`;
     return `<div class="bm-row"><div class="bm-thumb">${thumb}</div>
-      <div class="bm-info"><div class="bm-title">${title}<span class="bm-page-badge">第 ${b.page + 1} 页</span></div>
+      <div class="bm-info"><div class="bm-title">${c ? esc(c.title) : '作品记录已移除'}<span class="bm-page-badge">第 ${b.page + 1} 页</span></div>
         <div class="bm-reason ${b.reason ? '' : 'none'}">${b.reason ? esc(b.reason) : '未填写原因'}</div>
         <div class="bm-meta">${esc((b.createdAt || '').slice(0, 10))}${b.updatedAt ? ' · 编辑于 ' + esc(b.updatedAt.slice(0, 10)) : ''}${c ? ' · 共 ' + c.pageCount + ' 页' : ''}</div>
         ${c?.lost ? '<div class="bm-lost">关联漫画已失联，可在回收站还原后继续阅读</div>' : ''}</div>
-      <button class="btn small primary" data-bmread="${esc(b.id)}" ${!c || c.lost ? 'disabled' : ''}>阅读</button>
-      <button class="btn small" data-bmedit="${esc(b.id)}">编辑原因</button>
+      <button class="btn small primary" data-bmread="${esc(b.id)}" ${canRead ? '' : 'disabled'}>阅读</button>
+      <button class="btn small" data-bmedit="${esc(b.id)}">写想法</button>
       <button class="btn small danger" data-bmdel="${esc(b.id)}">删除</button></div>`;
   }).join('');
-  const body = items.length ? `<div class="bookmark-list">${rows}</div>`
-    : '<div class="empty"><span class="big">◫</span>还没有书签<br>阅读时点顶栏「书签」，可为当前页添加书签并写下原因</div>';
+  const body = `<div class="bm-grid ${layout === 'grid' ? '' : 'bm-grid-hidden'}">${cards}</div>
+    <div class="bookmark-list ${layout === 'list' ? '' : 'bm-list-hidden'}">${rows}</div>`;
   return `<div class="page-head"><h1>书签</h1><span class="sub">${all.length} 个书签 · ${comics} 部作品 · 每页最多 ${cap} 条</span></div>
-    <div class="hint" style="margin:0 0 14px">点「阅读」会直接跳到对应页；书签只记录页码与原因，不会改动漫画文件。</div>${body}${pager()}`;
+    ${switcher}${body}${pager()}`;
+}
+/** 当前书签排布：grid（默认）/ list。 */
+function bookmarkLayout() {
+  return state.boot?.settings?.bookmarkLayout === 'list' ? 'list' : 'grid';
 }
 function openBookmark(id) {
   const b = (state.bookmarks?.items || []).find(x => x.id === id);

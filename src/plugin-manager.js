@@ -14,17 +14,30 @@ const { execFile } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const PLUGINS_DIR = path.join(ROOT, 'plugins');
 const STATE_FILE = path.join(ROOT, 'data', 'plugin-state.json');
-const EXTRA_ID = 'extra-fetch';
-const PLUGIN_DIR = path.join(PLUGINS_DIR, EXTRA_ID);
-const DOWNLOAD_URL = 'https://raw.githubusercontent.com/toalex226/IceDay/main/plugins/extra-fetch.zip';
+const PLUGIN_ID = 'JMComic-Tag-Skill';
+const HARMONY_ID = 'harmony-mode';
+const SCREEN_LOCK_ID = 'screen-lock';
+const PLUGIN_DIR = path.join(PLUGINS_DIR, PLUGIN_ID);
+const DOWNLOAD_BASE = 'https://raw.githubusercontent.com/toalex226/IceDay/main/plugins/';
+const DOWNLOAD_URL = DOWNLOAD_BASE + PLUGIN_ID + '.zip';
 const DOWNLOAD_TIMEOUT = 30000;
 const MAX_ZIP = 20 * 1024 * 1024;
 
 const KNOWN = {
-  [EXTRA_ID]: {
-    name: '批量 / 自动抓取插件',
-    description: '可选插件：批量抓取元数据、自动抓取设置、抓取窗口与失败库重抓。',
+  [PLUGIN_ID]: {
+    name: 'JMComic-Tag-Skill',
+    description: '禁漫号单部抓取，以及批量抓取、自动抓取设置、抓取窗口与失败库重抓。',
     downloadUrl: DOWNLOAD_URL
+  },
+  [HARMONY_ID]: {
+    name: '和谐模式',
+    description: '可选插件：和谐模式开关、数字密码与密保问答、豁免标签、封面与标题模糊。',
+    downloadUrl: DOWNLOAD_BASE + HARMONY_ID + '.zip'
+  },
+  [SCREEN_LOCK_ID]: {
+    name: '锁屏',
+    description: '可选插件：顶栏立即锁屏、4–12 位数字密码解锁、启动时自动锁屏与无操作自动锁屏。',
+    downloadUrl: DOWNLOAD_BASE + SCREEN_LOCK_ID + '.zip'
   }
 };
 
@@ -80,8 +93,8 @@ function scanInstalled() {
     if (m) out.push(m);
   }
   out.sort((a, b) => {
-    const ra = a.id === EXTRA_ID ? 0 : 1;
-    const rb = b.id === EXTRA_ID ? 0 : 1;
+    const ra = a.id === PLUGIN_ID ? 0 : 1;
+    const rb = b.id === PLUGIN_ID ? 0 : 1;
     return ra - rb || a.name.localeCompare(b.name, 'zh');
   });
   return out;
@@ -135,17 +148,26 @@ function entryStatus(manifest) {
   };
 }
 
+function knownId(id) {
+  const raw = String(id || '').trim();
+  if (!raw) return '';
+  if (KNOWN[raw]) return raw;
+  const low = raw.toLowerCase();
+  return Object.keys(KNOWN).find(k => k.toLowerCase() === low) || '';
+}
+
 function stubStatus(id) {
-  const known = KNOWN[id];
+  const key = knownId(id);
+  const known = KNOWN[key];
   if (!known) return null;
   return {
-    id,
+    id: key,
     name: known.name,
     version: '',
     description: known.description,
     installed: false,
     enabled: false,
-    path: id === EXTRA_ID ? PLUGIN_DIR : '',
+    path: path.join(PLUGINS_DIR, key),
     url: known.downloadUrl || '',
     backend: 'backend.js',
     frontend: 'frontend.js',
@@ -163,10 +185,10 @@ function available() {
   return Object.keys(KNOWN).filter(id => !installed.has(id)).map(stubStatus).filter(Boolean);
 }
 
-function status(id = EXTRA_ID) {
+function status(id = PLUGIN_ID) {
   const manifest = findInstalled(id);
   if (manifest) return entryStatus(manifest);
-  return stubStatus(String(id || EXTRA_ID).toLowerCase());
+  return stubStatus(id || PLUGIN_ID);
 }
 
 function setEnabled(id, enabled) {
@@ -198,7 +220,7 @@ function loadHandlerFor(manifest) {
   }
 }
 
-function handler(key = EXTRA_ID) {
+function handler(key = PLUGIN_ID) {
   const manifest = findInstalled(key);
   if (!manifest) return null;
   return loadHandlerFor(manifest);
@@ -252,13 +274,13 @@ function run(cmd, args) {
   });
 }
 
-async function download() {
+async function download(url = DOWNLOAD_URL) {
   const fn = getFetch();
   if (!fn) throw new Error('当前环境不支持网络下载');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), DOWNLOAD_TIMEOUT);
   try {
-    const res = await fn(DOWNLOAD_URL, { signal: ctrl.signal, redirect: 'follow' });
+    const res = await fn(url, { signal: ctrl.signal, redirect: 'follow' });
     if (!res || !res.ok) throw new Error(`下载失败：HTTP ${res ? res.status : '无响应'}`);
     const buf = Buffer.from(await res.arrayBuffer());
     if (!buf.length) throw new Error('插件包是空文件');
@@ -282,36 +304,39 @@ async function extract(zip, dest) {
   }
 }
 
-/** 当前只有 extra-fetch 支持从 GitHub 在线安装；其他插件直接以项目内目录形式存在。 */
-async function install(id = EXTRA_ID) {
-  if (String(id).toLowerCase() !== EXTRA_ID) throw new Error('该插件包不支持在线下载安装');
-  const before = status(EXTRA_ID);
+/** 在线安装已知插件包；每个插件下载到自己的目录，删除后可从插件管理重新下载。 */
+async function install(id = PLUGIN_ID) {
+  const key = knownId(id);
+  if (!key) throw new Error('该插件包不支持在线下载安装');
+  const known = KNOWN[key];
+  const before = status(key);
   if (before.installed) return { ...before, changed: false, message: '插件包已安装' };
   fs.mkdirSync(PLUGINS_DIR, { recursive: true });
-  const tmp = path.join(PLUGINS_DIR, `.extra-fetch-${Date.now()}.zip`);
+  const dest = path.join(PLUGINS_DIR, key);
+  const tmp = path.join(PLUGINS_DIR, `.${key}-${Date.now()}.zip`);
   try {
-    const buf = await download();
+    const buf = await download(known.downloadUrl);
     fs.writeFileSync(tmp, buf);
-    await extract(tmp, PLUGIN_DIR);
-    const m = readManifestAt(PLUGIN_DIR);
-    if (!m || m.id !== EXTRA_ID) throw new Error('插件包内容不完整：缺少 plugin.json 或 id 不符');
-    const state = { ...readState(), [EXTRA_ID]: true };
+    await extract(tmp, dest);
+    const m = readManifestAt(dest);
+    if (!m || m.id !== key) throw new Error('插件包内容不完整：缺少 plugin.json 或 id 不符');
+    const state = { ...readState(), [key]: true };
     writeState(state);
-    invalidate(EXTRA_ID);
-    return { ...entryStatus(m), changed: true, message: `已安装 ${m.name || EXTRA_ID} ${m.version || ''}`.trim() };
+    invalidate(key);
+    return { ...entryStatus(m), changed: true, message: `已安装 ${m.name || key} ${m.version || ''}`.trim() };
   } catch (e) {
     // 解压失败时不留半个插件目录，否则下次会误判成「已安装」。
-    try { fs.rmSync(PLUGIN_DIR, { recursive: true, force: true }); } catch (_) {}
+    try { fs.rmSync(dest, { recursive: true, force: true }); } catch (_) {}
     throw e;
   } finally {
     try { fs.unlinkSync(tmp); } catch (_) {}
   }
 }
 
-function uninstall(key = EXTRA_ID) {
+function uninstall(key = PLUGIN_ID) {
   const manifest = findInstalled(key);
   if (!manifest) {
-    const known = stubStatus(String(key || EXTRA_ID).toLowerCase());
+    const known = stubStatus(key || PLUGIN_ID);
     if (known) return { ...known, changed: false, message: '插件包未安装' };
     throw new Error('插件不存在或未安装');
   }

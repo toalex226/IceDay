@@ -28,6 +28,35 @@ function thumbPath(id) {
   return path.join(THUMBS_DIR, String(id).replace(/[^a-zA-Z0-9_-]/g, '_') + '.jpg');
 }
 
+/** 缩略图对应的源文件指纹（路径 + 大小 + 修改时间），用来判断缓存是否还跟得上封面。 */
+function thumbMetaPath(id) {
+  return path.join(THUMBS_DIR, String(id).replace(/[^a-zA-Z0-9_-]/g, '_') + '.meta');
+}
+function readThumbMeta(id) {
+  try { return JSON.parse(fs.readFileSync(thumbMetaPath(id), 'utf8')); } catch (_) { return null; }
+}
+function writeThumbMeta(id, src) {
+  try {
+    const st = fs.statSync(src);
+    ensureDir();
+    fs.writeFileSync(thumbMetaPath(id), JSON.stringify({
+      src: path.resolve(src), size: st.size, mtimeMs: Math.round(st.mtimeMs)
+    }));
+  } catch (_) { /* 写 meta 失败只影响下次校验，不影响封面显示 */ }
+}
+/** 缩略图缓存是否仍对应当前源封面。
+ *  用户可能在本地删掉/替换封面页：只看缩略图文件存在会永远返回旧图，
+ *  所以这里比对 meta 里的源路径 + 大小 + 修改时间。
+ *  没有 meta 的老缓存无法证明还对应这张封面（删了旧封面页后，新第一页的
+ *  文件时间可能比旧缩略图还早），一律判失效，等前端按当前封面重新回填。 */
+function thumbFresh(id, src) {
+  let sp;
+  try { fs.statSync(thumbPath(id)); sp = fs.statSync(src); } catch (_) { return false; }
+  const meta = readThumbMeta(id);
+  if (!meta || !meta.src) return false;
+  return path.resolve(meta.src) === path.resolve(src) && sp.size === meta.size && Math.round(sp.mtimeMs) === meta.mtimeMs;
+}
+
 function hasThumb(id) {
   if (!id) return false;
   try { return fs.existsSync(thumbPath(id)); } catch (_) { return false; }
@@ -45,7 +74,7 @@ function makeThumb(comic) {
   if (!ni) return false;
   const dst = thumbPath(comic.id);
   try {
-    if (fs.existsSync(dst)) return true;
+    if (fs.existsSync(dst) && thumbFresh(comic.id, comic.cover)) return true;
     if (!fs.existsSync(comic.cover)) return false;
     ensureDir();
     const img = ni.createFromPath(comic.cover);
@@ -54,6 +83,7 @@ function makeThumb(comic) {
     const buf = typeof small.toJPEG === 'function' ? small.toJPEG(74) : null;
     if (!buf || !buf.length) return false;
     fs.writeFileSync(dst, buf);
+    writeThumbMeta(comic.id, comic.cover);
     return true;
   } catch (_) { return false; }
 }
@@ -93,4 +123,4 @@ function queueThumbs(comics, urgent = false) {
   if (q.size) schedule();
 }
 
-module.exports = { THUMBS_DIR, thumbPath, hasThumb, thumbUrl, makeThumb, queueThumbs };
+module.exports = { THUMBS_DIR, thumbPath, hasThumb, thumbUrl, makeThumb, queueThumbs, thumbFresh, writeThumbMeta, readThumbMeta };

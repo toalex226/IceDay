@@ -378,7 +378,8 @@ async function refreshBatchStatus() {
 }
 function stopBatchPoll() { if (batchPollTimer) { clearInterval(batchPollTimer); batchPollTimer = null; } }
 async function pollBatchFetch() {
-  if (state.view !== 'settings') return stopBatchPoll();
+  // 批量抓取在后端独立跑，切到别的页面不该停轮询——否则看不到进度会误以为「抓取被中断」。
+  // 各 DOM 更新都做了空值判断，非设置页时只更新内存状态，切回来 paintBatchStatus 会补画。
   const s = await api('/api/metadata/batch-status').catch(() => null);
   if (!s) return;
   paintBatchStatus(s);
@@ -395,10 +396,10 @@ async function startBatchFetch() {
   try {
     const picked = $('#batchScope')?.value || 'pending';
     const scope = picked === 'failed' || picked === 'all' ? picked : 'pending';
-    // 登录是可选增强：预检在 VPN 不通时可能卡十几秒，先给状态栏一句即时反馈，
-    // 并说清「登不上也会照常抓」，别让用户以为「点了没反应 / 卡死了」。
+    // 登录预检已在后端改为后台预热、不再阻塞开跑；抓取本身会复用同一登录态。
+    // 这里只给一句即时反馈，轮询会很快接上真实进度。
     const st = $('#batchStatus');
-    if (st) st.innerHTML = '<span style="color:#b26a00">正在检查禁漫登录态…（可选，登不上也会照常匿名抓取；网络慢时可能要十几秒）</span>';
+    if (st) st.innerHTML = '<span style="color:#b26a00">正在启动批量抓取…（登录态在后台准备，登不上也会照常匿名抓取）</span>';
     if (scope === 'all') {
       // 重抓全库耗时较长、且会用站点数据覆盖现有标签，先说清楚再开跑。
       const nAll = ($('#batchAll')?.textContent || '').trim();

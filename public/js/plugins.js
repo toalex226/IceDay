@@ -7,7 +7,7 @@
 
 const pluginFrontendLoads = new Map();
 
-/** 重新拉取 /api/plugins；返回已安装插件列表，顺带维护 state.plugin（extra-fetch 兼容别名）。 */
+/** 重新拉取 /api/plugins；返回已安装插件列表，顺带维护 state.plugin（主插件兼容别名）。 */
 async function refreshPluginState() {
   try {
     const r = await api('/api/plugins');
@@ -17,7 +17,7 @@ async function refreshPluginState() {
     state.plugins = [];
     state.pluginAvailable = [];
   }
-  state.plugin = (state.plugins || []).find(p => p.id === 'extra-fetch') || null;
+  state.plugin = (state.plugins || []).find(p => p.id === 'JMComic-Tag-Skill') || null;
   return state.plugins;
 }
 

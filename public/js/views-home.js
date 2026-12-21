@@ -21,11 +21,11 @@ function homeRecentFoot(h) {
 }
 function viewHome() {
   const h = state.home;
-  const any = h.topRated.length + h.favorites.length + h.random.length + h.newlyAdded.length;
+  const any = h.favorites.length + h.random.length + h.newlyAdded.length;
   if (!any) return `<div class="page-head"><h1>首页</h1></div><div class="empty"><span class="big">◫</span>书库还是空的<br>点击右上角「+ 添加」选择本地漫画文件夹</div>`;
   return `<div class="page-head"><h1>首页</h1><span class="sub">共 ${state.boot.stats.comics} 部作品 · ${state.boot.stats.pages} 页</span></div>` +
-    section('推荐高分作品', h.topRated) + section('收藏作品', h.favorites) +
-    section('随机推荐', h.random, '<button class="more home-reroll" id="reroll">换一批 ↻</button>') +
+    section('收藏作品', h.favorites) +
+    section('随机推荐', h.random, '<button class="more home-reroll" id="reroll">换一批 ↻</button>', '', 'homeRandomGrid') +
     section('最近添加', h.newlyAdded, '', homeRecentFoot(h), 'homeRecentGrid');
 }
 /** 「查看更多」只把新增的两行追加到网格末尾，不整页重绘：
@@ -53,6 +53,69 @@ async function appendHomeRecent() {
   } catch (e) {
     state.homeRecentRows -= 2; // 回滚行数，别让下次跳过两行
     toast('加载失败：' + (e.message || '未知错误'));
+  }
+}
+/** Fisher–Yates 洗牌：返回打乱后的新数组，不改动入参。 */
+function shuffleIds(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a;
+}
+/** 从洗牌袋里取下一批「换一批」作品。
+ *  袋（state.randomBag）是尚未展示的整库 id 队列：每次从尾部取一行，轮内每部只出现一次；
+ *  一整轮取完后才重新洗牌装袋，并把可能撞上「上一批最后一部」的首部挪走，消除接缝重复。
+ *  这就是 shuffle bag（不放回抽样），比「每次对全库重新随机取前 N 个」的重复率低得多。 */
+async function nextRandomBatch() {
+  const need = homeRandomCount();
+  // 袋空（首次或刚用完一轮）→ 拉全库 id 洗牌重新装袋
+  if (!Array.isArray(state.randomBag) || !state.randomBag.length) {
+    const all = (await api('/api/comics?sort=random')).items || [];
+    // 当前首页正显示的那一行也算「已展示」：首次装袋先剔除，避免第一次点换一批就撞车。
+    const showing = new Set((state.home?.random || []).map(c => c.id));
+    state.randomBag = shuffleIds(all.filter(c => !c.lost).map(c => c.id).filter(id => !showing.has(id)));
+    // 接缝防重复：袋尾（下一批会先取到的那端）若等于上批最后一部，换到袋中间去。
+    if (state.randomLastId && state.randomBag.length > 1 && state.randomBag[state.randomBag.length - 1] === state.randomLastId) {
+      const swap = Math.floor(state.randomBag.length / 2);
+      const t = state.randomBag[state.randomBag.length - 1];
+      state.randomBag[state.randomBag.length - 1] = state.randomBag[swap];
+      state.randomBag[swap] = t;
+    }
+  }
+  // 从袋尾部连续取 need 部；书库不足一行时取整袋（此时无法完全避免重复，属物理下限）。
+  const take = Math.min(need, state.randomBag.length);
+  const batch = state.randomBag.splice(state.randomBag.length - take, take);
+  if (batch.length) state.randomLastId = batch[batch.length - 1];
+  return batch;
+}
+/** 「换一批」只重建随机推荐那一行，不整页重绘：滚动位置、已解码封面与其余分区都原样保留，
+ *  不会闪回顶部。取数走洗牌袋（一轮不重复），再由 loadHome 按给定池取回作品详情。 */
+async function rerollHomeRandom() {
+  const content = $('#content');
+  const keep = content ? content.scrollTop : 0;
+  const grid = $('#homeRandomGrid');
+  try {
+    const batch = await nextRandomBatch();
+    if (!batch.length) { toast('书库里没有可推荐的作品'); return; }
+    state.randomPoolIds = batch;
+    await loadHome();
+    if (state.view !== 'home' || !grid || !grid.isConnected) { // 结构已被换掉：全量兜底并保留位置
+      state.restoreScroll = keep;
+      return render();
+    }
+    grid.innerHTML = state.home.random.map(c => card(c)).join('');
+    setupCoverLoading(grid);
+    // 键盘选择高亮回到新一批首卡（原「换一批」按钮上的高亮会随 innerHTML 消失）
+    if (kbSel.active) {
+      const first = grid.querySelector('.card');
+      if (first) kbFocus(first); else syncKbFocus();
+    } else syncKbFocus();
+    if (content) content.scrollTop = keep; // 局部替换不改变高度，双保险保持视口
+  } catch (e) {
+    toast('换一批失败：' + (e.message || '未知错误'));
+    if (content) content.scrollTop = keep;
   }
 }
 function isDupFolder() {
@@ -84,14 +147,14 @@ function viewGrid() {
   const tip = history
     ? `<div class="hint" style="margin:0 0 10px">最近读过的作品，按<b>最后阅读时间</b>倒序，最多保留 <b>${historyCap()} 本</b>（可在设置里调整）。点封面看详情可继续阅读；在详情里清空进度后，这本会自动从这里消失。</div>`
     : failed
-    ? '<div class="hint" style="margin:0 0 10px">这里只是把批量抓取失败的作品<b>归到这一栏</b>，<b>文件仍在原来的书库位置</b>，没有移动。其中一部分可能是站点故障导致的误标。失败原因已写入 <b>data/抓取失败名单.txt</b>；修好站点地址后点「重抓失败作品」只重抓这一批（也可到「设置 → 批量抓取」把范围选成失败库），成功的会自动移出。确认不要的，点卡片右上角 <b>↩</b> 单部移出，或点「选择移出…」框选几部后一次移出；「全部移出失败栏」是把整库清掉，慎用。</div>'
+    ? '<div class="hint" style="margin:0 0 10px">这里只是把批量抓取失败的作品<b>归到这一栏</b>，<b>文件仍在原来的书库位置</b>，没有移动。其中一部分可能是站点故障导致的误标。失败原因已写入 <b>data/抓取失败名单.txt</b>；修好站点地址后点「重抓失败作品」只重抓这一批（也可到「设置 → 批量抓取」把范围选成失败库），成功的会自动移出。确认不要的，点卡片右上角 <b>↩</b> 单部移出；或点右上角 <b>「选择」</b> 框选（要整库移出就点「全选本页」）再点「移出所选」。</div>'
     : dup
       ? '<div class="hint" style="margin:0 0 10px">这里存放的是从书库里<b>移动</b>出来的那一份实体文件夹（不是复制）。正主仍留在原书库，这里没有多占一份图片。点「对比」并排查看两个文件夹的页数、体积和封面差异，再决定保留哪一份；误判可「移回原书库」。</div>'
       : (state.view === 'favorites' || state.view === 'collection') && (state.boot?.collections || []).length > 1
         ? '<div class="hint" style="margin:0 0 10px">长按卡片约 0.1 秒后拖到左侧收藏夹即可移动；也可用右上角「移动」批量操作。</div>'
         : (inSearch && state.failedCount > 0)
           ? '<div class="hint" style="margin:0 0 10px">搜索结果里标着「抓取失败」的作品已归入抓取失败库，<b>文件仍在原书库位置</b>；点开详情可单独重抓，或到左栏「抓取失败库」批量重抓。</div>' : '';
-  const actions = failed ? '<span class="spacer"></span><button class="btn small" id="failedRetryAll" title="只重抓失败库里的这一批作品，不会抓全库；建议先在设置里换好站点地址">重抓失败作品</button><button class="btn small" id="failedListBtn">打开失败名单</button><button class="btn small" id="failedRestoreAll" title="把失败库里所有作品都移出失败栏（文件本来就在原书库，不会移动）">全部移出失败栏</button><button class="btn small primary" id="failedSelect" title="框选或点选其中几部，只把选中的移出失败栏">选择移出…</button>' : '';
+  const actions = failed ? '<span class="spacer"></span><button class="btn small" id="failedRetryAll" title="只重抓失败库里的这一批作品，不会抓全库；建议先在设置里换好站点地址">重抓失败作品</button><button class="btn small" id="failedListBtn">打开失败名单</button>' : '';
   return `<div class="page-head"><h1>${esc(titles[state.view] || '')}</h1><span class="sub">${esc(sub.join(' · '))}</span>${actions}</div>${tip}${body}${pager()}`;
 }
 /** 检视库卡片：显示重复理由与正主，提供并排对比与移回原书库。 */

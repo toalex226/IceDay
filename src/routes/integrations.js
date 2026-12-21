@@ -1,13 +1,13 @@
 /* IceDay 后端路由 · integrations.js
- * 外部集成：和谐模式校验、禁漫账号与登录测试、抓取窗口、剪贴板/元数据导入。
+ * 外部集成：禁漫账号与登录测试、抓取窗口、剪贴板/元数据导入。
  * 由 src/api.js 按顺序调度；业务代码从原 handle() 原样迁出，统一从 api-shared 取共享能力。
+ * 和谐模式的密码/密保校验已移动到可选插件 harmony-mode 的后端。
  */
 'use strict';
 
 const {
   applyFetched,
   importFromClipboard,
-  normalizeHarmonyPass,
   parseMetadataAny,
   publicComic,
   sendJson,
@@ -19,23 +19,6 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
   const p = u.pathname;
   const method = req.method.toUpperCase();
 
-
-  // 和谐模式退出/清除密码时的密码校验：密码只留本机，前端拿不到明文，只能把输入送回来比对。
-  if (p === '/api/harmony/verify' && method === 'POST') {
-    const saved = String(store.settings.harmonyPass || '');
-    if (!saved) return sendJson(res, 200, { ok: true, noPass: true });
-    const input = normalizeHarmonyPass(body.pass);
-    return sendJson(res, 200, { ok: !!input && input === saved });
-  }
-
-  // 清除和谐模式密码时的密保校验：已设置的密保问题（1–5 道）答对任意一道即可。
-  if (p === '/api/harmony/security-check' && method === 'POST') {
-    const saved = (store.settings.harmonySecurityAnswers || []).map(x => String(x || '').trim().toLowerCase());
-    if (!saved.some(Boolean)) return sendJson(res, 200, { ok: false, notSet: true });
-    const answers = Array.isArray(body.answers) ? body.answers : [];
-    const ok = saved.some((v, i) => v && String(answers[i] ?? '').trim().toLowerCase() === v);
-    return sendJson(res, 200, { ok });
-  }
 
   // 禁漫登录测试：先看「抓取窗口」里的登录态（不依赖 Python），再用设置里的账号走 jmcomic 校验。
   // 禁漫账号回填：设置页要把已保存的密码显示在输入框里（本机应用，密码本来就明文存在
@@ -58,8 +41,8 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
   // 浏览器抓取通道：站点被 Cloudflare 挡住时，在软件内开一个抓取窗口取页面。
   if (p === '/api/browser/status' && method === 'GET') {
     let mod = null, cdp = null;
-    try { mod = require('./fetch-window'); } catch (_) { mod = null; }
-    try { cdp = require('./browser-cdp'); } catch (_) { cdp = null; }
+    try { mod = require('../fetch-window'); } catch (_) { mod = null; }
+    try { cdp = require('../browser-cdp'); } catch (_) { cdp = null; }
     let st;
     if (mod) {
       st = mod.status();
@@ -83,7 +66,7 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
     const pick = String(store.settings.metadataBaseUrl || '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)[0];
     const url = String(body.url || '').trim() || pick || 'https://18comic.vip';
     try {
-      const mod = require('./fetch-window');
+      const mod = require('../fetch-window');
       const r = await mod.open(url);
       return sendJson(res, 200, { opened: true, mode: 'window', url: r.url || url });
     } catch (e) {
@@ -91,7 +74,7 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
     }
   }
   if (p === '/api/browser/close' && method === 'POST') {
-    try { require('./fetch-window').close(); return sendJson(res, 200, { closed: true }); }
+    try { require('../fetch-window').close(); return sendJson(res, 200, { closed: true }); }
     catch (e) { return sendJson(res, 200, { closed: false, error: e.message }); }
   }
 

@@ -1,5 +1,5 @@
 /* IceDay 前端 · detail-edit.js
- * 详情编辑模式：封面旋转/镜像/宽度、标签批量删除、勾选编辑。
+ * 详情编辑模式：封面旋转/镜像/右侧拖拽宽度、标签批量删除、勾选编辑。
  * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
 'use strict';
@@ -30,7 +30,7 @@ function clampCoverW(v) {
   return Number.isFinite(n) && n > 0 ? Math.max(160, Math.min(1200, Math.round(n))) : 0;
 }
 /** 当前窗口下封面列能真正变宽的上限：留够信息栏最小可读宽度，
- *  否则滑块继续往右拖也没有视觉变化（死区），甚至把信息栏挤成 0 宽。 */
+ *  否则手柄继续往右拖也没有视觉变化（死区），甚至把信息栏挤成 0 宽。 */
 function maxCoverWidth() {
   const content = $('#content'), detail = document.querySelector('#content .detail');
   if (!content) return 1200;
@@ -75,8 +75,8 @@ function flushCoverWidth() {
   if (coverWidthRaf) { cancelAnimationFrame(coverWidthRaf); coverWidthRaf = 0; }
   if (coverWidthPending) { const p = coverWidthPending; coverWidthPending = null; applyDetailCoverWidth(p); }
 }
-/** 更新封面宽度样式与两个输入控件：只在值真的变化时写 DOM，减少整页重排。 */
-function applyDetailCoverWidth({ eff, source }) {
+/** 更新封面宽度样式：只在值真的变化时写 DOM，减少整页重排。 */
+function applyDetailCoverWidth({ eff }) {
   const detail = document.querySelector('#content .detail.editing');
   if (!detail) return;
   const cur = detail.style.getPropertyValue('--cov-w');
@@ -85,25 +85,18 @@ function applyDetailCoverWidth({ eff, source }) {
   } else if (cur) detail.style.removeProperty('--cov-w');
   detail.classList.toggle('custom-w', !!eff);
   // 这里绝不再「实测信息栏宽度后回拉 --cov-w」：写入样式紧接着读 getBoundingClientRect
-  // 会强制同步重排，回拉值又和滑块当前值不一致，下一帧再按滑块重设，宽度来回横跳就是闪烁。
-  // 上限统一由 maxCoverWidth() 在 setDetailCoverWidth 里一次算准，此函数只负责落地与同步控件。
-  const range = $('#coverWidthRange'), num = $('#coverWidthNum');
-  // 重置时显示「实际默认列宽」，而不是假的 160；正在操作的控件不回写，避免滑块 thumb 抖动。
-  const cover = detail.querySelector(':scope > .detail-cover');
-  const shown = eff || clampCoverW(Math.round(cover?.getBoundingClientRect().width) || 340);
-  if (range && source !== 'range' && range.value !== String(shown)) range.value = String(shown);
-  if (num && source !== 'num' && num.value !== String(shown)) num.value = String(shown);
+  // 会强制同步重排；上限统一由 maxCoverWidth() 在 setDetailCoverWidth 里一次算准，此函数只负责落地。
   syncCoverGeometry(detail, eff);
 }
 /** 封面宽度：编辑模式里只改草稿和即时样式，点「完成编辑」才落盘。
  *  一帧内的多次 pointermove 合并成一次样式更新，避免每步整页重排导致闪烁。 */
-function setDetailCoverWidth(v, source) {
+function setDetailCoverWidth(v) {
   const w = clampCoverW(v);
   if (!state.detailEditing || !state.detailDraft) return;
   const eff = w ? Math.min(w, maxCoverWidth()) : 0;
   if (state.detailDraft.width === eff && !coverWidthPending) return;
   state.detailDraft.width = eff;
-  coverWidthPending = { eff, source };
+  coverWidthPending = { eff };
   if (coverWidthRaf) return;
   coverWidthRaf = requestAnimationFrame(() => {
     coverWidthRaf = 0;
@@ -256,7 +249,7 @@ async function deletePickedTags() {
       : `已删除 ${total} 个${jobs.length === 1 ? label[jobs[0].field] : '标签'}`);
   } catch (e) { toast('删除失败：' + (e.message || '未知错误')); }
 }
-/** 绑定编辑模式的拖拽手柄、滑块与数字输入（每次 render 后调用）。 */
+/** 绑定编辑模式的封面拖拽手柄（每次 render 后调用）；宽度仅通过封面右侧手柄调整。 */
 function setupDetailEdit() {
   const titleInput = $('#detailTitleInput');
   if (titleInput) titleInput.oninput = () => {
@@ -264,17 +257,7 @@ function setupDetailEdit() {
   };
   const detail = document.querySelector('#content .detail.editing');
   const handle = $('#coverResizeHandle');
-  const range = $('#coverWidthRange'), num = $('#coverWidthNum');
   if (!detail || !handle) return;
-  // 默认宽度下控件原先写死 340，但横版封面实际列宽可能是 627：一碰滑块就跳变。
-  // 用渲染后的真实列宽初始化，起手即从当前宽度连续变化。
-  if (!state.detailDraft?.width) {
-    const realW = clampCoverW(Math.round(detail.querySelector('.detail-cover')?.getBoundingClientRect().width) || 340);
-    if (range) range.value = String(realW);
-    if (num) num.value = String(realW);
-  }
-  if (range) range.oninput = () => setDetailCoverWidth(range.value, 'range');
-  if (num) num.onchange = () => setDetailCoverWidth(num.value, 'num');
   let startX = 0, startW = 0;
   handle.onpointerdown = e => {
     e.preventDefault();
@@ -284,7 +267,7 @@ function setupDetailEdit() {
     handle.setPointerCapture(e.pointerId);
     detail.classList.add('resizing');
     document.body.classList.add('cover-resizing'); // 拖动期间禁选中，避免蓝底选区闪动
-    const move = ev => setDetailCoverWidth(startW + (ev.clientX - startX), 'handle');
+    const move = ev => setDetailCoverWidth(startW + (ev.clientX - startX));
     const end = () => {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', end);

@@ -7,7 +7,7 @@
 /* ---------- 批量抓取失败件 ---------- */
 async function restoreFailedItems(ids) {
   if (!ids?.length) return toast('没有需要放回的作品');
-  const yes = await askConfirm('移出失败栏', `<div style="font-size:13px;color:#666;line-height:1.9">把 <b>${ids.length}</b> 部作品从「抓取失败库」里移出，<b>文件本来就在原书库，不会被移动</b>；评分、书评与进度都保留，失败原因会从名单里移除。</div>`, '移出失败栏');
+  const yes = await askConfirm('移出失败栏', `<div style="font-size:13px;color:#666;line-height:1.9">把 <b>${ids.length}</b> 部作品从「抓取失败库」里移出，<b>文件本来就在原书库，不会被移动</b>；书评与进度都保留，失败原因会从名单里移除。</div>`, '移出失败栏');
   if (!yes) return;
   try {
     const r = await api('/api/failed/restore', { method: 'POST', body: { ids } });

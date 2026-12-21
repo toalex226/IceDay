@@ -44,7 +44,6 @@ function recommend(target, comics, overrideTags) {
   out.sort((a, b) =>
     b.sharedCount - a.sharedCount ||
     b.similarity - a.similarity ||
-    (b.comic.rating || 0) - (a.comic.rating || 0) ||
     String(b.comic.addedAt || '').localeCompare(String(a.comic.addedAt || '')) ||
     String(a.comic.id).localeCompare(String(b.comic.id)));
   return out;

@@ -14,6 +14,8 @@ const HOTKEY_ACTIONS = [
   { key: 'hotkeyImportMeta', name: '从剪贴板导入元数据', scope: '任意界面', def: 'Ctrl+Shift+KeyV', desc: '读取浏览器复制的作品页，自动认出作品并写回' },
   { key: 'hotkeyAutoRead',   name: '自动阅读',           scope: '阅读器内', def: DEFAULT_AUTO_HOTKEY, desc: '进入 / 重新开始自动翻页' },
   { key: 'hotkeyFetchMeta',  name: '抓取当前作品',       scope: '详情页',   def: 'Ctrl+Shift+KeyF', desc: '对当前作品执行一次在线抓取' },
+  { key: 'hotkeyHarmonyToggle', name: '切换和谐模式',     scope: '任意界面', def: 'Ctrl+Shift+KeyH', desc: '进入 / 退出和谐模式（退出已设密码时需校验）' },
+  { key: 'hotkeyScreenLock',    name: '立即锁屏',         scope: '任意界面', def: 'Ctrl+Shift+KeyL', desc: '锁定屏幕，需输入锁屏密码解锁' },
   { key: 'hotkeyFullscreen', name: '全屏 / 退出全屏',    scope: '阅读器内', def: 'F11',             desc: '收起 / 唤出上下栏' },
   { key: 'hotkeyBack',       name: '返回上一页',         scope: '非阅读器', def: 'Alt+ArrowLeft',   desc: '沿软件内导航历史回退' },
 ];
@@ -53,9 +55,12 @@ function hotkeyLabel(combo) {
   if (!combo) return '未设置';
   return combo.split('+').map(x => HOTKEY_NAMES[x] || x.replace(/^Key([A-Z])$/, '$1').replace(/^Digit(\d)$/, '$1').replace(/^Numpad/, '小键盘 ')).join(' + ');
 }
-/** 单部抓取快捷键属于 JMComic-Tag-Skill 插件；插件未加载时这一行不显示。 */
+/** 插件提供的快捷键动作只在对应插件已加载时显示。 */
 function hotkeyActionVisible(a) {
-  return a.key !== 'hotkeyFetchMeta' || !!(window.IceDayJmTag && typeof window.IceDayJmTag.fetchMeta === 'function');
+  if (a.key === 'hotkeyFetchMeta') return !!(window.IceDayJmTag && typeof window.IceDayJmTag.fetchMeta === 'function');
+  if (a.key === 'hotkeyHarmonyToggle') return !!(window.IceDayHarmony && typeof window.IceDayHarmony.toggleHarmony === 'function');
+  if (a.key === 'hotkeyScreenLock') return !!(window.IceDayScreenLock && typeof window.IceDayScreenLock.lock === 'function');
+  return true;
 }
 /** 设置页快捷键面板的每一行：动作说明 + 当前组合 + 录制 / 默认 / 清除。 */
 function hotkeyRowsHtml() {
@@ -163,39 +168,39 @@ function paintPluginCard() {
       ? '<div class="hint" style="margin:10px 0 6px">可在线安装</div>' + available.map(p => `<div class="plugin-item">
           <div class="plugin-head"><b>${esc(p.name)}</b><span class="plugin-state">未安装</span></div>
           <div class="hint" style="margin:4px 0 8px">${esc(p.description || '')}</div>
-          <div class="plugin-ops"><button class="btn primary small"${p.id === 'extra-fetch' ? ' id="extraPluginInstall"' : ''} data-plugininstall="${esc(p.id)}">一键下载并安装</button></div>
+          <div class="plugin-ops"><button class="btn primary small"${p.id === 'JMComic-Tag-Skill' ? ' id="extraPluginInstall"' : ''} data-plugininstall="${esc(p.id)}">一键下载并安装</button></div>
         </div>`).join('')
       : '';
   }
 }
 async function loadExtraFetchPlugin() {
-  const p = pluginById('extra-fetch');
+  const p = pluginById('JMComic-Tag-Skill');
   if (!p || !p.installed || !p.enabled) return false;
-  if (window.IceDayExtraFetch) return true;
+  if (window.IceDayJmTag?.fetchHtml && window.IceDayJmTag?.batchHtml) return true;
   await loadPluginFrontend(p);
-  return !!window.IceDayExtraFetch;
+  return !!(window.IceDayJmTag?.fetchHtml && window.IceDayJmTag?.batchHtml);
 }
-/** 设置页里「自动抓取 / 批量抓取」两块内容来自插件；未安装/未加载就显示停用提示。 */
+/** 设置页里「自动抓取 / 批量抓取」两块内容由 JMComic-Tag-Skill 插件提供；未安装/未加载就显示停用提示。 */
 async function mountExtraPlugin() {
   const a = $('#setFetchSlot'), b = $('#setBatchSlot');
   if (!a || !b) return;
-  const p = pluginById('extra-fetch');
+  const p = pluginById('JMComic-Tag-Skill');
   if (!p || !p.installed) {
-    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">插件未安装。请在上方「可在线安装」里安装插件包后使用。</div></div>';
-    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据</h2><div class="hint" style="margin:0">插件未安装，相关功能已停用。</div></div>';
+    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未安装。请在上方「可在线安装」里重新安装后使用。</div></div>';
+    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未安装，相关功能已停用。</div></div>';
     paintPluginCard();
     return;
   }
   if (!p.enabled) {
-    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">插件未加载。请在上方勾选「加载」，页面刷新后即可使用。</div></div>';
-    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据</h2><div class="hint" style="margin:0">插件未加载，相关功能已停用。</div></div>';
+    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未加载。请在上方勾选「加载」，页面刷新后即可使用。</div></div>';
+    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未加载，相关功能已停用。</div></div>';
     paintPluginCard();
     return;
   }
   try {
     await loadExtraFetchPlugin();
-    const plugin = window.IceDayExtraFetch;
-    if (!plugin) throw new Error('插件没有提供设置内容');
+    const plugin = window.IceDayJmTag;
+    if (!plugin || typeof plugin.fetchHtml !== 'function' || typeof plugin.batchHtml !== 'function') throw new Error('插件没有提供设置内容');
     a.innerHTML = plugin.fetchHtml();
     b.innerHTML = plugin.batchHtml();
   } catch (e) {
@@ -254,7 +259,7 @@ function viewSettings() {
   <div class="settings-savebar"><span class="hint" style="margin:0">显示、阅读、快捷键等改动点「保存设置」即可；禁漫账号填完离开输入框会自动保存</span><span class="spacer"></span><button class="btn primary small" id="saveSettings">保存设置</button></div>
   <div class="settings-layout">
     <nav class="settings-cats" aria-label="设置分类">
-      <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>和谐模式 · 密保 · 无效标签</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>${[window.IceDayHarmony ? '和谐模式' : '', window.IceDayScreenLock ? '锁屏' : '', '无效标签'].filter(Boolean).join(' · ')}</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>阅读习惯 · 背景主题 · 白边裁剪</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>书库 · 常规 · 快捷键</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'extra' ? 'active' : ''}" data-settingscat="extra"><svg viewBox="0 0 24 24"><path d="M12 2l3 3-3 3-3-3zM5 9l3 3-3 3-3-3zM19 9l3 3-3 3-3-3zM12 16l3 3-3 3-3-3z"/><path d="M9 5h6M5 12h6M13 12h6M9 19h6"/></svg><span>额外设置</span><small>批量抓取 · 自动抓取 · 插件包</small></button>
@@ -284,28 +289,17 @@ function viewSettings() {
         <option value="collapsible" ${navMode() === 'collapsible' ? 'selected' : ''}>收纳导航栏（点三条杠弹出）</option>
         <option value="hover" ${navMode() === 'hover' ? 'selected' : ''}>悬停导航栏（鼠标移到左侧自动展开，移走收起）</option></select></div>
   </section>
-  <section class="set-card" id="setHarmony" data-setcat="security"><h2>和谐模式</h2>
-    <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setHarmonyDefault" ${s.harmonyDefaultOn ? 'checked' : ''}>启动时默认开启和谐模式</label>
-    <div class="hint" style="margin:0 0 12px">开启后所有封面、作品名与标签都会模糊；<b>右上角开关的状态会被记住</b>，下次启动仍是上次的开/关。进入和谐模式无需密码；设置密码后，退出时需要校验。带豁免标签的作品不打码。</div>
-    <div class="form-row"><label>和谐模式密码</label>
-      <button class="btn small primary" id="harmonySetPass">设置 / 修改密码</button>
-      <button class="btn small danger" id="harmonyClearPass" ${s.harmonyPassSet ? '' : 'disabled'}>清除密码</button>
-      <span class="hint" style="margin:0">${s.harmonyPassSet ? '已设置密码' : '未设置密码'}</span></div>
-    <div class="security-qa" id="harmonyQa">
-      <div class="security-qa-title">自定义密保问题</div>
-      <div class="hint" style="margin:0 0 12px">默认只有一道问题，点「+ 增加问题」最多加到 ${HARMONY_QA_MAX} 道，点「移除」可减回一道；问题文本可自己填写，留空则按序号使用内置预设题。保存时各题都要填答案；清除密码时可用密保答案作为验证方式。</div>
-      <div id="harmonyQaRows">${harmonyQuestions().map((q, i) => harmonyQaRowHtml(i, q)).join('')}</div>
-      <div class="form-row"><label>&nbsp;</label><button class="btn small" id="harmonyQaAdd">+ 增加问题</button>
-        <button class="btn small primary" id="harmonySaveQa">保存密保问题与答案</button>
-        <span class="hint" style="margin:0" id="harmonyQaCount"></span></div>
-    </div>
-    <div class="form-row" style="margin-top:14px"><label>豁免标签</label><input type="text" id="harmonyExempt" value="${esc((s.harmonyExemptTags || []).join(', '))}" placeholder="逗号分隔，如：全年龄, 已打码"></div>
-    <div class="hint" style="margin:0">预留接口：命中这些标签（分类 / 作者 / 人物 / 原作任一字段）的作品不会被和谐模糊；合集按成员标签并集判断。</div>
-  </section>
+  <div id="setHarmonySlot"></div>
+  <div id="setScreenLockSlot"></div>
   <section class="set-card" id="setFolders" data-setcat="general"><h2>已添加的书库</h2>
-  ${state.boot.folders.length ? state.boot.folders.map(f => `<div class="preview-row"><div class="pinfo"><div class="ptitle">${esc(f.path)}${f.exists ? '' : ' <span class="missing-tag">书库缺失</span>'}</div>
-    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${f.exists ? '' : ' · 点顶栏「刷新」可移除'}</div></div><button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`).join('')
+  ${state.boot.folders.length ? state.boot.folders.map(f => {
+    const stopped = f.enabled === false;
+    const managed = f.isDuplicates || f.isFailed; // 检视库/失败库由程序管理，不给停用开关
+    return `<div class="preview-row${stopped ? ' folder-stopped' : ''}"><div class="pinfo"><div class="ptitle">${esc(f.path)}${f.exists ? '' : ' <span class="missing-tag">书库缺失</span>'}${stopped ? ' <span class="stopped-tag">已停用</span>' : ''}</div>
+    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${stopped ? ' · 作品与设置均保留，启用后恢复显示' : ''}${f.exists ? '' : ' · 点顶栏「刷新」可移除'}</div></div>${managed ? '' : `<button class="btn small${stopped ? ' primary' : ''}" data-togglefolder="${esc(f.path)}" data-enable="${stopped ? '1' : '0'}" title="${stopped ? '恢复显示该书库内的作品（不改动任何文件与作品设置）' : '暂时屏蔽该书库内的作品（不删除作品，标签等设置都保留）'}">${stopped ? '启用' : '停用'}</button>`}<button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`;
+  }).join('')
     : '<div class="hint">尚未添加书库</div>'}
+  <div class="hint" style="margin:8px 0 0">「停用」只是暂时屏蔽：该文件夹内的作品会从书库、首页、搜索和统计里隐藏，本地文件、标签、阅读进度等设置全部保留，随时可重新启用。与「移除」不同，停用不会删除任何记录。</div>
   </section>
   <section class="set-card" id="setGeneral" data-setcat="general"><h2>阅读历史记录保留</h2>
   <div class="form-row"><label>历史阅读作品保留数量</label><input type="number" id="setHistoryLimit" min="1" max="500" step="1" value="${historyCap()}"></div>
@@ -398,7 +392,9 @@ function viewSettings() {
 }
 function openSortMenu() {
   closeMenus();
-  const opts = [['added', '最近添加'], ['title', '按名称'], ['rating', '按评分'], ['pages', '按页数'], ['views', '按阅读'], ['random', '随机']];
+  const opts = [['added', '最近添加'], ['title', '按名称'], ['pages', '按页数'], ['views', '按阅读'], ['random', '随机']];
+  // 旧会话可能残留已删除的评分排序，兜底回默认，避免出现无高亮的空档。
+  if (!opts.some(([v]) => v === state.sort)) state.sort = 'added';
   const m = document.createElement('div');
   m.className = 'menu';
   m.innerHTML = opts.map(([v, l]) => `<button data-sort="${v}" class="${state.sort === v ? 'active' : ''}">${l}</button>`).join('');

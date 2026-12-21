@@ -152,7 +152,7 @@ start.bat / npm start
 | `readerBg` / `readerBgEnabled` / `readerThemeId` | `#1c1c1c` / false / '' | 阅读背景与当前方案 |
 | `defaultHabitId` | `1-ltr` | 默认阅读习惯，指向 `src/habits.js` 的 6 种组合 |
 | `autoReadInterval` / `autoReadHotkey` | 5 / `Ctrl+Shift+KeyA` | 自动阅读间隔与快捷键 |
-| `hotkey*` | 见 `DEFAULT()` | 导入元数据、抓取、全屏、返回等快捷键，按 `e.code` 组合校验 |
+| `hotkey*` | 见 `DEFAULT()` | 导入元数据、抓取、和谐模式切换、立即锁屏、全屏、返回等快捷键，按 `e.code` 组合校验；插件动作只在对应插件加载后显示 |
 | `bookMode` | false | 书卷模式开关 |
 | `browserFetch` | true | 站点拦截时是否借软件内抓取窗口 |
 | `jmUser` / `jmPass` | '' / '' | 禁漫账号。**登录是可选增强、不是前提**：填了就带登录态抓（字段更全），登不上（VPN 不通 / 密码错 / 本机没 jmcomic）照常退回匿名 / 抓取窗口，不中断抓取，只在状态栏记一句本次未登录；`optionalJmLogin()` 预检失败不返回 400，`loginNote` 随批量状态回传。密码存本机 `data/library.json`，`publicSettings()`/bootstrap 仍不下发、只回 `jmPassSet`，设置页改用 `GET /api/jm/account` 单独回填（输入框默认明文 + 小眼睛切换掩码） |
@@ -206,7 +206,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `tags.js` | 收藏夹、书架标签、固定标签、无效标签库、标签重命名/建议/清理 |
 | `settings.js` | 代理设置与 `/api/settings` 保存 |
 | `backgrounds.js` | 背景图片与历史背景的上传/读取/删除/清理 |
-| `integrations.js` | 和谐模式校验、禁漫账号、抓取窗口、剪贴板/元数据导入 |
+| `integrations.js` | 禁漫账号、抓取窗口、剪贴板/元数据导入 |
 
 共享工具与内存缓存集中在 `src/api-shared.js`：公开数据转换、查询/排序、合集动作、元数据导入、背景与设置投影、以及媒体/缩略图服务。模块加载时还会执行原有的启动自愈与数据迁移。`src/api.js` 对外仍只导出 `handle / serveMedia / serveThumb` 与插件使用的 `helpers`，`server.js` 和插件无需感知拆分。
 
@@ -230,7 +230,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `queueThumbs()` 缩略图异步队列 | `src/thumbs.js` | 当前页优先生成，不阻塞列表响应；`/thumb` 缺缓存时只排高优队列并回退原图，**绝不在请求里同步 `makeThumb()` 解码大图**（一屏几十张会打满主进程） |
 | Fisher–Yates 随机洗牌 | `src/api-shared.js#sortComics` | 换一批等概率；旧的 `sort(() => Math.random()-0.5)` 比较器不一致，分布偏向原顺序 |
 | `compactExcludedMeta()` 一次性瘦身 | `src/store.js` | 旧版把全局无效标签抄进每部作品的 `excludedMeta`（本机 258851/258863 条、约 4.7MB）；启动时只删「同字段同名且与 `ignoredTags` 重合」的登记，保留用户单独删过的值，改动前留 `.excluded-compact.bak` |
-| 批量抓取合并落盘 | `plugins/extra-fetch/backend.js` | 每 1.5s 写一次，结束强写；失败名单收尾统一重写 |
+| 批量抓取合并落盘 | `plugins/JMComic-Tag-Skill/batch.js` | 每 1.5s 写一次，结束强写；失败名单收尾统一重写 |
 
 ---
 
@@ -242,7 +242,6 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | --- | --- |
 | `core.js` | 基础层：`$`/`esc`/`api` 请求、Toast、耗时遮罩、SVG 图标、全局 `state`、`visibleMeta` 等共享工具 |
 | `plugins.js` | 插件运行时：拉取 `/api/plugins`、查询启停状态、按顺序加载启用插件的 frontend.js |
-| `harmony.js` | 和谐模式：密码/密保问答、模糊开关、封面样式 |
 | `routing.js` | bootstrap、hash 路由、返回栈、详情草稿离开确认、左侧导航与标签渲染 |
 | `appearance.js` | 窗口档位、每行列数、导航模式、三区背景应用、分页与首页数量、背景保存 |
 | `render.js` | 主渲染器、作品卡片、懒加载封面队列、缩略图回填 |
@@ -391,7 +390,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | 一键改名 | 标签库「一键修改」 | `/api/tags/rename` → `store.renameTag()`，全库按字段改名、大小写不敏感去重、保留目标写法，同步 shelfTags |
 | 无效标签库 | 标签库「无效标签」/ 设置页 / 详情删除标签时勾选 | `/api/ignored-tags` 支持 `names[]`，全库清理；写回拦截统一由全局 `ignoredTags` 负责（抓取收尾 `stripIgnoredFrom()`、手工/合集 `isIgnoredTag()`），**不再给每部作品抄一份 `excludedMeta`**；启动时 `compactExcludedMeta()` 清掉旧版冗余登记。详情/卡片/标签库/我的标签统一隐藏；`releaseIgnoredTag()` 解除。详情单颗 × / 合集 × / 编辑模式「删除选中」统一走 `askDeleteTagOptions()` 弹窗，勾选「标记为无效标签，并应用到全库其他作品」时改调 `markTagsIgnored()`；登记/解除/全库重清后都跑 `refreshBundleSnapshots()` 同步合集快照 |
 | 相关推荐 | 详情标签字段 `+` 弹窗 | `/api/tags/suggest` → `store.suggestTags()`，以本作其它字段为线索找相似作品，推荐目标字段值；点一下即添加 |
-| 详情编辑模式 | 详情标题栏「✎ 编辑模式」 | 单部作品可在编辑框改作品名，「完成编辑」时 `/meta {renameFolder:true}` 同步重命名磁盘文件夹（ID 不变）；拖拽封面右下角 / 滑块调整详情封面宽度（`--cov-w`，按作品存 `coverW`，「完成编辑」保存）；四类标签保持原 chip 外观、整颗可勾选，勾选后「删除选中」即时落库（普通作品 `/meta` 整体写回、合集逐字段 `/bundleMeta remove`），支持全选四类/清空选择；无 textarea、禁漫号不在编辑态修改；放弃则连作品名/封面草稿一起丢弃 |
+| 详情编辑模式 | 详情标题栏「✎ 编辑模式」 | 单部作品可在编辑框改作品名，「完成编辑」时 `/meta {renameFolder:true}` 同步重命名磁盘文件夹（ID 不变）；仅通过封面右侧拖拽手柄调整详情封面宽度（`--cov-w`，按作品存 `coverW`，「完成编辑」保存）；四类标签保持原 chip 外观、整颗可勾选，勾选后「删除选中」即时落库（普通作品 `/meta` 整体写回、合集逐字段 `/bundleMeta remove`），支持全选四类/清空选择；无 textarea、禁漫号不在编辑态修改；放弃则连作品名/封面草稿一起丢弃 |
 | 连续添加 | 同上 | 弹窗内点推荐/回车即串行落库，不关闭；普通作品写自身 meta，合集写 bundleMeta |
 | 合集标签编辑 | 合集详情 chip 上 ✎ / × / + | 见 §2.3，同步到所有分册 |
 | 详情静默刷新 | 顶栏「刷新」（详情页仅刷新本作）/ 关闭阅读器 / 窗口回焦 | 详情页不再有独立刷新键，右上角全局刷新在详情页只调 `refreshDetail({manual:true})`，其他界面仍整库重扫；`refreshDetail()` 只重拉 `/api/comics/:id` 并重绘详情区，保留滚动位置、不动导航栈/页码/推荐批次；重绘后必须 `setupCoverLoading()` 重新登记相似推荐卡片的 `data-src` 封面（漏了就是阅读返回后推荐全空白）；编辑态、输入中、弹窗打开、阅读器打开时跳过自动刷新；关闭阅读器先等 `flushProgress()` 落盘再刷新，窗口回焦 1.5s 节流 |
@@ -415,7 +414,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 5.8 设置与个人中心
 
-- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 通用设置**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主；保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（默认开关、数字密码、1–5 道密保、豁免标签）与无效标签库；个性化组含阅读习惯、背景；通用组含常规、快捷键、剪贴板导入、自动抓取、批量抓取、重复、失联、书库。无效标签清单默认折叠在 `<details class="ign-details">` 里，只显示条数，展开后才逐条显示与解除。
+- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 通用设置**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主；保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（由可选插件 `harmony-mode` 提供：默认开关、数字密码、1–5 道密保、豁免标签）、锁屏（由 `screen-lock` 提供：数字密码、启动锁屏、无操作自动锁屏）与无效标签库；个性化组含阅读习惯、背景；通用组含常规、快捷键、剪贴板导入、自动抓取、批量抓取、重复、失联、书库。无效标签清单默认折叠在 `<details class="ign-details">` 里，只显示条数，展开后才逐条显示与解除。
 - 保存设置走 `/api/settings`，校验 `defaultHabitId`、`autoReadInterval`、`historyLimit` 与所有 `hotkey*`；保存后 `bootstrap(true)` 保持滚动位置。
 - 个人中心：`/api/profile` 汇总收藏、书评、统计；统计只算可见作品，但书评保留失联作品的。
 
@@ -427,15 +426,18 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 - `backStack` 记录视图、查询词、分组、页码与滚动位置；重复导航与绕圈导航会去重/截断，避免「返回」来回跳。
 - **连点两次左栏「首页」＝清空所有浏览页**：`navHome()` 第一次点击仍走 `go('home')` 正常压栈，已在首页时的第二次点击调 `clearBrowsePages()` 清掉 `backStack / pageMemory / pendingResume / recReturn`，重绘后顶部「返回上一页」条消失并保留当前滚动位置；只清界面浏览状态，不动作品数据、阅读历史（阅读记录）与磁盘文件。
 
-### 5.10 插件包与 JMComic-Tag-Skill
+### 5.10 插件包（JMComic-Tag-Skill / harmony-mode / screen-lock）
 
 - 插件位于 `plugins/<目录>/`，必须包含 `plugin.json`（`id/name/version/backend/frontend`）；目录存在即已安装。`data/plugin-state.json` 按插件 id 记录 loaded 状态，缺省为加载。
 - 启动时前端 `bootstrap()` 调 `refreshPluginState()` 取列表，再 `loadPluginFrontends()` 逐个加载启用插件的 `frontend.js`（`/api/plugins/:id/asset` 只放行 `frontend.js/frontend.css`，且要求插件已加载）。后端由 `src/plugin-manager.js#dispatch()` 只把请求交给已加载插件；禁用的插件接口自然 404。
-- 目前两个插件包：
-  - `JMComic-Tag-Skill` (`plugins/JMComic-Tag-Skill/`)：详情页禁漫号字段/编辑、按禁漫号抓取 tag 按钮、`Ctrl+Shift+F` 抓取当前作品、`/api/comics/:id/fetch-metadata` 后端。详情页通过 `window.IceDayJmTag.detailFieldHtml/detailActionHtml` 接入，未加载时字段与按钮都不出现。
-  - `extra-fetch` (`plugins/extra-fetch/`)：批量抓取与自动抓取设置，仍通过原 GitHub zip 安装；同样支持加载开关。
-- 设置 → 插件包管理列出已安装插件，每行「加载」复选框（切换后自动刷新页面）与「删除插件」按钮；删除会递归移除插件目录、同名 zip 与状态记录，不触碰其他插件。在线安装只支持 `extra-fetch`。
-- 单部抓取与批量抓取的接口已从 `src/routes/comic-actions.js`、原插件特判中迁出/移除兜底；`fetch-metadata` 在 JM 插件卸载后返回 404，批量接口在 extra-fetch 卸载后返回 404。
+- 目前内置三个插件包（都可独立加载/删除，删除后都可通过 `plugins/<id>.zip` 在线重新安装）：
+  - `JMComic-Tag-Skill` (`plugins/JMComic-Tag-Skill/`)：详情页禁漫号字段/编辑、按禁漫号抓取 tag 按钮、`Ctrl+Shift+F` 抓取当前作品、`/api/comics/:id/fetch-metadata` 后端；同时包含设置页的自动/批量抓取区块，以及 `/api/metadata/batch-*`、`/api/failed/retry` 后端。详情页通过 `window.IceDayJmTag.detailFieldHtml/detailActionHtml` 接入，设置页通过 `window.IceDayJmTag.fetchHtml/batchHtml` 接入；未加载时字段、按钮和设置区块都不出现。
+  - 批量/自动抓取后端位于同插件的 `batch.js`，由 `backend.js` 统一分发；底层抓取引擎、抓取窗口、代理与登录设置仍由主程序共享。
+  - `harmony-mode` (`plugins/harmony-mode/`)：可选和谐模式。启用时在顶栏插入「和谐」开关，在设置页安全分类的 `#setHarmonySlot` 中挂载和谐模式卡片，并注入 `frontend.css` 模糊样式；通过 `window.IceDayHarmony.init/mountSettings` 接入。`/api/harmony/verify` 与 `/api/harmony/security-check` 后端也随插件提供。未加载时上述界面、模糊样式与校验接口都不存在，但设置里的密码/密保/豁免标签保持原值，重新加载后可恢复。`/api/settings` 的和谐字段校验仍留在核心设置路由。
+  - `screen-lock` (`plugins/screen-lock/`)：可选锁屏。启动时由 `window.IceDayScreenLock.init()` 读取 `/api/screen-lock/status`、在顶栏插入 `#screenLockTopBtn`，并在 `#setScreenLockSlot` 挂载设置卡片；首次加载若已设置密码且 `startupLock` 为真则立即锁屏，任何状态下 `locked` 为真都会显示全屏 `#screenLockLayer`（z-index 20000，覆盖 app / reader / 通用弹窗 / busy overlay，并把其它 body 子节点设为 inert）。数字密码为 4–12 位，后端用 scrypt 加盐哈希保存在 `data/screen-lock.json`（不下发 bootstrap）；无操作自动锁屏按 pointer/keyboard/wheel/touch 活动计时。接口 `/api/screen-lock/status|lock|verify|password|settings` 全由插件提供，停用即 404。
+- 插件的快捷键动作：`hotkeyHarmonyToggle`（默认 `Ctrl+Shift+KeyH`）与 `hotkeyScreenLock`（默认 `Ctrl+Shift+KeyL`）加入 `HOTKEY_ACTIONS`；`hotkeyActionVisible()` 只在对应插件已加载时显示这两行。全局 keydown 保持 `typing`/`hotkeyCapture` 守卫：和谐模式在主界面与阅读器内可用且有弹窗时不抢键；立即锁屏在阅读器、弹窗和输入中也可用，但录入快捷键时不触发。两项都支持录入、恢复默认、清除和冲突清理。
+- 设置 → 插件包管理列出已安装插件，每行「加载」复选框（切换后自动刷新页面）与「删除插件」按钮；删除会递归移除插件目录、同名 zip 与状态记录。在线安装支持 `JMComic-Tag-Skill`、`harmony-mode` 与 `screen-lock`（插件包地址分别为 `plugins/JMComic-Tag-Skill.zip`、`plugins/harmony-mode.zip`、`plugins/screen-lock.zip`），删除后可重新安装。
+- 单部抓取与批量/自动抓取接口都已由 `JMComic-Tag-Skill` 插件后端接管；`fetch-metadata` 和批量接口在插件禁用/卸载后返回 404，核心不再保留兜底实现。和谐校验接口同理，由 `harmony-mode` 插件接管；锁屏接口同理，由 `screen-lock` 插件接管。
 
 ---
 
@@ -462,8 +464,13 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | GET | `/api/home` | `pool=<id,id,...>`、`recent=<条数>`、`random=<条数>` 可选 | `topRated / newlyAdded / favorites / random / recentTotal`；每行 `perRow` 本，`newlyAdded` 默认 4 行、`random` 默认 1 行（其余 1 行）；`recent` 按前端 `homeRecentRows` 行数请求，钳到 `recentTotal=可见未失联作品总数`，始终按 `addedAt` 降序；随机池缓存，仅刷新/换一批时换。首页「最近添加」右下角显示最后一部作品的入库时间（`YYYY-MM.DD`，本地时区）与「查看更多」，点击 `homeRecentRows += 2` 后**只把新增两行的卡片追加到 `#homeRecentGrid`、刷新 `#homeRecentFoot`**（不整页重绘，保留已解码封面/滚动位置/`content-visibility` 状态）；**返回前把本次显示作品与合集前 5 张成员封面排进高优缩略图预热队列**，避免滚动到附近时 `/thumb` 同步解码大图 |
 | GET | `/api/profile` | — | `user / favorites / reviews / stats` |
 | POST | `/api/settings` | 任意 `settings` 字段 | 校验后 `Object.assign(store.settings, body)` 并保存；和谐模式字段另行校验密码格式、密保答案与豁免标签，密码/答案不下发 |
-| POST | `/api/harmony/verify` | `pass` | 校验和谐模式密码（退出和谐模式 / 清除密码时用）；没设密码回 `{ok:true,noPass:true}`，密码只在服务端比对 |
-| POST | `/api/harmony/security-check` | `answers[]` | 1–5 道密保答对任一题即 `{ok:true}`（清除密码时可代替当前密码）；未设置答案回 `notSet:true` |
+| POST | `/api/harmony/verify` | `pass` | 校验和谐模式密码（退出和谐模式 / 清除密码时用）；没设密码回 `{ok:true,noPass:true}`，密码只在服务端比对。由 `harmony-mode` 插件后端提供，未加载时 404 |
+| POST | `/api/harmony/security-check` | `answers[]` | 1–5 道密保答对任一题即 `{ok:true}`（清除密码时可代替当前密码）；未设置答案回 `notSet:true`。由 `harmony-mode` 插件后端提供，未加载时 404 |
+| GET | `/api/screen-lock/status` | — | 返回 `configured / locked / startupLock / idleMinutes`；由 `screen-lock` 插件提供，未加载时 404 |
+| POST | `/api/screen-lock/lock` | — | 立即锁定（需要已设置密码）；返回状态并入 `data/screen-lock.json` |
+| POST | `/api/screen-lock/verify` | `pin` | 校验数字密码并解锁；密码错误返回 400 |
+| POST | `/api/screen-lock/password` | `currentPin`、`newPin` 或 `clear:true` | 设置/修改/清除 4–12 位数字密码；清除密码时一并关闭启动锁屏与无操作自动锁屏 |
+| POST | `/api/screen-lock/settings` | `startupLock`、`idleMinutes` | 保存启动时自动锁屏与无操作自动锁屏（0–1440 分钟） |
 | POST | `/api/user` | `name / avatar` | 更新本地用户资料并保存 |
 | GET | `/api/reader-themes` | — | `{themes}` |
 | POST | `/api/reader-themes` | `name, color(#RRGGBB)` | 同名覆盖，返回 `{themes, theme}` |

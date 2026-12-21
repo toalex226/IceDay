@@ -1,0 +1,9 @@
+{
+  "id": "harmony-mode",
+  "name": "和谐模式",
+  "version": "1.0.0",
+  "description": "可选插件：和谐模式开关、数字密码与密保问答、豁免标签、封面与标题模糊样式。",
+  "backend": "backend.js",
+  "frontend": "frontend.js",
+  "builtin": true
+}

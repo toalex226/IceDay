@@ -1,8 +1,8 @@
 {
   "id": "JMComic-Tag-Skill",
   "name": "JMComic-Tag-Skill",
-  "version": "1.0.0",
-  "description": "禁漫号相关：作品详情里的禁漫号展示与编辑、按禁漫号抓取 tag、单部抓取快捷键。",
+  "version": "1.1.0",
+  "description": "禁漫号相关：作品详情里的禁漫号展示与编辑、按禁漫号抓取 tag、单部抓取快捷键，以及批量抓取、自动抓取设置、抓取窗口与失败库重抓。",
   "backend": "backend.js",
   "frontend": "frontend.js",
   "builtin": true

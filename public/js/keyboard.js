@@ -159,6 +159,19 @@ document.addEventListener('keydown', e => {
   if (importKey && !typing && !e.repeat && !hotkeyCapture && isHotkeyEvent(e, importKey)) {
     e.preventDefault(); return importMetaFromClipboard();
   }
+  // 切换和谐模式：主界面与阅读器内均可用；有弹窗或正在输入时不抢键。
+  const harmonyKey = actionKey('hotkeyHarmonyToggle');
+  if (harmonyKey && !e.repeat && !typing && !hotkeyCapture && $('#overlay').hidden &&
+      isHotkeyEvent(e, harmonyKey) &&
+      window.IceDayHarmony && typeof window.IceDayHarmony.toggleHarmony === 'function') {
+    e.preventDefault(); return window.IceDayHarmony.toggleHarmony();
+  }
+  // 立即锁屏：弹窗打开或正在输入时也响应（快捷键录入状态除外），避免被下层界面挡住。
+  const screenLockKey = actionKey('hotkeyScreenLock');
+  if (screenLockKey && !e.repeat && !hotkeyCapture && isHotkeyEvent(e, screenLockKey) &&
+      window.IceDayScreenLock && typeof window.IceDayScreenLock.lock === 'function') {
+    e.preventDefault(); return window.IceDayScreenLock.lock();
+  }
   // 返回上一页（组合可在设置里改）。客户端导航走 replaceState、浏览器历史是空的，
   // 拦下默认后退改走软件内的导航历史，避免按了没反应。
   const backKey = actionKey('hotkeyBack');

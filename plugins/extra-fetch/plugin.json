@@ -1,8 +1,0 @@
-{
-  "id": "extra-fetch",
-  "name": "批量 / 自动抓取插件",
-  "version": "1.0.0",
-  "description": "可选插件：批量抓取元数据、自动抓取设置、抓取窗口与失败库重抓。删除后无法还原，需从 GitHub 重新下载。",
-  "backend": "backend.js",
-  "frontend": "frontend.js"
-}

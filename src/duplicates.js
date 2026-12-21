@@ -455,11 +455,11 @@ function healDuplicates() {
     }
   }
   // 失联记录：磁盘上确实已不存在的，直接移除记录，让"消失的作品"真正消失。
-  // 有用户编辑数据（评分/书评/收藏/进度/书签）的仍保留隐藏，避免误丢。
+  // 有用户编辑数据（书评/收藏/进度/书签）的仍保留隐藏，避免误丢。
   const bookmarked = new Set(store.bookmarks.map(b => String(b.comicId)));
   // 有 recycledPath 的是真回收站条目（实体文件夹仍在 delete/），不能当失联记录清掉。
   const doomed = store.comics.filter(c => c.lost && !c.inDuplicates && !c.recycledPath && (!c.path || !fs.existsSync(c.path)))
-    .filter(c => !c.rating && !(c.reviews || []).length && !c.favorite && !c.progress && !bookmarked.has(String(c.id)))
+    .filter(c => !(c.reviews || []).length && !c.favorite && !c.progress && !bookmarked.has(String(c.id)))
     .map(c => c.id);
   if (doomed.length) {
     const set = new Set(doomed);
@@ -574,8 +574,8 @@ function replaceKeeper(id) {
 
   let keeperMoved = null;
   if (keeper) {
-    // 用户数据迁移到留下来的这份（正主记录进回收站，留着会重复统计评分/书评）
-    for (const k of ['rating', 'views', 'progress']) if (!c[k] && keeper[k]) c[k] = keeper[k];
+    // 用户数据迁移到留下来的这份（正主记录进回收站，留着会重复统计书评/进度）
+    for (const k of ['views', 'progress']) if (!c[k] && keeper[k]) c[k] = keeper[k];
     if (!c.favorite && keeper.favorite) c.favorite = true;
     if (!c.collectionId && keeper.collectionId) c.collectionId = keeper.collectionId;
     if (!c.lastRead && keeper.lastRead) c.lastRead = keeper.lastRead;
@@ -595,7 +595,7 @@ function replaceKeeper(id) {
     keeperMoved = { id: keeper.id, title: keeper.title, from: keeperDir || keeper.path || '', to: recycled };
     if (recycled) { keeper.recycledPath = recycled; keeper.recycledAt = nowISO(); }
     keeper.lost = true;
-    keeper.rating = 0; keeper.reviews = []; keeper.progress = 0; keeper.lastRead = null; keeper.views = 0;
+    keeper.reviews = []; keeper.progress = 0; keeper.lastRead = null; keeper.views = 0;
     keeper.favorite = false;
     delete keeper.collectionId; delete keeper.shelfTags; delete keeper.habitId;
     delete keeper.inDuplicates; delete keeper.duplicateOf; delete keeper.duplicateReason; delete keeper.duplicateAt;

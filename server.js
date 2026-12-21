@@ -90,8 +90,8 @@ function start(port = PORT) {
       if (!isLocalRequest(req)) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Forbidden'); }
       const u = new URL(req.url, 'http://localhost');
       if (u.pathname.startsWith('/api/')) return await handle(req, res, u);
-      if (u.pathname === '/media') return serveMedia(res, u);
-      if (u.pathname === '/thumb') return serveThumb(res, u);
+      if (u.pathname === '/media') return serveMedia(res, u, req);
+      if (u.pathname === '/thumb') return serveThumb(res, u, req);
       if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
       return serveStatic(req, res, u.pathname);
     } catch (e) {

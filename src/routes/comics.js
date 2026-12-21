@@ -11,6 +11,7 @@ const {
   dissolveBundle,
   editBundle,
   matchQuery,
+  queryTerms,
   publicComic,
   queryComics,
   sendJson,
@@ -19,6 +20,19 @@ const {
   visibleComics,
   windowPerRow
 } = require('../api-shared');
+
+/* 精选作品：只保留仍可见的记录，旧 id 原样留在用户数据里不删，失联 / 停用 / 合集成员暂不展示。 */
+function featuredOf(user) {
+  const ids = Array.isArray(user?.featured) ? user.featured.slice(0, 8) : [];
+  const visible = new Set(visibleComics().map(c => c.id));
+  const out = [];
+  for (const id of ids) {
+    const c = store.comic(id);
+    if (!c || c.lost || !visible.has(c.id) || out.some(x => x.id === c.id)) continue;
+    out.push(publicComic(c));
+  }
+  return out;
+}
 
 module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -52,7 +66,7 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
   if (p === '/api/home' && method === 'GET') {
     const all = visibleComics().filter(c => !c.lost);
     const take = windowPerRow();
-    // 高分榜 / 收藏 / 随机推荐各一行，收藏最多两行；最近添加初始两行，前端「查看更多」每次加两行，
+    // 收藏 / 随机推荐各一行，收藏最多两行；最近添加初始两行，前端「查看更多」每次加两行，
     // 由 recent/random 参数按行数要数据，避免一次把整个书库下发给首页。
     const want = (key, fallback) => {
       const raw = Number(u.searchParams.get(key));
@@ -60,9 +74,7 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     };
     const recentTake = Math.min(all.length, Math.max(take, want('recent', take * 2)));
     const randomTake = Math.min(all.length, Math.max(1, want('random', take)));
-    // 高分榜只认「已发表书评」的评分：只点星星没发表书评、或书评被删掉，都不该继续留在榜上。
     const byAdded = sortComics(all, 'added'); // 最近添加与收藏共用一次排序，不再对同一库排两遍
-    const topRated = sortComics(all.filter(c => c.rating > 0 && (c.reviews || []).length > 0), 'rating').slice(0, take).map(c => publicComic(c));
     const newlyAdded = byAdded.slice(0, recentTake).map(c => publicComic(c));
     const favorites = byAdded.filter(c => c.favorite).slice(0, take * 2).map(c => publicComic(c));
     const random = (() => {
@@ -89,11 +101,11 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     // 主进程保持空闲，滚动加载不再被同步解码打断。
     return sendJson(res, 200, {
       recentTotal: all.length, // 「最近添加」还能再展开多少，前端据此决定是否显示「查看更多」
-      topRated, newlyAdded, favorites, random
+      newlyAdded, favorites, random
     });
   }
 
-  /* 个人中心编辑资料：只允许改名字 / 头像 / 个性签名三项，其余用户数据不开放写入。
+  /* 个人中心编辑资料：名字 / 头像 / 个性签名 / 精选作品，其余用户数据不开放写入。
      头像由前端裁成 256px 正方形 JPEG 的 dataURL 后随库文件一起持久化，不依赖本地图片路径。 */
   if (p === '/api/profile' && method === 'POST') {
     const name = String(body.name ?? '').trim().slice(0, 40);
@@ -103,9 +115,21 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     if (avatar && !/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(avatar))
       return sendJson(res, 400, { error: '头像格式无效' });
     if (avatar.length > 600 * 1024) return sendJson(res, 400, { error: '头像图片过大' });
-    store.data.user = { ...(store.data.user || {}), name, avatar, signature };
+    const prev = store.data.user || {};
+    let featured = Array.isArray(prev.featured) ? prev.featured.filter(x => typeof x === 'string').slice(0, 8) : [];
+    if (Array.isArray(body.featured)) {
+      const visible = new Set(visibleComics().map(c => c.id));
+      const seen = new Set(); featured = [];
+      for (const v of body.featured) {
+        const id = String(v ?? '');
+        if (!id || seen.has(id) || !visible.has(id) || !store.comic(id)) continue;
+        seen.add(id); featured.push(id);
+        if (featured.length >= 8) break;
+      }
+    }
+    store.data.user = { ...prev, name, avatar, signature, featured };
     store.save();
-    return sendJson(res, 200, { user: store.data.user });
+    return sendJson(res, 200, { user: store.data.user, featured: featuredOf(store.data.user) });
   }
 
   if (p === '/api/profile' && method === 'GET') {
@@ -116,15 +140,25 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     reviews.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     return sendJson(res, 200, {
       user: store.data.user,
+      featured: featuredOf(store.data.user),
       favorites: sortComics(all.filter(c => c.favorite), 'added').map(c => publicComic(c)),
       reviews,
       stats: {
         comics: all.length,
         favorites: all.filter(c => c.favorite).length,
-        reviews: reviews.length,
-        avgRating: (() => { const r = all.filter(c => c.rating > 0 && (c.reviews || []).length); return r.length ? +(r.reduce((s, c) => s + c.rating, 0) / r.length).toFixed(1) : 0; })()
+        reviews: reviews.length
       }
     });
+  }
+
+  /* 精选作品挑选器：只从书库可见作品里按关键词取最近添加的一批，避免把整库下发到前端。 */
+  if (p === '/api/profile/candidates' && method === 'GET') {
+    const q = String(u.searchParams.get('q') || '').trim().slice(0, 80);
+    const limit = Math.max(1, Math.min(80, Number(u.searchParams.get('limit')) || 60));
+    const terms = q ? queryTerms(q) : null;
+    const items = sortComics(visibleComics().filter(c => !c.lost && matchQuery(c, q, terms)), 'added')
+      .slice(0, limit).map(c => publicComic(c));
+    return sendJson(res, 200, { items });
   }
 
   /* ---------- 合集：创建 / 编辑 / 解散 / 成员 / 候选 ---------- */

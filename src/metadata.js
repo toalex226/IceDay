@@ -430,7 +430,6 @@ function comicFromEntry(entry) {
     chapters: entry.chapters || [],
     folderPath: entry.path,
     addedAt: nowISO(),
-    rating: 0,
     reviews: [],
     favorite: false,
     liked: false,

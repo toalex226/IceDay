@@ -1,0 +1,36 @@
+/* IceDay 和谐模式插件样式：仅在插件加载时注入。 */
+/* 顶栏和谐模式：纽扣式开关，常态不抢眼，开启后高亮 */
+.harmony-toggle{display:inline-flex;align-items:center;gap:7px;padding:4px 9px;border-radius:999px;color:#5b6b82;transition:background .15s,color .15s}
+.harmony-toggle>svg{width:15px;height:15px}
+.harmony-toggle:hover{background:var(--accent-soft);color:var(--accent)}
+.harmony-track{position:relative;width:32px;height:18px;border-radius:999px;background:#cbd5e1;transition:background .18s;flex-shrink:0}
+.harmony-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.28);transition:transform .18s}
+.harmony-label{font-size:12px;white-space:nowrap}
+.harmony-toggle.on{background:var(--accent-soft);color:var(--accent)}
+.harmony-toggle.on .harmony-track{background:var(--accent)}
+.harmony-toggle.on .harmony-knob{transform:translateX(14px)}
+#harmonyQaCount{margin-left:2px}
+@media(max-width:820px){.harmony-label{display:none}}
+
+/* ---------- 和谐模式：封面 / 名称 / 标签统一模糊，豁免作品不打码 ---------- */
+body.harmony-mode .card:not(.harmony-exempt) .card-cover img,
+body.harmony-mode .card:not(.harmony-exempt) .bundle-sheet,
+body.harmony-mode .detail:not(.harmony-exempt) .detail-cover img,
+body.harmony-mode .detail:not(.harmony-exempt) .bundle-sheet,
+body.harmony-mode .bundle-part:not(.harmony-exempt) .bp-cover img{filter:blur(14px);transform:scale(1.08)}
+body.harmony-mode .card:not(.harmony-exempt) .card-title,
+body.harmony-mode .card:not(.harmony-exempt) .card-alt,
+body.harmony-mode .card:not(.harmony-exempt) .card-sub,
+body.harmony-mode .detail-head:not(.harmony-exempt) .detail-title,
+body.harmony-mode .detail-head:not(.harmony-exempt) .detail-alt-title,
+body.harmony-mode .detail:not(.harmony-exempt) .detail-info .chip[data-searchtag],
+body.harmony-mode .detail:not(.harmony-exempt) .detail-info .chip[data-picktag],
+body.harmony-mode .bundle-part:not(.harmony-exempt) .bp-text b{filter:blur(5px);user-select:none}
+/* 个人中心：书评封面/评语、收藏封面/名称同样受和谐模式保护；豁免作品不打码。 */
+body.harmony-mode .profile-review-card:not(.harmony-exempt){overflow:hidden}
+body.harmony-mode .profile-review-card:not(.harmony-exempt) .profile-review-cover{filter:blur(14px);transform:scale(1.08)}
+body.harmony-mode .profile-review-card:not(.harmony-exempt) .profile-review-title,
+body.harmony-mode .profile-review-card:not(.harmony-exempt) .profile-review-text{filter:blur(6px);user-select:none;pointer-events:none}
+body.harmony-mode .profile-fav:not(.harmony-exempt) .profile-fav-cover img{filter:blur(12px);transform:scale(1.12)}
+body.harmony-mode .profile-fav:not(.harmony-exempt) b{filter:blur(5px);user-select:none}
+body.harmony-mode .recap-cover:not(.harmony-exempt) img{filter:blur(8px);transform:scale(1.12)}

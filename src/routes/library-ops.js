@@ -50,6 +50,19 @@ module.exports = async function handleLibraryOps(req, res, u, body, rawBgUpload)
     } catch (e) { return sendJson(res, 400, { error: '移动失败：' + (e.message || '') }); }
   }
 
+  /** 启用 / 停用书库：只在显示层屏蔽，作品记录、标签、评分一概不动，可随时恢复。 */
+  if (p === '/api/library/enabled' && method === 'POST') {
+    const root = normalizePath(body.path);
+    const f = folderEntry(root);
+    if (!f) return sendJson(res, 404, { error: '书库不存在' });
+    if (f.isDuplicates || f.isFailed) return sendJson(res, 400, { error: '该库由程序管理，不能停用' });
+    const enabled = body.enabled !== false;
+    try {
+      const updated = store.setFolderEnabled(root, enabled);
+      return sendJson(res, 200, { path: updated.path, enabled: store.isFolderEnabled(updated) });
+    } catch (e) { return sendJson(res, 400, { error: e.message || '操作失败' }); }
+  }
+
   if (p === '/api/library/remove' && method === 'POST') {
     const root = normalizePath(body.path);
     const before = store.comics.length;

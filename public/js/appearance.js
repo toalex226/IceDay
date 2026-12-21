@@ -200,8 +200,9 @@ function applyAppBackground() {
 const PAGED_VIEWS = ['library', 'favorites', 'collection', 'folder', 'tag', 'search', 'bookmarks', 'recycle', 'failed', 'history'];
 function pagedView() { return PAGED_VIEWS.includes(state.view); }
 /** 前端切片视图的页数计算与页码钳制。 */
-function setListPage(total) {
-  state.pages = Math.max(1, Math.ceil(total / pageCapacity()));
+function setListPage(total, capOverride = 0) {
+  const cap = capOverride > 0 ? capOverride : pageCapacity();
+  state.pages = Math.max(1, Math.ceil(total / cap));
   state.page = Math.max(1, Math.min(state.page || 1, state.pages));
 }
 function pageCols() { return windowPreset().perRow; }

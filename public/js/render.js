@@ -17,8 +17,6 @@ let renderToken = 0;
 async function render() {
   const token = ++renderToken;
   const fresh = () => token === renderToken; // 快速切换时丢弃过期的异步结果
-  const sc = state.restoreScroll || 0;
-  state.restoreScroll = 0;
   // 重绘会替换整块 DOM：只从「当前这部作品」的 textarea 收拢草稿，避免切标签时丢字。
   // reviewDraftFor 记录当前 DOM 属于哪部作品；换作品 / 发表 / 确认离开时会被清掉，
   // 否则旧文字会被重新收回 state，串到下一部作品或造成「已发表却提示未发表」。
@@ -30,6 +28,14 @@ async function render() {
   const content = $('#content');
   const prevView = state.prevView;        // 用于判断「是否刚进入设置页」，决定要不要重放分区动画
   state.prevView = v;
+  // 滚动位置：调用方显式指定优先（0=回顶，数值=恢复到该位置）；未指定时，同一视图的
+  // 「就地重绘」（换一批 / 展开标签 / 编辑书评 / 排序 / 删标签…）保留当前位置，只有跨视图
+  // 导航才回到顶部。restoreScroll 以 null 表示「本次未指定」，读取后立即清空。
+  // 这样所有就地操作都不会再闪回顶部，无需在每个调用点手动补 scrollTop。
+  const sc = state.restoreScroll === null || state.restoreScroll === undefined
+    ? (prevView === v && content ? content.scrollTop : 0)
+    : state.restoreScroll;
+  state.restoreScroll = null;
   // 离开详情页时丢弃编辑草稿：只有点「保存修改」才落盘。
   if (v !== 'detail' && state.detailEditing) {
     state.detailEditing = false; state.detailEditId = null; state.detailDraft = null; state.detailPicked = null;
@@ -42,7 +48,7 @@ async function render() {
   try {
     if (v === 'home') { await loadHome(); if (!fresh()) return; content.innerHTML = viewHome(); }
     else if (v === 'recycle') { state.recycle = await api('/api/recycle'); if (!fresh()) return; setListPage(state.recycle?.items?.length || 0); content.innerHTML = viewRecycle(); }
-    else if (v === 'bookmarks') { state.bookmarks = await api('/api/bookmarks'); if (!fresh()) return; setListPage(state.bookmarks?.items?.length || 0); content.innerHTML = viewBookmarks(); }
+    else if (v === 'bookmarks') { state.bookmarks = await api('/api/bookmarks'); if (!fresh()) return; setListPage(state.bookmarks?.items?.length || 0, bookmarkCapacity()); content.innerHTML = viewBookmarks(); }
     else if (v === 'history') {
       const r = await api('/api/history');
       if (!fresh()) return;
@@ -87,12 +93,6 @@ async function render() {
         state.historyMarked.add(state.comicId);
         api('/api/comics/' + encodeURIComponent(state.comicId) + '/visit', { method: 'POST', body: {} }).catch(() => {});
       }
-      // 没有已发表书评的旧分数一律清掉：既是「未发表不算分」，也防止继续留在高分榜。
-      if (detail.rating > 0 && !(detail.reviews || []).length) {
-        await api(url + '/rate', { method: 'POST', body: { score: 0 } });
-        if (!fresh()) return;
-        detail.rating = 0;
-      }
       // 推荐按作品缓存批号：只有首次进入该作品才取候选池建批，重进复用同一批不被刷掉。
       const recEntry = await prepareRec(state.comicId);
       if (!fresh()) return;
@@ -107,11 +107,18 @@ async function render() {
       state.profile = await api('/api/profile'); if (!fresh()) return;
       content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
       if (v === 'settings') {
-      paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus(); fillJmAccount();
+      paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus();
       paintPluginCard(); await mountExtraPlugin();
+      // 禁漫账号密码框由抓取插件 mountExtraPlugin() 插入 DOM，必须在它之后回填，
+      // 否则 fillJmAccount 找不到 #setJmPass 直接返回，用户会以为密码没保存。
+      fillJmAccount();
+      window.IceDayHarmony?.mountSettings?.();
+      window.IceDayScreenLock?.mountSettings?.();
     }
     }
     else {
+      // 评分排序已移除：旧 URL/hash 里残留的 sort=rating 兜底回默认，避免后端未知排序值。
+      if (state.sort === 'rating') state.sort = 'added';
       const params = new URLSearchParams({ sort: state.sort });
       if (state.q) params.set('q', state.q);
       if (v === 'favorites') params.set('favorite', 'true');
@@ -147,7 +154,7 @@ async function render() {
   if (selectBtn) selectBtn.classList.toggle('active-mode', state.selectMode);
   if (state.selectMode) content.insertAdjacentHTML('afterbegin',
     state.selectKind === 'failed' ? failedSelectBar() : selectBar());
-  if (v === 'settings') { applySettingsCategory(prevView !== 'settings'); syncQaRows(); }
+  if (v === 'settings') applySettingsCategory(prevView !== 'settings');
   setupCoverLoading();
   setupRecommendCarousel();
   setupBundleCarousel();
@@ -303,7 +310,8 @@ async function fillThumb({ id, img }) {
   if (img.isConnected && img.complete && img.naturalWidth > 0) {
     source = img; sw = img.naturalWidth; sh = img.naturalHeight;
   } else {
-    const blob = await (await fetch(img.currentSrc || img.src, { cache: 'force-cache' })).blob();
+    // no-cache：回填缓存前必须向服务端验证，避免封面换了却拿浏览器里的旧图回填。
+    const blob = await (await fetch(img.currentSrc || img.src, { cache: 'no-cache' })).blob();
     source = await createImageBitmap(blob); sw = source.width; sh = source.height;
   }
   const th = Math.max(1, Math.round(sh * (220 / sw)));

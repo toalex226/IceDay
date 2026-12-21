@@ -47,9 +47,9 @@ async function bootstrap(keepScroll = false) {
   applyAppBackground();
   await refreshPluginState();
   await loadPluginFrontends(); // 插件前端脚本必须在首次渲染详情/设置前就位
-  // 只在首次加载按「默认打开」决定；之后用户在顶栏切过态，不被 bootstrap 反复重置。
-  if (state.harmony === null) state.harmony = !!state.boot.settings.harmonyDefaultOn;
-  applyHarmony();
+  // 和谐模式由可选插件提供；插件加载后自行初始化顶栏开关与当前状态。
+  window.IceDayHarmony?.init?.();
+  await window.IceDayScreenLock?.init?.();
   applyTopAvatar(state.boot.user);
   applyPerRow(); applyDisplayPreset(); applyNavMode(); applyHash(true); renderNav(); renderTags();
   renderedWindowKey = autoWindowKey();
@@ -83,8 +83,18 @@ function applyHash(keepPage = false) {
     const id = arg || '';
     if (state.view !== 'detail' || state.comicId !== id) pushBack();
   } else if (state.view === 'detail') {
-    const source = state.backStack.pop();
-    state.restoreScroll = source?.scrollTop || 0;
+    // 浏览器 hash 后退离开详情：只有返回栈顶正好就是目标界面时才消费它（恢复滚动位置），
+    // 否则保留来源记录，避免外部直接改 hash 把返回栈弹坏。
+    const target = { q: '', folderPath: '', collectionId: '', tag: '', tagField: 'tags' };
+    if (v === 'tag') Object.assign(target, parseTagHash(arg));
+    else if (v === 'search') target.q = decodeURIComponent(arg || '');
+    else if (v === 'folder') target.folderPath = decodeURIComponent(arg || '');
+    else if (v === 'collection') target.collectionId = arg || '';
+    const top = state.backStack[state.backStack.length - 1];
+    if (top && backSame(top, v, target)) {
+      state.backStack.pop();
+      state.restoreScroll = top.scrollTop || 0;
+    } else state.restoreScroll = 0;
   }
   Object.assign(state, { view: v, comicId: '', tag: '', tagField: 'tags', folderPath: '', collectionId: '', q: '' });
   if (v === 'tag') Object.assign(state, parseTagHash(arg));
@@ -247,17 +257,10 @@ async function go(view, extra = {}, noHistory = false) {
   if (prev === 'detail' && (view !== 'detail' || (extra.comicId && extra.comicId !== state.comicId)) && !(await confirmLeaveDetail())) return;
   if (prev === 'settings' && view !== 'settings' && !(await confirmLeaveSettings())) return;
   if (pagedView() && prev !== view) state.pageMemory[viewKey(prev)] = state.page;
-  if (!noHistory) {
-    // 目标是历史里访问过的界面（典型：首页 → 作品 A → 导航回首页 → 再点 A）：
-    // 把中间绕的圈直接丢掉，否则「返回」会在同一部作品与首页之间来回跳、要点好几次才退干净。
-    // 只查栈底之外（i > 0）—— 栈底是最初落地的界面，顺着导航回它仍应保留「返回上一页」。
-    let hit = -1;
-    for (let i = state.backStack.length - 1; i > 0; i--) {
-      if (backSame(state.backStack[i], view, extra)) { hit = i; break; }
-    }
-    if (hit > 0) state.backStack.length = hit;
-    else pushBack(); // 每次「前进」导航把当前页面压栈；「返回上一页」(noHistory) 不再重复记录
-  }
+  // 严格后进先出：每次「前进」导航都把当前界面压栈，返回时只弹栈顶。
+  // 不再做「目标是历史里访问过的界面就截断栈」的去重——那会丢掉中间经过的作者页/搜索页/详情，
+  // 表现为 首页→A→作者页→B 点返回直接掉回首页。重复导航已由上面的 isSameView 挡掉。
+  if (!noHistory) pushBack();
   // 详情阶段保留来源列表的页码，返回（含浏览器后退）时能回到原来那一页
   if (view !== 'detail' && !('page' in extra)) state.page = 1;
   // 搜索关键词只属于「搜索结果」：主动切到别的界面就清掉，
@@ -276,6 +279,9 @@ async function go(view, extra = {}, noHistory = false) {
     if (noHistory && saved > 1) state.page = saved;
   } else state.pendingResume = null;
   $('#overlay').hidden = true;
+  // 导航一律回到新页面顶部；render() 对「未指定」的同视图就地重绘才会保留滚动位置。
+  // goBack() 会先写好要恢复的滚动位置，这里不能无条件覆盖成 0，否则返回上一页会丢滚动位置。
+  if (state.restoreScroll === null || state.restoreScroll === undefined) state.restoreScroll = 0;
   updateHash(); renderNav(); render();
 }
 /** 连点两次左栏「首页」＝清空所有浏览页：导航栈、页码记忆、一次性提示全部归零，回到干净首页。
@@ -326,8 +332,10 @@ function renderNav() {
     const count = f.isDuplicates && Number.isFinite(b.stats.dupCount) ? b.stats.dupCount : f.count;
     return `<button class="nav-item ${top ? 'nav-topfolder' : 'nav-sub'} ${state.view === 'folder' && state.folderPath === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" data-navfolder="${esc(f.path)}" data-navlevel="${lv}" title="${esc(f.path)} · 长按 0.1 秒拖动调整顺序/层级 · 右键查看属性">${ic.folder}<span>${esc(f.name)}</span>${top ? '<span class="lvl-tag">一级</span>' : ''}<span class="badge">${count}</span></button>`;
   };
-  const subs2 = folders.filter(f => (f.level || 2) !== 1);
-  const tops = folders.filter(f => (f.level || 2) === 1);
+  // 已停用的书库不显示（作品只在显示层屏蔽，设置页仍可重新启用）。
+  const activeFolders = folders.filter(f => f.enabled !== false);
+  const subs2 = activeFolders.filter(f => (f.level || 2) !== 1);
+  const tops = activeFolders.filter(f => (f.level || 2) === 1);
   const folderItems = subs2.length ? subs2.map(f => folderRow(f, false)).join('')
     : '<div class="nav-empty">暂无二级书库（可拖动提升）</div>';
   const collItems = collections.map(c =>

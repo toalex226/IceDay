@@ -1,14 +1,14 @@
 'use strict';
 
 /**
- * 额外功能插件后端：批量抓取 / 自动抓取编排。
- * 只有插件目录存在时才会被 src/plugin-manager.js 加载；删除目录后这些接口全部 404。
- * 共用的底层能力（元数据写回、文件夹改名等）来自主程序导出的 helpers，功能状态与编排在插件内。
+ * JMComic-Tag-Skill 批量 / 自动抓取模块。
+ * 由同插件 backend.js 在加载时引入；插件未安装或未加载时这些接口全部 404。
+ * 共用的底层能力（元数据写回、文件夹改名等）来自主程序，批量编排与状态留在插件内。
  */
 const path = require('path');
 const store = require('../../src/store');
 const { sendJson, nowISO, isAppDir, isUnder, APP_ROOT } = require('../../src/util');
-const { fetchOnline, testJmLogin } = require('../../src/metadata');
+const { fetchOnline } = require('../../src/metadata');
 const { writeFailureList, markFailed, restoreFailed, LIST_FILE: FAILED_LIST_FILE } = require('../../src/failed');
 const api = require('../../src/api');
 const { applyFetched, renameComicFolderToTitle, displayTitleOf } = api.helpers;
@@ -73,18 +73,11 @@ function applyFetchedForBatch(comic, meta, source, options = { replaceLists: tru
   });
 }
 
-async function optionalJmLogin() {
-  if (!(store.settings.jmUser && store.settings.jmPass)) return '';
-  try {
-    const lg = await testJmLogin(store.settings, { reuse: true });
-    if (lg && lg.ok) return '';
-    const why = (lg && (lg.loginError || lg.error)) || '登录态不可用';
-    return '未登录（' + why + '）：本次按匿名 / 抓取窗口抓取，部分登录才可见的字段可能缺失；'
-      + '账号或网络恢复后再抓一次即可补齐。';
-  } catch (e) {
-    return '登录预检异常（' + (e.message || '未知') + '）：本次按匿名 / 抓取窗口抓取。';
-  }
-}
+// 不在开跑前做任何登录预检：testJmLogin 内部会 stopJmWorker + 重建 worker，
+// 与首部抓取的 ensureJmWorker 抢同一个单例，会杀掉在途请求、让抓取卡住或失败。
+// 登录态由第一部抓取自己走 ensureJmWorker 完成（fetchOnline 里已有），无需预热。
+// 保留此空函数只是占位，避免改动两处调用点。
+function warmJmLogin() { /* 无副作用：登录交给抓取流程自己完成 */ }
 
 function startBatch(targets, scope = 'pending', extra = {}) {
   Object.assign(batchFetch, {
@@ -244,28 +237,36 @@ async function handle(req, res, u, body) {
     sendJson(res, 200, batchStatus()); return true;
   }
   if (p === '/api/metadata/batch-fetch' && method === 'POST') {
-    if (batchFetch.running) sendJson(res, 409, { error: '批量抓取正在进行中' }); return true;
-    const loginNote = await optionalJmLogin();
-    if (body.scope === 'failed') sendJson(res, 200, startFailedRetry(body.ids, loginNote)); return true;
+    if (batchFetch.running) { sendJson(res, 409, { error: '批量抓取正在进行中' }); return true; }
+    // 登录预检放后台，不再阻塞开跑（抓取内部会复用同一 worker 的登录态）。
+    warmJmLogin();
+    const loginNote = '';
+    if (body.scope === 'failed') { sendJson(res, 200, startFailedRetry(body.ids, loginNote)); return true; }
     if (body.scope === 'all') {
       const targets = batchAllTargets(!!body.includeManual);
-      if (!targets.length) sendJson(res, 200, {
-        started: false, total: 0, scope: 'all',
-        message: '没有可重抓的作品（没有禁漫号、失联、失败库里的作品都跳过；手动标注的默认也跳过）'
-      }); return true;
+      if (!targets.length) {
+        sendJson(res, 200, {
+          started: false, total: 0, scope: 'all',
+          message: '没有可重抓的作品（没有禁漫号、失联、失败库里的作品都跳过；手动标注的默认也跳过）'
+        });
+        return true;
+      }
       sendJson(res, 200, startBatch(targets, 'all', { loginNote })); return true;
     }
     const targets = batchPending();
-    if (!targets.length) sendJson(res, 200, { started: false, total: 0, scope: 'pending', message: '没有需要抓取的作品（已抓取过的、以及你自己打过标签的都自动跳过）' }); return true;
+    if (!targets.length) {
+      sendJson(res, 200, { started: false, total: 0, scope: 'pending', message: '没有需要抓取的作品（已抓取过的、以及你自己打过标签的都自动跳过）' });
+      return true;
+    }
     sendJson(res, 200, startBatch(targets, 'pending', { loginNote })); return true;
   }
   if (p === '/api/failed/retry' && method === 'POST') {
-    if (batchFetch.running) sendJson(res, 409, { error: '批量抓取正在进行中，请稍候' }); return true;
-    const loginNote = await optionalJmLogin();
-    sendJson(res, 200, startFailedRetry(body.ids, loginNote)); return true;
+    if (batchFetch.running) { sendJson(res, 409, { error: '批量抓取正在进行中，请稍候' }); return true; }
+    warmJmLogin();
+    sendJson(res, 200, startFailedRetry(body.ids, '')); return true;
   }
   if (p === '/api/metadata/batch-cancel' && method === 'POST') {
-    if (!batchFetch.running) sendJson(res, 200, { canceled: false, message: '当前没有正在进行的批量抓取' }); return true;
+    if (!batchFetch.running) { sendJson(res, 200, { canceled: false, message: '当前没有正在进行的批量抓取' }); return true; }
     batchFetch.cancelRequested = true;
     sendJson(res, 200, { canceled: true, message: '已请求取消，当前这一部抓完后即停止' }); return true;
   }

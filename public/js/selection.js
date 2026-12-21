@@ -217,7 +217,7 @@ async function purgeRecycle(ids) {
   if (!n) return toast('回收站是空的');
   const title = all ? '清空回收站' : '彻底删除作品';
   const ok = await askConfirm(title,
-    `<div style="font-size:13px;color:#666;line-height:1.9">将<b style="color:#d9534f">永久删除</b> ${n} 个条目在 <b>delete/</b> 里的漫画文件夹，并移除对应的书名、评分、书评与阅读记录。<br>此操作不可撤销，删除后释放磁盘空间。</div>`,
+    `<div style="font-size:13px;color:#666;line-height:1.9">将<b style="color:#d9534f">永久删除</b> ${n} 个条目在 <b>delete/</b> 里的漫画文件夹，并移除对应的书名、书评与阅读记录。<br>此操作不可撤销，删除后释放磁盘空间。</div>`,
     all ? '清空回收站' : '彻底删除');
   if (!ok) return;
   try {

@@ -8,6 +8,7 @@ const {
   THUMBS_DIR,
   bootstrapPayload,
   fs,
+  healStaleCover,
   idFrom,
   nowISO,
   publicSettings,
@@ -15,6 +16,7 @@ const {
   store,
   thumbPath
 } = require('../api-shared');
+const { thumbFresh, writeThumbMeta } = require('../thumbs');
 
 module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -36,7 +38,8 @@ module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
   // 生成放在渲染进程（浏览器图像解码天然异步），主进程不再被 nativeImage 同步解码卡住。
   if (p === '/api/thumb' && method === 'POST') {
     const id = String(body.id || '');
-    if (!/^[a-zA-Z0-9_-]+$/.test(id) || !store.comic(id)) return sendJson(res, 404, { error: '作品不存在' });
+    const c = store.comic(id);
+    if (!/^[a-zA-Z0-9_-]+$/.test(id) || !c) return sendJson(res, 404, { error: '作品不存在' });
     const m = /^data:image\/jpeg;base64,(.+)$/s.exec(String(body.jpeg || ''));
     if (!m) return sendJson(res, 400, { error: '只接受 jpeg dataURL' });
     let buf;
@@ -45,13 +48,18 @@ module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
     if (!buf || buf.length < 128 || buf.length > 512 * 1024 || buf[0] !== 0xFF || buf[1] !== 0xD8) {
       return sendJson(res, 400, { error: '图片数据无效' });
     }
+    healStaleCover(c);
+    const src = (c.cover && fs.existsSync(c.cover)) ? c.cover : '';
+    if (!src) return sendJson(res, 200, { ok: true, skipped: true }); // 封面已不存在：不缓存旧图
     const fp = thumbPath(id);
-    if (!fs.existsSync(fp)) { // 已有缓存直接复用：幂等，重复回填无副作用
+    // 已有缓存只在仍对应当前封面时复用（幂等）；旧封面被删/替换后覆盖重写。
+    if (!fs.existsSync(fp) || !thumbFresh(id, src)) {
       try {
         fs.mkdirSync(THUMBS_DIR, { recursive: true });
         const tmp = fp + '.tmp';
         fs.writeFileSync(tmp, buf);
         fs.renameSync(tmp, fp);
+        writeThumbMeta(id, src);
       } catch (e) { return sendJson(res, 500, { error: '写入缩略图失败：' + e.message }); }
     }
     return sendJson(res, 200, { ok: true });

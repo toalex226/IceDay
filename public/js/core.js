@@ -83,6 +83,9 @@ const state = {
   detailEditing: false, detailEditId: null, detailDraft: null,
   detailPicked: null, // { tags:Set, authors:Set, characters:Set, works:Set } 勾选待删的标签
   selectMode: false, selectKind: 'delete', selected: new Set(), randomRefresh: false, randomPoolIds: null,
+  // 首页「换一批」洗牌袋：一轮内每部作品恰好出现一次，杜绝短期重复；袋空才重新洗牌装袋。
+  randomBag: [],        // 当前袋中尚未消费的作品 id（已 Fisher–Yates 洗牌，从尾部 pop）
+  randomLastId: null,   // 上一批最后一部的 id，用于跨袋接缝防重复
   homeRecentRows: 2, // 首页「最近添加」初始两行；「查看更多」每次 +2 行
   batchIncludeManual: false, // 重抓全库时是否连手动标注的作品一起覆写（只是界面勾选，不写进设置文件）
   moveTarget: 'default',
@@ -90,7 +93,7 @@ const state = {
   harmony: null,
   harmonySettingCat: 'security', // 设置页左侧分区当前选中项（默认落在安全设置，方便找到和谐模式）
   prevView: null, // 上一次渲染的视图，用于判断是否刚进入设置页、决定要不要重放分区动画
-  plugin: null, // 额外功能插件包状态（兼容旧引用）；新代码使用 state.plugins
+  plugin: null, // 主插件包状态（兼容旧引用，指向 JMComic-Tag-Skill）；新代码使用 state.plugins
   plugins: [], // 已安装插件包列表（/api/plugins）
   pluginAvailable: [], // 可在线安装但当前未安装的插件包
   extraFetchLoaded: false,
@@ -108,4 +111,12 @@ function visibleMeta(arr, field) {
 function coverState(c) {
   const r = Number(c?.coverRotate);
   return { rot: [0, 90, 180, 270].includes(r) ? r : 0, mirror: !!c?.coverMirror };
+}
+function coverClass(c) {
+  const s = coverState(c);
+  return `cover-r${s.rot}${s.mirror ? ' cover-mirror' : ''}`;
+}
+function coverStyle(c) {
+  const s = coverState(c);
+  return `--cov-rot:${s.rot}deg;--cov-flip:${s.mirror ? -1 : 1}`;
 }

@@ -110,7 +110,7 @@ function viewDetail() {
   const editToggle = `<button type="button" class="detail-edit-title ${editing ? 'on' : ''}" id="detailEditToggle" title="${editing ? '退出编辑模式（放弃未保存的修改）' : '编辑作品名、封面大小与标签'}">${editing ? '✓ 完成编辑' : '✎ 编辑模式'}</button>`;
   // 编辑条：作品名与封面缩放点「完成编辑」保存；标签 chip 勾选后即时批量删除。
   const editBar = editing ? `<div class="detail-edit-bar">
-      <b>编辑模式</b><span>改作品名 / 拖动封面右下角调整大小；点标签勾选，批量删除立即生效。</span>
+      <b>编辑模式</b><span>改作品名 / 拖动封面右侧手柄调整宽度；点标签勾选，批量删除立即生效。</span>
       <button class="btn primary small" id="detailEditSave">完成编辑</button>
       <button class="btn small" id="detailEditCancel">放弃</button></div>` : '';
   // 作品名编辑框：单部作品可改，保存时同步重命名磁盘文件夹；合集名称仍在合集编辑里改。
@@ -124,11 +124,6 @@ function viewDetail() {
       <button class="btn small" id="detailPickAll">全选四类标签</button>
       <button class="btn small" id="detailPickNone">清空选择</button>
       <button class="btn danger small" id="detailPickDelete" ${pickedCount ? '' : 'disabled'}>删除选中</button></div>` : '';
-  // 编辑模式下封面控制：滑块 / 数字 / 重置，与拖拽手柄实时同步。
-  const coverEditor = editing ? `<div class="cover-resize-bar">
-      <span>宽度</span><input type="range" id="coverWidthRange" min="160" max="1200" step="1" value="${effW || 340}">
-      <input type="number" id="coverWidthNum" min="160" max="1200" step="1" value="${effW || 340}" aria-label="封面宽度（像素）"><span>px</span>
-      <button type="button" class="cover-tool" id="coverWidthReset" title="恢复默认宽度">重置</button></div>` : '';
   const resizeHandle = editing ? '<span class="cover-resize-handle" id="coverResizeHandle" title="拖动调整封面大小（左右方向）">↔</span>' : '';
   // 详情页只留一个「返回」：统一走导航历史栈，栈顶是什么就回什么
   // （搜索/列表 → 回那个界面；从另一部作品跳过来 → 回上一本详情）。
@@ -136,7 +131,7 @@ function viewDetail() {
   <div class="detail-head ${isBundle ? '' : 'single'} ${c.harmonyExempt ? 'harmony-exempt' : ''}"><div class="detail-title" title="${esc(c.fullTitle || c.title)}">${esc(c.title)}
     ${c.altTitle ? `<div class="detail-alt-title">${esc(c.altTitle)}</div>` : ''}</div>
     <div class="detail-head-actions">${editToggle}${favBtn}</div></div>
-  ${c.lost ? `<div class="lost-banner">关联漫画已失联：本地文件夹已移入回收站，评分与书评保留。可在左栏「回收站」一键还原，或彻底清空释放磁盘空间。</div>` : ''}
+  ${c.lost ? `<div class="lost-banner">关联漫画已失联：本地文件夹已移入回收站，书评保留。可在左栏「回收站」一键还原，或彻底清空释放磁盘空间。</div>` : ''}
   ${inBundle}
   <div class="detail ${coverClass(c)}${c.isBundle ? ' has-bundle' : ''}${editing ? ' editing' : ''}${effW ? ' custom-w' : ''}${c.harmonyExempt ? ' harmony-exempt' : ''}" style="${coverStyle(c)}${widthStyle}">
     <div class="detail-cover">${c.lost ? '<div class="detail-lost">关联漫画已失联</div>'
@@ -150,7 +145,7 @@ function viewDetail() {
       <div class="cover-foot">${c.isBundle ? `${bundleItems.length} 部作品` : `${c.chapters?.length || 1} 个章节`} · 共 ${c.pageCount} 页
       <div class="chapter-list">${(c.chapters || []).map(ch => `<span class="chip click" data-chapter="${ch.start}">${esc(ch.name)} (${ch.count})</span>`).join('')}</div>
       <div class="cover-tools"><button type="button" class="cover-tool" data-coverrotate="${c.id}" data-coverdir="left" title="逆时针旋转封面 90°（当前 ${cov.rot}°）">↺ 左转</button><button type="button" class="cover-tool" data-coverrotate="${c.id}" data-coverdir="right" title="顺时针旋转封面 90°（当前 ${cov.rot}°）">↻ 右转</button><button type="button" class="cover-tool ${cov.mirror ? 'on' : ''}" data-covermirror="${c.id}" title="左右镜像封面（当前${cov.mirror ? '已' : '未'}镜像）">⇋ 镜像</button><span class="cover-state">${cov.rot}°${cov.mirror ? ' · 已镜像' : ''}</span></div>
-      ${coverEditor}</div>
+      </div>
     </div>
     <div class="detail-info">
       ${editBar}${titleEditor}${pickBar}
@@ -175,7 +170,7 @@ function viewDetail() {
           ${window.IceDayJmTag?.detailActionHtml ? window.IceDayJmTag.detailActionHtml(c) : ''}
           <button class="btn danger" id="delComic">删除作品</button>`}
       </div>
-      ${c.description ? `<div class="description">${esc(c.description)}</div>` : '<div class="description" style="color:#bbb">暂无叙述。</div>'}
+      ${c.description ? `<div class="description">${esc(c.description)}</div>` : '<div class="description" style="color:#5b6b82">暂无叙述。</div>'}
       <div class="detail-sep"></div>
       ${reviewBoxHtml(c)}
     </div>
@@ -193,7 +188,7 @@ async function clearReadProgress(id) {
 }
 
 /* ---------------- 详情：静默刷新 ----------------
- * 阅读器是覆盖层，退出时底层详情 DOM 不会重绘；进度/收藏/评分写到后端后，
+ * 阅读器是覆盖层，退出时底层详情 DOM 不会重绘；进度/收藏写到后端后，
  * 界面仍停留在进入详情那一刻的旧数据，必须再点一次按钮才刷新。
  * 这里统一做「只重拉数据 + 重绘详情区」，不动导航栈 / 页码 / 推荐批次 / 滚动位置。 */
 let detailRefreshToken = 0;

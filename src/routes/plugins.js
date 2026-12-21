@@ -20,14 +20,13 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
   /* ---------------- 插件包管理 ---------------- */
   if (p === '/api/plugins' && method === 'GET') {
     const snap = pluginManager.snapshot();
-    // 顶层保留 extra-fetch 的老字段，兼容旧的非浏览器调用；新前端读 plugins 数组。
-    const extra = snap.plugins.find(x => x.id === 'extra-fetch')
-      || snap.available.find(x => x.id === 'extra-fetch')
-      || pluginManager.status('extra-fetch');
-    return sendJson(res, 200, { ...snap, ...(extra || {}) });
+    // 顶层保留单个插件的旧式字段，兼容非浏览器调用；新前端读 plugins 数组。
+    const primary = snap.plugins.find(x => x.id === 'JMComic-Tag-Skill')
+      || snap.available.find(x => x.id === 'JMComic-Tag-Skill')
+      || pluginManager.status('JMComic-Tag-Skill');
+    return sendJson(res, 200, { ...snap, ...(primary || {}) });
   }
 
-  // extra-fetch 仍兼容原来的 /api/plugins/extra-fetch/install；其他插件可用通用路径。
   const install = p.match(/^\/api\/plugins\/([^/]+)\/install$/);
   if (install && method === 'POST') {
     try { return sendJson(res, 200, await pluginManager.install(decodeKey(install[1]))); }
@@ -68,8 +67,8 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
     catch (e) { return sendJson(res, 404, { error: e.message || '插件不存在或未安装' }); }
   }
 
-  // 单部抓取（JMComic-Tag-Skill）和批量抓取（extra-fetch）都由各自插件后端接管；
-  // 未安装/未加载时这里不会调用对应后端，核心也不再保留这些接口的兜底实现。
+  // 单部抓取和批量/自动抓取已统一由 JMComic-Tag-Skill 插件后端接管；
+  // 插件未安装/未加载时不会调用其 handler，核心也不保留这些接口的兜底实现。
   if (!p.startsWith('/api/plugins') && await pluginManager.dispatch(req, res, u, body)) return true;
 
   return false;

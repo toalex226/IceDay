@@ -1,6 +1,6 @@
-/* IceDay 前端 · harmony.js
- * 和谐模式：密码/密保问答、模糊开关、封面类名与样式。
- * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
+/* IceDay 插件 · harmony-mode/frontend.js
+ * 和谐模式：密码/密保问答、模糊开关、设置卡片、顶栏开关与模糊样式。
+ * 由插件管理器在启用时加载；依赖主程序提供的 state/api/modal/esc 等全局能力。
  */
 'use strict';
 
@@ -189,11 +189,71 @@ async function clearHarmonyPassword() {
     toast('和谐模式密码已清除');
   } catch (e) { toast(e.message); }
 }
-function coverClass(c) {
-  const s = coverState(c);
-  return `cover-r${s.rot}${s.mirror ? ' cover-mirror' : ''}`;
+/* 设置页里的和谐模式卡片：由主程序在每次渲染设置页后挂载到 #setHarmonySlot。 */
+function harmonySettingsHtml() {
+  const s = state.boot?.settings || {};
+  return `  <section class="set-card" id="setHarmony" data-setcat="security"><h2>和谐模式</h2>
+    <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setHarmonyDefault" ${s.harmonyDefaultOn ? 'checked' : ''}>启动时默认开启和谐模式</label>
+    <div class="hint" style="margin:0 0 12px">开启后所有封面、作品名与标签都会模糊；<b>右上角开关的状态会被记住</b>，下次启动仍是上次的开/关。进入和谐模式无需密码；设置密码后，退出时需要校验。带豁免标签的作品不打码。</div>
+    <div class="hint" style="margin:0 0 12px">快捷键：可在「通用设置 → 快捷键」中修改「切换和谐模式」的组合键。</div>
+    <div class="form-row"><label>和谐模式密码</label>
+      <button class="btn small primary" id="harmonySetPass">设置 / 修改密码</button>
+      <button class="btn small danger" id="harmonyClearPass" ${s.harmonyPassSet ? '' : 'disabled'}>清除密码</button>
+      <span class="hint" style="margin:0">${s.harmonyPassSet ? '已设置密码' : '未设置密码'}</span></div>
+    <div class="security-qa" id="harmonyQa">
+      <div class="security-qa-title">自定义密保问题</div>
+      <div class="hint" style="margin:0 0 12px">默认只有一道问题，点「+ 增加问题」最多加到 ${HARMONY_QA_MAX} 道，点「移除」可减回一道；问题文本可自己填写，留空则按序号使用内置预设题。保存时各题都要填答案；清除密码时可用密保答案作为验证方式。</div>
+      <div id="harmonyQaRows">${harmonyQuestions().map((q, i) => harmonyQaRowHtml(i, q)).join('')}</div>
+      <div class="form-row"><label>&nbsp;</label><button class="btn small" id="harmonyQaAdd">+ 增加问题</button>
+        <button class="btn small primary" id="harmonySaveQa">保存密保问题与答案</button>
+        <span class="hint" style="margin:0" id="harmonyQaCount"></span></div>
+    </div>
+    <div class="form-row" style="margin-top:14px"><label>豁免标签</label><input type="text" id="harmonyExempt" value="${esc((s.harmonyExemptTags || []).join(', '))}" placeholder="逗号分隔，如：全年龄, 已打码"></div>
+    <div class="hint" style="margin:0">预留接口：命中这些标签（分类 / 作者 / 人物 / 原作任一字段）的作品不会被和谐模糊；合集按成员标签并集判断。</div>
+  </section>`;
 }
-function coverStyle(c) {
-  const s = coverState(c);
-  return `--cov-rot:${s.rot}deg;--cov-flip:${s.mirror ? -1 : 1}`;
+function mountHarmonySettings() {
+  const slot = document.querySelector('#setHarmonySlot');
+  if (!slot) return;
+  slot.innerHTML = harmonySettingsHtml();
+  syncQaRows();
 }
+function ensureHarmonyCss() {
+  if (document.getElementById('harmonyModeCss')) return;
+  const link = document.createElement('link');
+  link.id = 'harmonyModeCss';
+  link.rel = 'stylesheet';
+  link.href = '/api/plugins/harmony-mode/asset?file=frontend.css&v=1.0.0';
+  document.head.appendChild(link);
+}
+function ensureHarmonyToggle() {
+  if (document.getElementById('harmonyToggle')) return;
+  const avatar = document.getElementById('avatarBtn');
+  if (!avatar) return;
+  avatar.insertAdjacentHTML('beforebegin', `<button class="harmony-toggle" id="harmonyToggle" role="switch" aria-checked="false" title="和谐模式：模糊封面、作品名与标签">
+      <svg viewBox="0 0 24 24"><path d="M2.2 12S5.8 6 12 6s9.8 6 9.8 6-3.6 6-9.8 6-9.8-6-9.8-6z"/><circle cx="12" cy="12" r="3"/></svg>
+      <span class="harmony-track"><span class="harmony-knob"></span></span>
+      <span class="harmony-label">和谐</span>
+    </button>`);
+}
+function initHarmonyModePlugin() {
+  ensureHarmonyCss();
+  ensureHarmonyToggle();
+  if (state.harmony !== true && state.harmony !== false) state.harmony = !!state.boot?.settings?.harmonyDefaultOn;
+  applyHarmony();
+}
+window.IceDayHarmony = {
+  init: initHarmonyModePlugin,
+  mountSettings: mountHarmonySettings,
+  applyHarmony,
+  askHarmonyPass,
+  toggleHarmony,
+  harmonyQuestions,
+  harmonyQaRowHtml,
+  syncQaRows,
+  saveHarmonyQa,
+  openHarmonyPasswordSetup,
+  clearHarmonyPassword
+};
+ensureHarmonyCss();
+if (typeof state !== 'undefined' && state.boot) initHarmonyModePlugin();

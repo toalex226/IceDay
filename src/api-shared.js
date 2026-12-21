@@ -18,7 +18,7 @@ const { sameWork, sequelInfo, isSequelPair, findDuplicates, moveDuplicates, list
 const { FAILED_DIR, LIST_FILE: FAILED_LIST_FILE, inFailedDir, ensureFolder: ensureFailedFolder, writeFailureList, markFailed, restoreFailed, listFailed, failedStatus } = require('./failed');
 const { HABITS, HABIT_IDS } = require('./habits');
 const { recommend } = require('./recommend');
-const { thumbPath, THUMBS_DIR } = require('./thumbs');
+const { thumbPath, THUMBS_DIR, thumbFresh, writeThumbMeta } = require('./thumbs');
 const { applyProxy, detectSystemProxy, detectProxyAuto, normalize: normalizeProxy, probe: probeProxy } = require('./proxy');
 const archive = require('./archive');
 const forward = require('./forward');
@@ -63,7 +63,7 @@ function sanitizeAppRoot() {
   const bookmarked = new Set(store.bookmarks.map(b => String(b.comicId)));
   // 有 recycledPath 的是真回收站条目（实体文件夹仍在 delete/），绝不能当失联记录清掉。
   const orphanIds = new Set(store.comics.filter(c => c.lost && !c.inDuplicates && !c.recycledPath && (!c.path || !fs.existsSync(c.path)))
-    .filter(c => !c.rating && !(c.reviews || []).length && !c.favorite && !c.progress && !bookmarked.has(String(c.id)))
+    .filter(c => !(c.reviews || []).length && !c.favorite && !c.progress && !bookmarked.has(String(c.id)))
     .map(c => c.id));
   if (orphanIds.size) {
     store.data.comics = store.comics.filter(c => !orphanIds.has(c.id));
@@ -288,6 +288,7 @@ function bootstrapPayload() {
           ...f,
           name: f.name || path.basename(f.path),
           level: f.level || 2,
+          enabled: store.isFolderEnabled(f),
           count: store.comics.filter(c => !c.lost && !c.inBundleId && !c.inFailed && inFolder(c, f.path)).length
         })),
         collections: collectionsPayload(),
@@ -424,12 +425,14 @@ async function importArchive(a, root, settings, skipDuplicates) {
     result.reason = '压缩包名里没有禁漫号，跳过抓取';
     return result;
   }
-  // 已入库（同一 code 且目录仍在书库内）：不重复解压，避免同名作品堆积。
+  // 已入库（同一 code 且目录仍在书库内）：不重复解压，直接删掉这个重复压缩包。
+  // 作品内容已完整入库，多余的原包只会反复堆积，故检测到同禁漫号即清理。
   const dup = store.comics.find(c => !c.lost && c.code === a.code && isUnder(c.path || '', root));
   if (dup) {
     result.status = 'duplicate';
-    result.reason = '书库中已有同禁漫号作品，跳过';
+    result.reason = '书库中已有同禁漫号作品，已删除重复压缩包';
     result.folder = dup.path;
+    result.archiveDeleted = deleteImportedArchive(a);
     return result;
   }
 
@@ -778,7 +781,9 @@ function visibleComics() {
   // 已归入「抓取失败库」的作品也从书库移出，只在左栏失败栏里出现（不然会同时挂在两处）。
   // 已标重复（检视库）的作品同理：只在检视库出现，不再泄漏到书库/首页显示成空卡。
   if (visibleCache.rev !== store.revision) {
-    visibleCache = { rev: store.revision, list: store.comics.filter(c => !c.inBundleId && !c.inFailed && !c.inDuplicates) };
+    // 已停用书库的作品只在显示层屏蔽：记录、标签、评分全部保留，重新启用即恢复。
+    visibleCache = { rev: store.revision, list: store.comics.filter(c =>
+      !c.inBundleId && !c.inFailed && !c.inDuplicates && !store.comicInDisabledFolder(c)) };
   }
   return visibleCache.list;
 }
@@ -986,7 +991,6 @@ function sortComics(list, sort) {
   const str = v => String(v ?? '');
   switch (sort) {
     case 'title': return a.sort((x, y) => str(x.title).localeCompare(str(y.title), 'zh'));
-    case 'rating': return a.sort((x, y) => (y.rating || 0) - (x.rating || 0) || str(y.addedAt).localeCompare(str(x.addedAt)));
     case 'pages': return a.sort((x, y) => (y.pageCount || 0) - (x.pageCount || 0));
     case 'views': return a.sort((x, y) => (y.views || 0) - (x.views || 0));
     case 'random': {
@@ -1036,7 +1040,9 @@ function queryComics(params) {
     && String(f.path || '').toLowerCase() === folderParamRaw.toLowerCase());
   const pool = dupFolder
     ? store.comics.filter(c => c.inDuplicates)
-    : ((q || tag) ? store.comics.filter(c => !c.inBundleId && !c.inDuplicates) : visibleComics());
+    : ((q || tag)
+      ? store.comics.filter(c => !c.inBundleId && !c.inDuplicates && !store.comicInDisabledFolder(c))
+      : visibleComics());
   // 检视库不按 lost 过滤：失联的重复件也要能被看到并处理（listDuplicates 也是全量列出的）。
   let list = (dupFolder ? pool : pool.filter(c => !c.lost))
     // 合集的标签来自成员并集：搜索与标签筛选都要能看到这些继承来的标签。
@@ -1067,11 +1073,21 @@ function queryComics(params) {
   return out;
 }
 
-/** 书签列表：按添加时间倒序，附带作品快照用于书签栏展示（失联/无记录也能显示）。 */
-function bookmarksPayload() {
+/** 书签列表：按添加时间倒序，附带作品快照用于书签栏展示（失联/无记录也能显示）。
+ *  withPageImage=true 时额外算出「书签那一页」的 pageUrl——书签要展示的是收藏的那一页，
+ *  不是作品封面。启动时的 bootstrap 不需要图，默认不算，避免启动时扫目录拖慢加载。 */
+function bookmarksPayload(withPageImage = false) {
+  const pageCache = new Map(); // 同一作品多个书签只扫一次目录
   return [...store.bookmarks].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map(b => {
     const c = store.comic(b.comicId);
-    return { ...b, comic: c ? { id: c.id, title: c.title, coverUrl: publicComic(c).coverUrl, pageCount: c.pageCount, lost: !!c.lost } : null };
+    const out = { ...b, comic: c ? { id: c.id, title: c.title, coverUrl: publicComic(c).coverUrl, pageCount: c.pageCount, lost: !!c.lost } : null };
+    if (withPageImage && c && !c.lost && c.path) {
+      let pages = pageCache.get(c.id);
+      if (pages === undefined) { pages = collectPages(c.path).pages || []; pageCache.set(c.id, pages); }
+      const abs = pages[b.page];
+      if (abs && isImage(abs) && isAllowed(abs) && fs.existsSync(abs)) out.pageUrl = fileUrl(abs);
+    }
+    return out;
   });
 }
 
@@ -1138,17 +1154,23 @@ function isAllowed(abs) {
   return allowedRoots().some(r => lower === r || lower.startsWith(r + path.sep) || lower.startsWith(r + '/'));
 }
 
-function serveMedia(res, u) {
+function serveMedia(res, u, req) {
   const abs = normalizePath(u.searchParams.get('p') || '');
   if (!abs || !isImage(abs) || !isAllowed(abs) || !fs.existsSync(abs)) {
     res.writeHead(404); return res.end('Not found');
   }
   const stat = fs.statSync(abs);
-  res.writeHead(200, {
+  // 本地替换/删除图片后要立刻生效：固定 URL 不能再用 max-age 强缓存，
+  // 改为 no-cache + ETag 协商（文件没变走 304 不重复传输，变了立即拿到新图）。
+  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const headers = {
     'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
-    'Content-Length': stat.size,
-    'Cache-Control': 'public, max-age=3600'
-  });
+    'Cache-Control': 'no-cache',
+    'ETag': etag
+  };
+  if (req && req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  headers['Content-Length'] = stat.size;
+  res.writeHead(200, headers);
   fs.createReadStream(abs).pipe(res);
 }
 
@@ -1166,42 +1188,41 @@ function healStaleCover(c) {
     if (!first) return;
     c.cover = first;
     if (pages.length) { c.pageCount = pages.length; c.chapters = chapters; }
+    // 封面被删后自动换成新的第一页：节流落盘，避免每次请求封面都重新扫一遍目录。
+    try { store.saveSoon(); } catch (_) {}
   } catch (_) { /* 扫描失败就保持原样，交给下面的回退逻辑 */ }
 }
 
-/** 缩略图：有缓存直接读；没有则按需实时生成一张；纯 Node 无 nativeImage 时回退原图。 */
-function serveThumb(res, u) {
+/** 缩略图：有缓存直接读；没有或已过期则回退当前封面原图（由前端解码后回填新缩略图）。 */
+function serveThumb(res, u, req) {
   const id = String(u.searchParams.get('id') || '');
   if (!/^[a-zA-Z0-9_-]+$/.test(id)) { res.writeHead(404); return res.end('Not found'); }
+  let c = store.comic(id);
+  // 即使缩略图缓存文件还在，也必须先校验源封面：
+  // 用户删掉/替换本地封面页后，缓存不失效就会一直显示旧图。
+  healStaleCover(c);
+  const src = (c && !c.lost && c.cover && fs.existsSync(c.cover) && isImage(c.cover) && isAllowed(c.cover)) ? c.cover : '';
   const fp = thumbPath(id);
-  if (!fs.existsSync(fp)) {
-    let c = store.comic(id);
-    healStaleCover(c);
-    // 缺缓存时绝不在主进程同步解码大图：旧方案每 30ms 一张排队解码，全库 2700+ 张排队期间
-    // 服务进程被反复卡住，是加载卡顿的主因。现在直接流式回退原图（浏览器异步解码），
-    // 由前端把已解码的封面缩到 220px 后 POST /api/thumb 回填缓存，下次请求即命中。
-    if (!fs.existsSync(fp)) {
-      c = store.comic(id);
-      if (c && c.cover && fs.existsSync(c.cover) && isImage(c.cover) && isAllowed(c.cover)) {
-        const abs = c.cover;
-        const st = fs.statSync(abs);
-        res.writeHead(200, {
-          'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
-          'Content-Length': st.size,
-          'Cache-Control': 'public, max-age=3600'
-        });
-        return fs.createReadStream(abs).pipe(res);
-      }
-      res.writeHead(404); return res.end('Not found');
-    }
+  if (!src) {
+    // 当前封面文件已不存在（且目录里找不到替代图）：旧缩略图作废，不再显示已删掉的那张。
+    try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch (_) {}
+    res.writeHead(404, { 'Cache-Control': 'no-store' }); return res.end('Not found');
   }
-  const stat = fs.statSync(fp);
-  res.writeHead(200, {
-    'Content-Type': 'image/jpeg',
-    'Content-Length': stat.size,
-    'Cache-Control': 'public, max-age=86400'
-  });
-  fs.createReadStream(fp).pipe(res);
+  if (fs.existsSync(fp) && !thumbFresh(id, src)) {
+    // 源封面换了（旧封面页被删、新第一页接替，或同名图被替换）：丢弃旧缩略图，重新走原图回退。
+    try { fs.unlinkSync(fp); } catch (_) {}
+  }
+  let file, type;
+  if (fs.existsSync(fp)) { file = fp; type = 'image/jpeg'; }
+  else { file = src; type = MIME[path.extname(src).toLowerCase()] || 'application/octet-stream'; }
+  let stat;
+  try { stat = fs.statSync(file); } catch (_) { res.writeHead(404, { 'Cache-Control': 'no-store' }); return res.end('Not found'); }
+  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'ETag': etag };
+  if (req && req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  headers['Content-Length'] = stat.size;
+  res.writeHead(200, headers);
+  fs.createReadStream(file).pipe(res);
 }
 
 module.exports = {
