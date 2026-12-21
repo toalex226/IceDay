@@ -1,0 +1,194 @@
+'use strict';
+
+/* 添加书库的独立阶段（管道-过滤器）。
+ * 每个阶段只接收 ctx、只写 ctx；失败由管道捕获到 stageErrors，不中断后续阶段。 */
+const {
+  applyFetched,
+  archive,
+  comicFromEntry,
+  enrich,
+  importArchive,
+  loadScanIndex,
+  normalizePath,
+  parseMetadataAny,
+  previewEntry,
+  sameWork,
+  scanRoot,
+  store,
+  writeFailureList
+} = require('./api-shared');
+const { applyWorksMeta } = require('./works-meta');
+const { syncAutoBundles } = require('./auto-bundles');
+const checkpoint = require('./import-checkpoint');
+
+const stage = (name, run) => ({ name, run });
+
+function knownMap() {
+  const map = new Map();
+  for (const c of store.comics) {
+    if (!c.path || c.lost) continue;
+    map.set(String(c.path).replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase(), c);
+  }
+  return map;
+}
+
+/** discover：预览已扫过则直接用缓存；否则补一次扫描（只扫一次全量）。 */
+async function discoverStage(ctx) {
+  const root = normalizePath(ctx.root);
+  if (!ctx.entries) {
+    const scanIndex = ctx.scanIndex || loadScanIndex(store);
+    const scanned = scanRoot(root, {
+      scanIndex,
+      known: ctx.known || knownMap(),
+      onIndex: idx => { for (const k of Object.keys(idx)) scanIndex[k] = idx[k]; }
+    });
+    ctx.entries = scanned.entries || [];
+    ctx.bundles = scanned.bundles || [];
+    ctx.previewErrors = scanned.errors || [];
+    ctx.scanIndex = scanIndex;
+  }
+  if (!ctx.archives && ctx.extractArchives) ctx.archives = archive.listArchives(root);
+  if (!ctx.archives) ctx.archives = [];
+  ctx.result.discovered = { entries: ctx.entries.length, bundles: ctx.bundles.length, archives: ctx.archives.length, scanReused: !!ctx.scanReused };
+}
+
+async function validateStage(ctx) {
+  if (ctx.previewErrors.length && !ctx.entries.length) {
+    ctx.warnings.push(...ctx.previewErrors);
+    ctx.result.empty = true;
+  }
+  if (!ctx.root) ctx.warnings.push('书库路径为空');
+}
+
+/** archive：逐包解压；失败只记录；联网熔断后不再抓取。 */
+async function archiveStage(ctx) {
+  const results = [];
+  for (const a of ctx.archives) {
+    if (ctx.cancelRequested) break;
+    if (ctx.processedDirs.includes(a.path)) continue; // 断点续跑：已处理过的压缩包跳过
+    try {
+      const r = await importArchive(a, ctx.root, ctx.settings, true, {
+        deferred: true,
+        onlineDisabled: ctx.onlineDisabled,
+        onBlocked: ctx.onBlocked
+      });
+      results.push(r);
+      if (r.archiveToDelete) ctx.pendingArchiveDeletes.push(r.archiveToDelete);
+      if (r.status === 'failed') ctx.failedItems.push({ name: r.name, reason: r.reason });
+      ctx.processedDirs.push(a.path);
+    } catch (e) {
+      results.push({ name: a.name, status: 'error', reason: (e && e.message) || String(e) });
+    }
+    checkpoint.save(ctx);
+  }
+  ctx.archiveResults = results;
+  const arc = {
+    total: results.length,
+    ok: results.filter(a => a.status === 'ok').length,
+    failed: results.filter(a => a.status === 'failed').length,
+    error: results.filter(a => a.status === 'error').length,
+    duplicate: results.filter(a => a.status === 'duplicate').length,
+    nocode: results.filter(a => a.status === 'nocode').length,
+    items: results
+  };
+  ctx.archivesSummary = arc;
+  ctx.result.archives = arc;
+}
+
+/** transform：构造作品草稿、可选联网抓取、清无效标签；不写磁盘。 */
+async function transformStage(ctx) {
+  const drafts = [], added = [], skipped = [];
+  const seen = [];
+  for (const e of ctx.entries) {
+    if (ctx.cancelRequested) break;
+    if (ctx.processedDirs.includes(e.path)) continue; // 断点续跑：已处理过的目录跳过
+    try {
+      if (store.comics.some(c => c.archiveImported && c.path === e.path)) { ctx.processedDirs.push(e.path); continue; }
+      const batchHit = seen.find(x => sameWork(e, x));
+      const batchConflict = batchHit ? { id: '', title: batchHit.title, folderName: batchHit.folderName } : null;
+      const lost = store.comics.find(c => c.lost && (c.id === e.id || sameWork(e, c)));
+      if (lost) {
+        const fresh = comicFromEntry(e);
+        Object.assign(lost, {
+          path: fresh.path, folderPath: fresh.path, folderName: fresh.folderName,
+          cover: fresh.cover, pageCount: fresh.pageCount, chapters: fresh.chapters, folderRoot: ctx.root
+        });
+        delete lost.lost; delete lost.recycledPath; delete lost.recycledAt;
+        seen.push(e); added.push(previewEntry(e)); ctx.processedDirs.push(e.path);
+        continue;
+      }
+      // 重复件一律跳过、留给导入后的检视库清单处理，不覆盖已有正主。
+      const existing = batchConflict || store.comics.find(c => !c.lost && (c.id === e.id || sameWork(e, c)));
+      if (existing) { skipped.push(previewEntry(e, batchConflict || existing)); ctx.processedDirs.push(e.path); continue; }
+
+      const comic = comicFromEntry(e);
+      if (ctx.html) {
+        const meta = parseMetadataAny(ctx.html, comic.code);
+        if (meta) {
+          applyFetched(comic, meta, 'html', { replaceLists: true });
+          if (meta.publishDate) comic.publishDate = meta.publishDate;
+        }
+      }
+      // 默认插件未加载或本次已熔断时完全离线；一次失控后不再对任何作品重试。
+      if (ctx.onlineAllowed && !ctx.onlineDisabled) {
+        await enrich(comic, { settings: ctx.settings, onBlocked: ctx.onBlocked });
+      }
+      store.stripIgnoredFrom(comic);
+      comic.folderRoot = ctx.root;
+      drafts.push(comic);
+      seen.push(e); added.push(previewEntry(e)); ctx.processedDirs.push(e.path);
+    } catch (err) {
+      ctx.failedItems.push({ name: e.folderName || e.path, reason: (err && err.message) || String(err) });
+      ctx.processedDirs.push(e.path);
+    }
+    checkpoint.save(ctx);
+  }
+  ctx.comics = drafts; ctx.added = added; ctx.skipped = skipped;
+  ctx.result.added = added.length; ctx.result.skipped = skipped.length;
+}
+
+/** persist：批量改内存，不写盘（写放大抑制）。 */
+async function persistStage(ctx) {
+  for (const comic of ctx.comics) {
+    if (ctx.cancelRequested) break;
+    store.upsertComic(comic, { deferred: true });
+  }
+  if (ctx.root && !store.folders.some(f => f.path.toLowerCase() === ctx.root.toLowerCase())) {
+    store.addFolder(ctx.root, { deferred: true });
+  }
+}
+
+/** finalize：整批一次落盘，再删除已入库压缩包、写失败名单、清检查点。 */
+async function finalizeStage(ctx) {
+  const purged = store.purgeIgnoredAll();
+  const autoBundles = syncAutoBundles(store, ctx.bundles || []);
+  const worksMeta = applyWorksMeta(store, { deferred: true });
+  const saved = store.save();
+  if (!saved) ctx.warnings.push('书库写入失败，最新数据保留在临时文件，下次启动会恢复');
+  if (ctx.failedItems.length) writeFailureList();
+  for (const archivePath of ctx.pendingArchiveDeletes) {
+    try { require('fs').unlinkSync(archivePath); } catch (e) { if (e.code !== 'ENOENT') ctx.warnings.push('删除原压缩包失败：' + e.message); }
+  }
+  if (ctx.cancelRequested) checkpoint.save(ctx); // 取消保留检查点供续跑；正常完成才清除
+  else checkpoint.clear(ctx.root);
+  ctx.result.purged = purged.removed;
+  ctx.result.autoBundles = autoBundles;
+  ctx.result.worksMeta = worksMeta;
+  ctx.result.saved = saved;
+  ctx.result.root = ctx.root;
+  ctx.result.conflicts = ctx.skipped;
+  ctx.result.entries = ctx.added;
+}
+
+function list() {
+  return [
+    stage('discover', discoverStage),
+    stage('validate', validateStage),
+    stage('archive', archiveStage),
+    stage('transform', transformStage),
+    stage('persist', persistStage),
+    stage('finalize', finalizeStage)
+  ];
+}
+
+module.exports = { list, discoverStage, validateStage, archiveStage, transformStage, persistStage, finalizeStage };

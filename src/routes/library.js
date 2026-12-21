@@ -22,10 +22,12 @@ const {
   sameWork,
   scanRoot,
   sendJson,
-  store
+  store,
+  pluginManager
 } = require('../api-shared');
 const { applyWorksMeta } = require('../works-meta');
 const { syncAutoBundles, cleanupStaleAutoBundles } = require('../auto-bundles');
+const { createSession, getSession, cancelSession, releaseSession, runPipeline } = require('../import-pipeline');
 
 module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -44,7 +46,16 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
   if (p === '/api/library/preview' && method === 'POST') {
     const root = normalizePath(body.path);
-    const { entries, errors, bundles } = scanRoot(root);
+    // 预览阶段就按签名缓存扫一次；添加阶段直接复用这份结果，不再全量重扫。
+    const scanIndex = loadScanIndex(store);
+    const known = new Map();
+    for (const c of store.comics) {
+      if (!c.path || c.lost) continue;
+      known.set(String(c.path).replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase(), c);
+    }
+    const { entries, errors, bundles } = scanRoot(root, {
+      scanIndex, known, onIndex: idx => { for (const k of Object.keys(idx)) scanIndex[k] = idx[k]; }
+    });
     if (root) previewRoots.add(root.toLowerCase());
     const seen = [];
     const items = entries.map(e => {
@@ -52,90 +63,39 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       if (!prev) seen.push({ id: e.id, title: e.title, code: e.code, folderName: e.folderName });
       return previewEntry(e, prev ? { ...prev, inBatch: true } : null);
     });
-    const archiveList = archive.listArchives(root).map(a => ({ name: a.name, code: a.code, size: a.size }));
+    const archiveListFull = archive.listArchives(root);
+    const archiveList = archiveListFull.map(a => ({ name: a.name, code: a.code, size: a.size }));
     const bundleList = (bundles || []).map(b => ({ title: b.title, folderName: b.folderName, count: b.entryIds.length }));
+    const ctx = createSession(root, { entries, bundles, archives: archiveListFull, scanIndex, errors }, { persist: false });
     return sendJson(res, 200, {
       root, errors, entries: items, archives: archiveList,
       archiveCount: archiveList.length,
       bundles: bundleList,
       bundleCount: bundleList.length,
-      conflictCount: items.filter(x => x.conflict).length
+      conflictCount: items.filter(x => x.conflict).length,
+      sessionId: ctx.sessionId
     });
+  }
+
+  // 取消导入：只置标志，阶段间/逐本前检查；已写数据与检查点保留，可续跑。
+  if (p === '/api/library/import/cancel' && method === 'POST') {
+    const ok = cancelSession(body.sessionId);
+    return sendJson(res, ok ? 200 : 404, { ok, message: ok ? '已请求取消' : '导入会话不存在' });
   }
 
   if (p === '/api/library/add' && method === 'POST') {
     const root = normalizePath(body.path);
-    const skipDuplicates = body.skipDuplicates !== false;
-    const settings = { ...store.settings, onlineMetadata: !!body.onlineMetadata || store.settings.onlineMetadata };
-
-    // 新增步骤：书库里若有禁漫号压缩包，先解压 → 抓取 → 按作品名重命名 → 入库。
-    // 该流程全自动，不弹确认（用户已确认）；抓不到的先解压并归入失败库。
-    let archives = [];
-    if (body.extractArchives !== false) {
-      const list = archive.listArchives(root);
-      for (const a of list) archives.push(await importArchive(a, root, settings, skipDuplicates));
-    }
-
-    // 压缩包解压后文件夹已落盘，重新扫描一次即可把它们当作普通作品处理；
-    // importArchive 里已入库并打了 archiveImported 标记，这里只补尚未收录的其他文件夹。
-    const { entries, errors, bundles } = scanRoot(root);
-    if (errors.length && !entries.length) return sendJson(res, 400, { error: errors.join('; ') });
-    const added = [], skipped = [];
-    const addedEntries = [];
-    for (const e of entries) {
-      // 已由压缩包流程入库的文件夹：绝不重复抓取，否则会把抓好的作品名/标签冲掉。
-      if (store.comics.some(c => c.archiveImported && c.path === e.path)) continue;
-      const batchHit = addedEntries.find(x => sameWork(e, x));
-      const batchConflict = batchHit ? { id: '', title: batchHit.title, folderName: batchHit.folderName } : null;
-      // 从回收站还原的文件夹：恢复原来的失联记录，保留评分/书评等数据
-      const lost = store.comics.find(c => c.lost && (c.id === e.id || sameWork(e, c)));
-      if (lost) {
-        const fresh = comicFromEntry(e);
-        Object.assign(lost, {
-          path: fresh.path, folderPath: fresh.path, folderName: fresh.folderName,
-          cover: fresh.cover, pageCount: fresh.pageCount, chapters: fresh.chapters, folderRoot: root
-        });
-        delete lost.lost; delete lost.recycledPath; delete lost.recycledAt;
-        store.save();
-        addedEntries.push(e);
-        added.push(previewEntry(e));
-        continue;
-      }
-      const existing = batchConflict || store.comics.find(c => !c.lost && (c.id === e.id || sameWork(e, c)));
-      if (existing) {
-        if (skipDuplicates || !body.overwrite) { skipped.push(previewEntry(e, batchConflict)); continue; }
-      }
-      let comic = comicFromEntry(e);
-      if (body.html) {
-        const meta = parseMetadataAny(body.html, comic.code);
-        applyFetched(comic, meta, 'html', { replaceLists: true });
-        if (meta.publishDate) comic.publishDate = meta.publishDate;
-      }
-      await enrich(comic, { settings });
-      store.stripIgnoredFrom(comic);
-      comic.folderRoot = root;
-      const item = previewEntry(e);
-      store.upsertComic(comic);
-      addedEntries.push(e);
-      added.push(item);
-    }
-    store.addFolder(root);
-    const arc = { total: archives.length, ok: archives.filter(a => a.status === 'ok').length,
-      failed: archives.filter(a => a.status === 'failed').length,
-      error: archives.filter(a => a.status === 'error').length,
-      duplicate: archives.filter(a => a.status === 'duplicate').length,
-      nocode: archives.filter(a => a.status === 'nocode').length, items: archives };
-    // 新入库的作品立刻按无效标签库清一次（黑名单对新增内容同样生效）。
-    const purged = store.purgeIgnoredAll();
-    if (purged.removed) store.save();
-    // 大文件夹 + 多个含图小文件夹：自动把大文件夹建/更新为合集，小文件夹作为成员作品。
-    const autoBundles = syncAutoBundles(store, bundles);
-    if (autoBundles.changed) store.save();
-    // 新入库/恢复的作品立刻按作品数据包（data/works-meta.json）补一次元数据：
-    // 对方解压数据包后再添加书库，这次扫描完就自动填好标签，无需重启。
-    const worksMeta = applyWorksMeta(store);
-    return sendJson(res, 200, { added: added.length + arc.ok + arc.failed, skipped: skipped.length + arc.duplicate,
-      entries: added, conflicts: skipped, root, archives: arc, purged: purged.removed, worksMeta, autoBundles });
+    // 沿用预览会话里的扫描结果；没有会话时由 discover 阶段补一次扫描。
+    const ctx = getSession(body.sessionId) || createSession(root, {});
+    ctx.root = root;
+    ctx.settings = { ...store.settings };
+    // 在线抓取默认关闭，且必须 JMComic-Tag-Skill 插件显式启用；迁移 user.json 不会自动开启。
+    ctx.onlineAllowed = !!(ctx.settings.onlineMetadata && pluginManager.isEnabled('JMComic-Tag-Skill'));
+    ctx.html = body.html || '';
+    ctx.extractArchives = body.extractArchives !== false;
+    const result = await runPipeline(ctx);
+    releaseSession(ctx.sessionId);
+    return sendJson(res, 200, result);
   }
 
   /** 刷新书库：重新扫描已添加的根目录，发现新作品并同步已有作品的磁盘派生信息。 */

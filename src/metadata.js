@@ -553,6 +553,10 @@ function getWinFetch() {
 let cdpCooldownUntil = 0; // 外部浏览器没开时别每部作品都去探一遍
 let lastBrowserError = ''; // 抓取窗口最近一次失败原因，便于把「为什么没拿到」写进错误提示
 let browserEnabled = true; // 设置页开关：站点被拦时是否借浏览器抓
+let blockedHook = null; // 导入管道传入：一旦站点失控（403/验证页/超时）立即熔断本次联网
+function notifyBlocked(reason) {
+  if (typeof blockedHook === 'function') { try { blockedHook(reason); } catch (_) {} }
+}
 async function browserHtml(url) {
   if (!browserEnabled) return '';
   lastBrowserError = '';
@@ -660,7 +664,10 @@ async function requestHtml(url, base) {
       return html;
     } catch (e) {
       lastErr = e;
-      if (e.name === 'AbortError') lastErr = siteError(`请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒）：站点不可达或网络不通`, 408);
+      if (e.name === 'AbortError') {
+        lastErr = siteError(`请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒）：站点不可达或网络不通`, 408);
+        notifyBlocked('timeout');
+      }
       // 断网 / 代理（梯子）断开时 DNS 或连接会直接失败：这类错误重试也没用，
       // 立即按站点级失败抛出，让批量抓取马上停下，而不是每部都空等三遍重试。
       const netCode = (e && e.code) || (e && e.cause && e.cause.code) || '';
@@ -672,6 +679,7 @@ async function requestHtml(url, base) {
       if ([403, 404, 429].includes(lastErr.status) || lastErr.noRetry) {
         // 被 Cloudflare 这类反爬挡在门口：软件直连拿不到，改用软件内抓取窗口取一次。
         if (lastErr.status === 403 || lastErr.status === 429) {
+          notifyBlocked('browser:' + lastErr.status);
           const viaBrowser = await browserHtml(url);
           if (viaBrowser) return viaBrowser;
           if (lastBrowserError) {
@@ -1152,6 +1160,13 @@ function loginFail(v, br) {
  * 多个站点地址依次尝试；站点级失败带 siteFailure 标记，供批量抓取熔断整批。
  */
 async function fetchOnline(code, settings = {}, options = {}) {
+  const prevHook = blockedHook;
+  blockedHook = typeof options.onBlocked === 'function' ? options.onBlocked : null;
+  try { return await fetchOnlineImpl(code, settings, options); }
+  finally { blockedHook = prevHook; }
+}
+
+async function fetchOnlineImpl(code, settings = {}, options = {}) {
   if (!options.force && !settings.onlineMetadata) return null;
   browserEnabled = settings.browserFetch !== false;
   const raw = String(code || '').trim();
@@ -1249,7 +1264,7 @@ async function enrich(comic, options = {}) {
     applyMetadata(comic, parseMetadataHtml(options.html, comic.code), 'html');
     return comic;
   }
-  const remote = await fetchOnline(comic.code, options.settings || {});
+  const remote = await fetchOnline(comic.code, options.settings || {}, { onBlocked: options.onBlocked });
   if (remote) applyMetadata(comic, remote, 'online');
   return comic;
 }

@@ -35,21 +35,24 @@ async function importPath(folder) {
   try {
     const pv = await withBusy(api('/api/library/preview', { method: 'POST', body: { path: folder } }), '正在检查书库…');
     if (pv.errors?.length && !pv.entries?.length) return toast(pv.errors.join('; '));
-    let skip = true;
-    if (pv.conflictCount) {
-      const choice = await askDuplicate(pv.conflictCount);
-      if (choice === null) return;
-      skip = choice;
-    }
     // 有压缩包时告知将要发生的自动处理（全自动，不额外要求确认）。
     if (pv.archiveCount) toast(`检测到 ${pv.archiveCount} 个压缩包，正在解压并按禁漫号抓取作品名…`);
     if (pv.bundleCount) toast(`检测到 ${pv.bundleCount} 个合集文件夹，正在自动整理成合集…`);
+    const cancel = () => api('/api/library/import/cancel', { method: 'POST', body: { sessionId: pv.sessionId } });
+    // 重复不在导入前询问，统一到导入后的检视库清单；在线抓取由后端默认关闭的插件控制。
     const r = await withBusy(api('/api/library/add', {
       method: 'POST',
-      body: { path: folder, skipDuplicates: skip, overwrite: !skip, onlineMetadata: true }
-    }), '正在解压并加载漫画…');
+      body: {
+        path: folder, sessionId: pv.sessionId,
+        extractArchives: pv.archiveCount > 0 // 没有压缩包就别再逐个子目录扫一遍解压名单
+      }
+    }), pv.archiveCount ? '正在解压并加载漫画…' : '正在加载漫画…', false, cancel);
     await withBusy(bootstrap(), '正在整理书库…');
     go('library');
+    if (r.canceled) {
+      toast('已取消导入，已写入的数据保留；下次添加同一文件夹可从检查点续跑');
+      return;
+    }
     let msg = r.added ? `已加载 ${r.added} 部漫画${r.skipped ? `，跳过 ${r.skipped} 部重复` : ''}` : '没有找到新的漫画文件夹';
     if (r.archives?.total) {
       const a = r.archives;
@@ -65,21 +68,10 @@ async function importPath(folder) {
     if (ab && (ab.created || ab.migrated || ab.updated)) {
       msg += `；自动合集 ${ab.created + ab.migrated + ab.updated} 个`;
     }
+    if (r.onlineDisabled) msg += '；联网抓取已熔断，本次全程离线';
     toast(msg);
-    await offerDuplicateCleanup(); // 自动检测重复并给清单，确认后移入 duplicates/
+    await offerDuplicateCleanup(); // 统一在这里给重复清单，确认后移入 duplicates/
   } catch (e) { toast(e.message); }
-}
-function askDuplicate(n) {
-  return new Promise(resolve => {
-    modal('名称重复', `<div style="font-size:13px;color:#666;line-height:1.9">检测到 <b style="color:#e07a20">${n}</b> 部漫画的名称与书库中已有作品重复，是否跳过这些文件夹？</div>`,
-      `<span class="spacer"></span><button class="btn" id="dupCancel">取消</button><button class="btn" id="dupKeep">仍然添加</button><button class="btn primary" id="dupSkip">跳过重复</button>`, true);
-    const done = v => { pendingConfirm = null; closeModal(); resolve(v); };
-    pendingConfirm = () => done(null);
-    $('#dupSkip').onclick = () => done(true);
-    $('#dupKeep').onclick = () => done(false);
-    $('#dupCancel').onclick = () => done(null);
-    document.querySelector('.modal-close').onclick = () => done(null);
-  });
 }
 
 /* ---------------- 重复作品：清单 + 移入 duplicates/ 检视 ---------------- */

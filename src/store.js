@@ -832,11 +832,12 @@ class Store {
     return { field, groups: findSimilarGroups(pool), variantGroups };
   }
 
-  upsertComic(comic) {
+  upsertComic(comic, opts = {}) {
     const i = this.data.comics.findIndex(c => c.id === comic.id);
     if (i >= 0) { this.data.comics[i] = Object.assign({}, this.data.comics[i], comic); this._idIndex = null; }
     else this.data.comics.push(comic);
-    this.save();
+    // 批量导入时先只改内存，整批结束由 finalize 阶段统一 save()，避免逐本整库写盘。
+    if (!opts.deferred) this.save();
     return this.comic(comic.id);
   }
 
@@ -1175,10 +1176,10 @@ class Store {
     return removed;
   }
 
-  addFolder(p) {
+  addFolder(p, opts = {}) {
     if (!this.data.folders.some(f => f.path.toLowerCase() === p.toLowerCase())) {
       this.data.folders.push({ path: p, addedAt: nowISO(), enabled: true });
-      this.save();
+      if (!opts.deferred) this.save();
     }
   }
 

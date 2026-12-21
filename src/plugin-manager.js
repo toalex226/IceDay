@@ -118,7 +118,11 @@ function writeState(state) {
 }
 
 function enabledFor(manifest) {
-  return readState()[manifest.id] !== false;
+  const state = readState();
+  // 新用户默认不加载禁漫抓取插件：没有显式 true 就视为关闭。
+  // 迁移 user.json 不会自动开启它（插件状态只看 plugin-state.json）。
+  if (manifest && manifest.id === PLUGIN_ID) return state[manifest.id] === true;
+  return state[manifest.id] !== false;
 }
 
 function findInstalled(key) {

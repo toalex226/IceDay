@@ -419,7 +419,7 @@ function deleteImportedArchive(a) {
  * 归入失败库/待抓取列表，文件夹保留可检索的禁漫号，重抓成功时再改名。
  * 返回 { ok, status, title, folder, reason, archiveDeleted }，不抛异常。
  */
-async function importArchive(a, root, settings, skipDuplicates) {
+async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
   const result = { name: a.name, code: a.code, ok: false, status: '', title: '', folder: '', reason: '', archiveDeleted: false };
   let imported = false;
   if (!a.code) {
@@ -447,10 +447,20 @@ async function importArchive(a, root, settings, skipDuplicates) {
 
     // 抓取元数据：失败不阻断，走「解压 + 归入失败库」分支。
     let remote = null, fetchErr = '';
-    try {
-      remote = await fetchOnline(a.code, settings, { strict: true, force: true });
-      if (!remote) throw new Error('未解析到作品信息');
-    } catch (e) { fetchErr = e.message || '抓取失败'; }
+    if (opts.onlineDisabled) {
+      fetchErr = '本次导入已熔断联网，跳过抓取';
+    } else {
+      try {
+        remote = await fetchOnline(a.code, settings, { strict: true, force: true, onBlocked: opts.onBlocked });
+        if (!remote) throw new Error('未解析到作品信息');
+      } catch (e) {
+        fetchErr = e.message || '抓取失败';
+        // 站点级失败也算失控：一次性熔断，后续压缩包与作品都不再联网。
+        if (opts.onBlocked && /403|429|验证|Cloudflare|超时|不可达|网络/.test(fetchErr)) {
+          opts.onBlocked('archive:' + fetchErr.slice(0, 60));
+        }
+      }
+    }
 
     // 目标文件夹名：抓到用「作品名_禁漫号」（必正确，可覆盖原名）；抓不到沿用压缩包名。
     const folderName = remote && remote.title
@@ -493,7 +503,7 @@ async function importArchive(a, root, settings, skipDuplicates) {
     comic.path = dest; comic.folderPath = dest; comic.folderName = path.basename(dest);
     comic.folderRoot = root; comic.cover = pages[0]; comic.pageCount = pages.length; comic.chapters = chapters;
     comic.archiveImported = true; // 标记来自压缩包，失败库重抓成功时要重命名文件夹
-    store.upsertComic(comic);
+    store.upsertComic(comic, { deferred: !!opts.deferred });
     imported = true; // 已解压且已入库，原包可以安全删除
 
     if (remote) {
@@ -506,7 +516,7 @@ async function importArchive(a, root, settings, skipDuplicates) {
       const transient = /网络|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|fetch failed|请求超时|不可达|HTTP 403|HTTP 429|HTTP 5\d\d|被拦截|Cloudflare|验证/i.test(fetchErr || '');
       const reason = (fetchErr || '按禁漫号抓取失败，已先解压')
         + (transient ? '（网络/站点暂时不可用，可稍后到「抓取失败库」一键重抓）' : '');
-      markFailed([comic.id], reason);
+      markFailed([comic.id], reason, { deferred: !!opts.deferred });
       result.status = 'failed';
       result.reason = reason;
     }
@@ -518,7 +528,9 @@ async function importArchive(a, root, settings, skipDuplicates) {
   } finally {
     // 无论抓取成功、失败还是临时失败，只要作品已经从压缩包解压并入库，原包一律删除。
     // 放在 finally 里：即使后续 markFailed 出错，也不会因为异常把已入库的原包留下来。
-    if (imported) result.archiveDeleted = deleteImportedArchive(a);
+    if (imported && !opts.deferred) result.archiveDeleted = deleteImportedArchive(a);
+    // 批量导入：先保留原包，等整批 save() 成功后再删，避免写盘失败时「数据没落盘、原包也没了」。
+    if (imported && opts.deferred) result.archiveToDelete = a.path;
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
   }
 }

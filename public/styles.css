@@ -722,7 +722,8 @@ body.card-dragging .nav-subs-favorites{background:var(--accent-soft);border-radi
 .del-ignore-opt input{flex:none;margin:4px 0 0;accent-color:var(--accent);cursor:pointer}
 .del-ignore-opt small{display:block;color:#999;font-size:12px;line-height:1.75;margin-top:3px}
 /* ---------- 退出确认卡 ---------- */
-.exit-overlay{position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(24,24,24,.42);backdrop-filter:blur(3px);animation:exitFade .14s ease-out}
+/* 退出确认必须盖过耗时操作遮罩（z-index:10000），否则加载中想关软件时点不到按钮 */
+.exit-overlay{position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(24,24,24,.42);backdrop-filter:blur(3px);animation:exitFade .14s ease-out}
 @keyframes exitFade{from{opacity:0}to{opacity:1}}
 .exit-card{width:min(460px,100%);max-height:calc(100vh - 48px);overflow:auto;background:#fff;border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.3);padding:28px 28px 20px;text-align:center;animation:pop .18s ease-out}
 .exit-mark{width:54px;height:54px;margin:0 auto;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--accent-soft);color:var(--accent)}
@@ -1425,6 +1426,7 @@ body[data-settings-cat="extra"] .set-card[data-setcat]:not([data-setcat="extra"]
   animation:busySpin .75s linear infinite}
 @keyframes busySpin{to{transform:rotate(360deg)}}
 .busy-text{font-size:13px;color:#555;letter-spacing:.3px;white-space:nowrap}
+.busy-box #busyCancel{margin-top:-2px}
 
 ::selection{background:rgba(37,99,235,.18)}
 @media (prefers-reduced-motion:reduce){

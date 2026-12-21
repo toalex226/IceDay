@@ -29,13 +29,23 @@ function toast(msg) {
 }
 /* 耗时操作遮罩：超过 400ms 才出现，小库瞬时完成不会闪；文件量大时模糊整页 + 中心转圈。 */
 let busyTimer = null, busyDepth = 0;
-function busyOn(text, immediate = false) {
+function busyOn(text, immediate = false, onCancel = null) {
   busyDepth++;
   if (busyDepth > 1) return; // 嵌套操作沿用最外层的提示
   clearTimeout(busyTimer);
   const show = () => {
     const el = $('#busyOverlay'); if (!el) return;
     const t = $('#busyText'); if (t) t.textContent = text || '正在处理，请稍候…';
+    const btn = $('#busyCancel');
+    if (btn) {
+      btn.hidden = !onCancel;
+      btn.disabled = false;
+      btn.onclick = onCancel ? async () => {
+        btn.disabled = true;
+        try { await onCancel(); toast('已请求取消，当前操作结束后停止'); }
+        catch (e) { toast('取消失败：' + e.message); btn.disabled = false; }
+      } : null;
+    }
     el.hidden = false;
   };
   if (immediate) show(); else busyTimer = setTimeout(show, 400);
@@ -45,9 +55,10 @@ function busyOff() {
   if (busyDepth) return;
   clearTimeout(busyTimer); busyTimer = null;
   const el = $('#busyOverlay'); if (el) el.hidden = true;
+  const btn = $('#busyCancel'); if (btn) { btn.hidden = true; btn.onclick = null; }
 }
-async function withBusy(promise, text, immediate = false) {
-  busyOn(text, immediate);
+async function withBusy(promise, text, immediate = false, onCancel = null) {
+  busyOn(text, immediate, onCancel);
   try { return await promise; } finally { busyOff(); }
 }
 const ic = {

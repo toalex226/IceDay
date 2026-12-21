@@ -325,13 +325,14 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 ### 5.1 书库添加与刷新
 
 1. 顶栏「+ 添加」→ `openAddMenu()` → 原生对话框 `/api/fs/pick-folder|pick-file` → `importPath()`。
-2. `/api/library/preview` 先扫描给预览与重复冲突清单；用户确认后 `/api/library/add`：
-   - 压缩包先 `archive.extractArchive()` → 抓号 → 抓名 → 重命名 → 入库；抓取成功必须把 `title` 写成「作品名_禁漫号」并重命名磁盘文件夹（`titledFolderName()` 已有后缀不重复追加，长度超限先截作品名再留编号后缀），**禁止以纯禁漫号当作品名入库**；解压并入库成功后 `deleteImportedArchive()` 直接 `unlink` 原包，抓取失败与否都删，`nocode / duplicate / error` 保留；
-   - 普通目录 `scanRoot()` → `comicFromEntry()` → 可选 `enrich()` → `store.upsertComic()`；
-   - 回收站同路径回来时恢复原记录；重复按 `skipDuplicates` 跳过或覆盖；入库后清一次无效标签。
+2. `/api/library/preview` 用签名缓存扫一次并创建会话（返回 `sessionId`），不再弹重复询问；`/api/library/add` 交给 `import-pipeline` 的管道-过滤器：`discover → validate → archive → transform → persist → finalize`，阶段只经 `ctx` 通信、独立 try/catch，单阶段失败记入 `stageErrors` 并继续。
+   - `discover` 直接复用预览结果，避免第二次全量 `collectPages()`；`archive` 逐包 `extractArchive()` → 抓号 → 抓名 → 重命名 → 入库，失败只记状态、不拖垮其他作品；原包在 `finalize` 落盘成功后才删，避免写盘失败时数据与原包双失。
+   - `transform` 构造 `comicFromEntry()`、可选 `enrich()`（默认关闭，且需 `JMComic-Tag-Skill` 显式启用）；回收站同路径恢复原记录；同名/同号重复一律跳过，留给导入后的检视库清单统一处理（只移动不删除）。
+   - `persist` 只改内存（`upsertComic(deferred)`），`finalize` 清无效标签、同步自动合集、应用作品包后**整批只调一次 `store.save()`**；`data/import-checkpoint.json` 原子记录阶段/已处理目录/熔断与取消标志，支持断点续跑。
+   - 联网兜底一次失控（403/验证页/超时）即置 `ctx.onlineDisabled`，本次后续作品与压缩包全部跳过联网，降级为纯本地元数据。
 3. `/api/library/refresh`：先对所有书库根 `listArchives()` 并 `importArchive()`（自动解压新丢进来的压缩包、抓取改名、入库/归入失败库，原包按添加时规则删除）；再预建 `byId/byPath/byKey` 索引；认领改名文件夹（`byPath` 防重复记录）；同步页数/封面/章节；磁盘消失的标 `lost`；顺带 `healDuplicates()`；整批只写一次盘。
 4. 增量扫描：`data/library.json` 的 `scanIndex` 按目录路径存 `{stamp}`；`folderStamp()` 用目录自身 + 一层章节子目录的 `mtimeMs` 做签名，只 `stat` 不读图片。签名与缓存一致且记录仍在时，`scanRoot()` 直接复用已有 `cover/pageCount/chapters`（`entries[].cached=true`），跳过 `collectPages()` 的逐页 readdir + 自然排序；图片增删改会改变目录 mtime 触发重扫。刷新结果 `cached` 即略过数，前端提示「略过未变化 N 部」。缓存按库根隔离替换，某库扫描失败只保留该库旧签名。
-5. 耗时交互：前端 `withBusy(promise, text)` 包住「添加」的 `preview/add/bootstrap` 与「刷新」的 `refresh/bootstrap`。超过 400ms 才显示 `#busyOverlay`（整页 `backdrop-filter: blur(6px)` + 屏幕中心 CSS 转圈），小库瞬时完成不闪动画；并发时用 `busyDepth` 计数，短任务先结束不提前收起遮罩，全部结束后隐藏。
+5. 耗时交互：前端 `withBusy(promise, text, immediate, onCancel)` 包住「添加」的 `preview/add/bootstrap` 与「刷新」的 `refresh/bootstrap`。超过 400ms 才显示 `#busyOverlay`（整页 `backdrop-filter: blur(6px)` + 屏幕中心 CSS 转圈），小库瞬时完成不闪动画；并发时用 `busyDepth` 计数，短任务先结束不提前收起遮罩。导入时可点「取消导入」→ `/api/library/import/cancel` 置检查点标志，阶段间/逐本前检查，已写数据保留、下次同路径续跑；退出确认卡 z-index 10001 盖过遮罩 10000，加载中也能退出。
 
 ### 5.2 元数据抓取与失败库
 

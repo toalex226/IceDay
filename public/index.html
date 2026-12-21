@@ -77,7 +77,8 @@
 <div id="toast" class="toast" hidden></div>
 <!-- 耗时操作（刷新/添加）：模糊整页 + 屏幕中心转圈；短暂完成时不显示 -->
 <div class="busy-overlay" id="busyOverlay" hidden>
-  <div class="busy-box"><div class="busy-spinner"></div><div class="busy-text" id="busyText">正在处理，请稍候…</div></div>
+  <div class="busy-box"><div class="busy-spinner"></div><div class="busy-text" id="busyText">正在处理，请稍候…</div>
+    <button type="button" class="btn small" id="busyCancel" hidden>取消导入</button></div>
 </div>
 <script>
 /* 启动兜底：脚本解析/运行失败时不再留下完全空白的主区域。 */

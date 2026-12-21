@@ -52,6 +52,9 @@ function collectExitReasons() {
   }
   const ov = $('#overlay');
   if (ov && !ov.hidden) out.push({ key: 'modal', text: '有未关闭的弹窗', detail: '退出会丢弃弹窗中未保存的内容。' });
+  // 耗时操作（添加/刷新书库等）遮罩盖住界面时也要如实提醒，而不是让用户以为无事发生。
+  const busy = $('#busyOverlay');
+  if (busy && !busy.hidden) out.push({ key: 'busy', text: '有耗时操作正在进行', detail: '退出会中断本次操作；已经写入的数据不会丢失。' });
   return out;
 }
 /** 供 Electron 主进程在关闭窗口前读取：当前有哪些未完成的操作。实时查后端抓取状态，避免轮询停止后状态过期。返回 Promise<[{key,text,detail}]>。 */
@@ -75,6 +78,7 @@ window.__iceDayAskExit = reasons => new Promise(resolve => {
     review: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>',
     read: '<svg viewBox="0 0 24 24"><path d="M4 19V5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2Z"/><path d="M8 7h7M8 11h7"/></svg>',
     select: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>',
+    busy: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>',
     default: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>'
   };
   const list = items.length

@@ -180,7 +180,7 @@ function applyBundles(store, bundles, idx, res) {
  * 读取并应用 data/works-meta.json。没有该文件时立即返回（无任何副作用）。
  * @returns {{total:number,matched:number,updated:number,unmatched:number,bundlesCreated:number,bundlesExisting:number,bundlesSkipped:number,changed:boolean}}
  */
-function applyWorksMeta(store) {
+function applyWorksMeta(store, opts = {}) {
   const res = {
     total: 0, matched: 0, updated: 0, unmatched: 0,
     bundlesCreated: 0, bundlesExisting: 0, bundlesSkipped: 0, changed: false
@@ -209,7 +209,7 @@ function applyWorksMeta(store) {
   }
   if (applyBundles(store, pkg.bundles, idx, res)) changed = true;
   res.changed = changed;
-  if (changed) store.save();
+  if (changed && !opts.deferred) store.save();
   return res;
 }
 
