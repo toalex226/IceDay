@@ -22,6 +22,7 @@ const {
   sendJson,
   store
 } = require('../api-shared');
+const readerPages = require('../reader-pages');
 
 module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -49,8 +50,22 @@ module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
     return sendJson(res, 200, r);
   }
 
+  // 阅读器大图降采样缓存：查看占用 / 清空。缓存随时可重建，清空不影响收藏、进度和原图。
+  if (p === '/api/reader-cache' && method === 'GET') {
+    return sendJson(res, 200, Object.assign({}, readerPages.cacheStats(), { mode: readerPages.modeOf(store.settings.readerPageQuality), modes: Object.values(readerPages.QUALITY_MODES).filter(Boolean).map(m => ({ maxEdge: m.maxEdge, quality: m.quality })) }));
+  }
+  if (p === '/api/reader-cache/clear' && method === 'POST') {
+    const removed = readerPages.clearCache();
+    return sendJson(res, 200, Object.assign({ ok: true, removed }, readerPages.cacheStats()));
+  }
+
   if (p === '/api/settings' && method === 'POST') {
     if ('defaultHabitId' in body && !HABIT_IDS.has(String(body.defaultHabitId))) return sendJson(res, 400, { error: '未知的阅读习惯' });
+    if ('readerPageQuality' in body) {
+      const q = String(body.readerPageQuality ?? '');
+      if (!Object.prototype.hasOwnProperty.call(readerPages.QUALITY_MODES, q)) return sendJson(res, 400, { error: '阅读画质档位无效' });
+      body.readerPageQuality = q;
+    }
     if ('autoReadInterval' in body) {
       const n = Number(body.autoReadInterval);
       if (!Number.isFinite(n) || n < 1 || n > 60) return sendJson(res, 400, { error: '翻页间隔需为 1–60 秒' });

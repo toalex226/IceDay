@@ -83,23 +83,24 @@ function matchItem(item, idx) {
 function fillComic(store, c, item) {
   let changed = false;
   const excludedOf = field => new Set((Array.isArray(c.excludedMeta && c.excludedMeta[field]) ? c.excludedMeta[field] : [])
-    .map(x => String(x).trim().toLowerCase()));
+    .map(x => store.canonicalKey(field, x)).filter(Boolean));
   for (const field of LIST_FIELDS) {
-    const add = cleanList(item[field]).filter(v => {
+    // 导入值先按别名/规范化 key 归并：扶他→扶她、NTR/ntr 视为同一个，重复的直接跳过。
+    const add = cleanList(item[field]).map(v => store.resolveAlias(field, v)).filter(v => {
       if (store.isIgnoredTag(field, v)) return false;
-      if (excludedOf(field).has(v.toLowerCase())) return false;
+      if (excludedOf(field).has(store.canonicalKey(field, v))) return false;
       return true;
     });
     if (!add.length) continue;
     const cur = Array.isArray(c[field]) ? c[field] : [];
-    const have = new Set(cur.map(x => String(x).trim().toLowerCase()).filter(Boolean));
+    const have = new Set(cur.map(x => store.canonicalKey(field, x)).filter(Boolean));
     let touched = false;
     for (const v of add) {
-      const k = v.toLowerCase();
-      if (have.has(k)) continue; // 重复的跳过
+      const k = store.canonicalKey(field, v);
+      if (have.has(k)) continue; // 重复的跳过（含同键不同写法、已合并别名）
       have.add(k); cur.push(v); touched = true;
     }
-    if (touched) { c[field] = cur; changed = true; }
+    if (touched) { c[field] = store.canonicalizeList(field, cur); changed = true; }
   }
   for (const field of TEXT_FIELDS) {
     const v = item[field] == null ? '' : String(item[field]).trim();
@@ -163,8 +164,10 @@ function applyBundles(store, bundles, idx, res) {
     // 标签/作者/登场人物/原作快照：成员并集（含自动「合集」标签）+ 包内快照，过滤无效标签。
     const merged = store.withBundleTags(bundle);
     for (const k of LIST_FIELDS) {
-      bundle[k] = cleanList([...(Array.isArray(merged[k]) ? merged[k] : []), ...cleanList(pb[k])])
-        .filter(v => !store.isIgnoredTag(k, v));
+      const list = cleanList([...(Array.isArray(merged[k]) ? merged[k] : []), ...cleanList(pb[k])])
+        .filter(v => !store.isIgnoredTag(k, v))
+        .map(v => store.resolveAlias(k, v));
+      bundle[k] = store.canonicalizeList(k, list);
     }
     existing.add(key);
     created++;

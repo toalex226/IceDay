@@ -440,6 +440,23 @@ function comicFromEntry(entry) {
   };
 }
 
+/**
+ * 标签规范化钩子：抓取回写的值统一走别名解析 + 规范化 key 去重（扶他→扶她、NTR/ntr 合并），
+ * 已合并的写法不会再被重新写回而分裂。延迟 require 避免与 store/api-shared 形成加载环。
+ */
+let storeForTags = null;
+function canonicalTagList(field, list) {
+  if (!Array.isArray(list)) return list;
+  try {
+    if (storeForTags === null) {
+      const mod = require('./store');
+      storeForTags = (mod && typeof mod.canonicalizeList === 'function') ? mod : false;
+    }
+    if (storeForTags) return storeForTags.canonicalizeList(field, list);
+  } catch (_) { /* 单元测试/独立脚本没有 store 时保持原样 */ }
+  return list;
+}
+
 /** Merge parsed fields into a comic. replaceLists=true 时用抓取结果覆盖列表字段。 */
 function applyMetadata(comic, meta, source, options = {}) {
   if (!meta) return comic;
@@ -462,19 +479,22 @@ function applyMetadata(comic, meta, source, options = {}) {
     if (!Array.isArray(meta[key])) continue;
     // 抓错页面时标签/作者会被别人的数据污染，写入前再洗一遍（来源可能是插件、手工传入）。
     let clean = cleanList(meta[key], lim[key][0], lim[key][1]);
+    clean = canonicalTagList(key, clean);
     // 排除清单按「去空格 + 小写」比对：网站返回的大小写/空格变体同样会被挡住。
     const bannedKey = x => String(x).trim().toLowerCase();
     const banned = new Set((excluded[key] || []).map(bannedKey));
     if (banned.size) clean = clean.filter(x => !banned.has(bannedKey(x)));
     if (excluded[key] && excluded[key].length) {
       // 即使本次抓到的全是用户删掉的项，也按空处理，不能靠「洗成空就跳过」把它们带回来。
-      const kept = cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1]).filter(x => !banned.has(bannedKey(x)));
+      const kept = canonicalTagList(key, cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1])
+        .filter(x => !banned.has(bannedKey(x))));
       comic[key] = kept;
       continue;
     }
     // 洗成空说明这次没取到有效值（页面缺少该区块），不要拿空列表把已有数据冲掉。
     if (!clean.length) continue;
-    comic[key] = options.replaceLists ? clean : cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1]);
+    comic[key] = options.replaceLists ? clean
+      : canonicalTagList(key, cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1]));
   }
   comic.metaSource = source || comic.metaSource;
   comic.metaUpdatedAt = nowISO();

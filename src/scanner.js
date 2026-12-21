@@ -173,56 +173,75 @@ function folderStamp(dir) {
 /** 目录签名索引：{ 路径小写: 签名 }，刷新时据此跳过未变化的作品。 */
 function loadScanIndex(store) { return store.data.scanIndex || (store.data.scanIndex = {}); }
 
+/** 该目录按 collectPages 的规则是否能扫出图片：自身有图，或下一层子目录里有图。 */
+function dirHasPages(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return false; }
+  if (entries.some(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))) return true;
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.')) continue;
+    try {
+      const sub = fs.readdirSync(path.join(dir, e.name), { withFileTypes: true });
+      if (sub.some(x => x.isFile() && isImage(x.name) && !x.name.startsWith('.'))) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
 /**
  * One level of sub folders under root; folders containing images count as a comic.
  * opts.scanIndex：传入后，签名未变且已有记录的目录直接复用上次的页数据，跳过 collectPages。
+ *
+ * 合集容器识别：某个顶层大文件夹下若存在 ≥2 个各自含图片的子文件夹，
+ * 则不再把大文件夹当成一部作品（collectPages 原本会把子文件夹当成章节拼在一起），
+ * 而是把每个子文件夹分别识别成一部作品，并返回 bundles[] 描述，
+ * 由调用方创建/更新「以大文件夹名字命名」的合集。大文件夹自身的散图忽略。
  */
 function scanRoot(root, opts = {}) {
   const abs = normalizePath(root);
   const errors = [];
   const entries = [];
+  const bundles = [];
   if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
-    return { entries, errors: ['文件夹不存在或不是有效目录：' + root] };
+    return { entries, errors: ['文件夹不存在或不是有效目录：' + root], bundles };
   }
   // 整个软件安装目录（或它的程序子目录）不能作为书库：下面的 collectPages 会把
   // src/、data/thumbs/、public/ 里的图标与缓存图当漫画页，删除时会移走程序文件。
   if (isReservedAppPath(abs)) {
-    return { entries, errors: ['这是软件程序目录，不能添加为漫画书库'] };
+    return { entries, errors: ['这是软件程序目录，不能添加为漫画书库'], bundles };
   }
   let dirs;
   try {
     dirs = fs.readdirSync(abs, { withFileTypes: true })
       .filter(e => e.isDirectory() && !e.name.startsWith('.'))
       .map(e => e.name).sort(naturalCompare);
-  } catch (e) { return { entries, errors: [e.message] }; }
+  } catch (e) { return { entries, errors: [e.message], bundles }; }
 
   const scanIndex = opts.scanIndex || null;
   const known = opts.known || null; // Map<pathLower, comic>：已有记录，供命中缓存时复用派生字段
   const freshIndex = {};
-  for (const name of dirs) {
-    const full = path.join(abs, name);
-    // 程序目录（软件安装目录内）一律跳过：里面的图片是图标/缩略图/缓存，不是漫画
-    if (isReservedAppPath(full)) continue;
-    const key = String(full).replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+  const cacheKey = p => String(p).replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+
+  /** 扫一个「作品文件夹」：命中签名缓存直接复用，否则 collectPages + parseFolderName。 */
+  const scanWorkDir = (full, name) => {
+    const key = cacheKey(full);
     const stamp = folderStamp(full);
-    // 增量：签名与上次一致且记录仍在 → 不读图片，直接复用缓存里的页数/封面/章节。
     const prev = scanIndex && scanIndex[key];
     if (prev && prev.stamp === stamp && known && known.has(key)) {
       const c = known.get(key);
       freshIndex[key] = prev;
-      entries.push({
+      return {
         id: c.id, path: full, folderName: name,
         title: c.title, code: c.code, bracketTags: c.bracketTags || [],
         cover: c.cover || '', pageCount: c.pageCount || 0,
         pages: [], chapters: c.chapters || [], cached: true
-      });
-      continue;
+      };
     }
     const { pages, chapters } = collectPages(full);
-    if (!pages.length) continue;
+    if (!pages.length) return null;
     const meta = parseFolderName(name);
     freshIndex[key] = { stamp };
-    entries.push({
+    return {
       id: idFrom(full.toLowerCase()),
       path: full,
       folderName: name,
@@ -233,11 +252,53 @@ function scanRoot(root, opts = {}) {
       pageCount: pages.length,
       pages,
       chapters
-    });
+    };
+  };
+
+  for (const name of dirs) {
+    const full = path.join(abs, name);
+    // 程序目录（软件安装目录内）一律跳过：里面的图片是图标/缩略图/缓存，不是漫画
+    if (isReservedAppPath(full)) continue;
+    let subNames;
+    try {
+      subNames = fs.readdirSync(full, { withFileTypes: true })
+        .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+        .map(e => e.name).sort(naturalCompare);
+    } catch (_) { subNames = []; }
+
+    // 大文件夹 + 多个含图片的小文件夹 = 合集容器：小文件夹各自成作品，大文件夹做合集名。
+    if (subNames.length >= 2) {
+      const workSubs = subNames.filter(sub => {
+        const subFull = path.join(full, sub);
+        return !isReservedAppPath(subFull) && dirHasPages(subFull);
+      });
+      if (workSubs.length >= 2) {
+        const bundleMeta = parseFolderName(name);
+        const bundle = {
+          key: cacheKey(full),
+          containerPath: full,
+          folderName: name,
+          title: bundleMeta.title || name,
+          entryIds: []
+        };
+        for (const sub of workSubs) {
+          const subFull = path.join(full, sub);
+          const e = scanWorkDir(subFull, sub);
+          if (!e) continue;
+          entries.push(e);
+          bundle.entryIds.push(e.id);
+        }
+        if (bundle.entryIds.length >= 2) bundles.push(bundle);
+        continue;
+      }
+    }
+
+    const e = scanWorkDir(full, name);
+    if (e) entries.push(e);
   }
   if (scanIndex) opts.onIndex && opts.onIndex(freshIndex);
   // Root itself may be a single comic folder.
-  if (!entries.length) {
+  if (!entries.length && !bundles.length) {
     const { pages, chapters } = collectPages(abs);
     if (pages.length) {
       const meta = parseFolderName(path.basename(abs));
@@ -248,7 +309,7 @@ function scanRoot(root, opts = {}) {
       });
     }
   }
-  return { entries, errors };
+  return { entries, errors, bundles };
 }
 
 /** Directory picker data: parent, current and child directories. */

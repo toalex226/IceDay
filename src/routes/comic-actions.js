@@ -30,6 +30,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
     const what = action[2];
     let renamedFolder = false; // 磁盘文件夹是否真的换了名字（编辑改名）
+    let ignoredDropped = []; // 手工保存时被无效标签库拦下的值（回传前端提示）
     // 阅读进度：翻页时高频触发。只改内存 + 节流写盘，且跳过 collectPages（不扫描几百页目录），
     // 避免每翻一页就同步写 3.1MB 并遍历磁盘——这是书库大时阅读卡顿的主因。
     if (what === 'bundleMeta') {
@@ -41,11 +42,13 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       const members = bundleMembers(c);
       if (!members.length) return sendJson(res, 400, { error: '合集里没有可修改的作品' });
       const clean = x => String(x ?? '').trim();
-      const key = x => clean(x).toLowerCase();
+      // 规范化身份：别名解析到规范写法 + 忽略大小写/括号/空白差异（NTR 与 ntr 视为同一标签）。
+      const canonical = x => store.resolveAlias(field, clean(x));
+      const key = x => store.canonicalKey(field, x);
       const op = String(body.op || '');
       const label = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' }[field];
       const touch = (m, arr) => {
-        m[field] = uniq(arr.map(clean).filter(Boolean).filter(x => !store.isIgnoredTag(field, x)));
+        m[field] = store.canonicalizeList(field, arr.map(canonical).filter(x => x && !store.isIgnoredTag(field, x)));
       };
       const unexclude = (m, name) => {
         if (!m.excludedMeta?.[field]) return;
@@ -58,17 +61,18 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       };
       let changed = 0;
       if (op === 'add') {
-        const v = clean(body.value);
+        const raw = clean(body.value);
+        const v = canonical(raw);
         if (!v) return sendJson(res, 400, { error: label + '不能为空' });
         if (v.length > 60) return sendJson(res, 400, { error: label + '过长（最多 60 字）' });
-        if (store.isIgnoredTag(field, v)) return sendJson(res, 400, { error: `「${v}」已设为无效标签，不能添加` });
+        if (store.isIgnoredTag(field, v)) return sendJson(res, 400, { error: `「${raw}」已设为无效标签，不能添加` });
         for (const m of members) {
           const arr = Array.isArray(m[field]) ? m[field] : [];
           if (arr.some(x => key(x) === key(v))) continue;
           touch(m, [...arr, v]); unexclude(m, v); store.upsertComic(m); changed++;
         }
       } else if (op === 'remove') {
-        const v = clean(body.value);
+        const v = canonical(body.value);
         if (!v) return sendJson(res, 400, { error: label + '不能为空' });
         for (const m of members) {
           const arr = Array.isArray(m[field]) ? m[field] : [];
@@ -76,7 +80,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
           touch(m, arr.filter(x => key(x) !== key(v))); exclude(m, v); store.upsertComic(m); changed++;
         }
       } else if (op === 'rename') {
-        const from = clean(body.from), to = clean(body.to);
+        const from = canonical(body.from), to = canonical(body.to);
         if (!from || !to) return sendJson(res, 400, { error: '原名称和新名称都不能为空' });
         if (to.length > 60) return sendJson(res, 400, { error: label + '过长（最多 60 字）' });
         if (store.isIgnoredTag(field, to)) return sendJson(res, 400, { error: `「${to}」已设为无效标签，不能改名成它` });
@@ -86,20 +90,22 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
           const out = [], seen = new Set();
           for (const x of arr) {
             const k = key(x);
-            const v = k === key(from) || k === key(to) ? to : clean(x);
-            if (!v || seen.has(v.toLowerCase())) continue;
-            seen.add(v.toLowerCase()); out.push(v);
+            const v = k === key(from) || k === key(to) ? to : canonical(x);
+            if (!v || seen.has(key(v))) continue;
+            seen.add(key(v)); out.push(v);
           }
           if (!seen.has(key(to))) out.push(to); // 没有旧值的分册也补上新值
           touch(m, out); unexclude(m, to); store.upsertComic(m); changed++;
         }
+        // 记录别名，后续抓取带回旧写法时自动转成新名字（不全局改写其他作品）。
+        if (key(from) !== key(to)) store.rememberTagAlias(field, from, to);
       } else if (op === 'set') {
         // 详情编辑模式的整字段保存：合集标签是成员并集，把用户填的完整清单写进每一部分册。
         // 不再存在的旧值登记排除（抓取不写回），新填的值解除排除；无效标签直接忽略。
         if (!Array.isArray(body.values)) return sendJson(res, 400, { error: 'values 必须是数组' });
         const seen = new Set(), next = [];
         for (const raw of body.values) {
-          const v = clean(raw);
+          const v = canonical(raw);
           if (!v || seen.has(key(v))) continue;
           if (v.length > 60) return sendJson(res, 400, { error: label + '过长（最多 60 字）' });
           if (store.isIgnoredTag(field, v)) continue;
@@ -178,20 +184,31 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       if (Array.isArray(body.excludedMeta) || body.excludedMeta === null) c.excludedMeta = {};
       for (const k of ['tags', 'authors', 'characters', 'works']) {
         if (!Array.isArray(body[k])) continue;
-        const raw = uniq(body[k].map(String));
+        // 写前先按别名/规范化 key 合并：输入「扶他」→「扶她」，「（松果）」与「松果」同键去重；
         // 无效标签在任何写入口都不能重新出现；被拦下的值继续留在排除表里。
-        const droppedIgnored = raw.filter(x => store.isIgnoredTag(k, x));
-        const next = raw.filter(x => !store.isIgnoredTag(k, x));
+        const raw = body[k].map(String).map(x => x.trim()).filter(Boolean);
+        const mapped = raw.map(x => store.resolveAlias(k, x));
+        const droppedIgnored = [], cleanList = [];
+        for (const x of mapped) {
+          if (store.isIgnoredTag(k, x)) droppedIgnored.push(x);
+          else cleanList.push(x);
+        }
+        const next = store.canonicalizeList(k, cleanList);
+        ignoredDropped.push(...droppedIgnored);
         const before = c[k] || [];
+        const nextKeys = new Set(next.map(x => store.canonicalKey(k, x)));
         if (body.excludedMeta !== null) {
-          const ex = new Set([...(c.excludedMeta?.[k] || []), ...before.filter(x => !next.includes(x))]);
-          // 手工加回来的项解除排除，否则下次抓取仍会被挡住。
-          for (const x of next) ex.delete(x);
+          const ex = new Set(c.excludedMeta?.[k] || []);
+          // 旧值按规范化 key 比对：删掉「NTR」时，同键的「ntr」不算仍存在。
+          for (const x of before) if (!nextKeys.has(store.canonicalKey(k, x))) ex.add(x);
+          // 手工加回来的项解除排除（同键/别名写法一并解除），否则下次抓取仍会被挡住。
+          for (const e of [...ex]) if (nextKeys.has(store.canonicalKey(k, e))) ex.delete(e);
           for (const x of droppedIgnored) ex.add(x);
           if (ex.size) { c.excludedMeta = c.excludedMeta || {}; c.excludedMeta[k] = [...ex]; }
           else if (c.excludedMeta) delete c.excludedMeta[k];
         } else if (droppedIgnored.length) {
-          const ex = new Set([...(c.excludedMeta?.[k] || []), ...droppedIgnored]);
+          const ex = new Set(c.excludedMeta?.[k] || []);
+          for (const x of droppedIgnored) ex.add(x);
           c.excludedMeta = c.excludedMeta || {};
           c.excludedMeta[k] = [...ex];
         }
@@ -228,6 +245,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
     store.upsertComic(c);
     const out = publicComic(c, true);
     if (renamedFolder) out.renamedFolder = true;
+    if (ignoredDropped.length) out.ignoredDropped = [...new Set(ignoredDropped)];
     return sendJson(res, 200, out);
   }
 

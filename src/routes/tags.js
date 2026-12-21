@@ -31,8 +31,9 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
   }
 
   if (p === '/api/shelf-tags' && method === 'POST') {
-    const t = String(body.tag || '').trim();
+    let t = String(body.tag || '').trim();
     if (!t) return sendJson(res, 400, { error: '标签不能为空' });
+    t = store.resolveAlias('tags', t);
     if (store.isIgnoredTag('tags', t)) return sendJson(res, 400, { error: `「${t}」已设为无效标签，不能添加` });
     store.addShelfTag(t);
     return sendJson(res, 200, { shelfTags: store.shelfTags });
@@ -72,8 +73,8 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     }
     let comics = 0, removed = 0;
     for (const name of clean) {
-      const key = name.toLowerCase();
-      if (!store.ignoredTags.some(t => t.field === field && t.name.trim().toLowerCase() === key)) {
+      const key = store.canonicalKey(field, name);
+      if (!store.ignoredTags.some(t => t.field === field && store.canonicalKey(field, t.name) === key)) {
         store.data.ignoredTags.push({ field, name, createdAt: nowISO() });
       }
       const r = store.purgeIgnoredTag(field, name);
@@ -84,7 +85,7 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     return sendJson(res, 200, { items: store.ignoredTags, comics, removed, field, label: LABEL[field] });
   }
 
-  // 一键改名：把选中的多个标签统一改成 to，并在每部作品内按不区分大小写去重（保留 to 写法）。
+  // 一键改名：把选中的多个标签统一改成 to（按规范化 key 匹配、去重，改标签时自动登记别名）。
   if (p === '/api/tags/rename' && method === 'POST') {
     const field = String(body.field || 'tags').trim();
     const LABEL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
@@ -92,28 +93,57 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const to = String(body.to || '').trim();
     if (!to) return sendJson(res, 400, { error: '目标标签不能为空' });
     if (to.length > 60) return sendJson(res, 400, { error: '标签过长（最多 60 字）' });
+    if (store.isIgnoredTag(field, to)) return sendJson(res, 400, { error: `「${to}」已设为无效标签，不能改名为它` });
     const froms = Array.isArray(body.from) ? body.from : [body.from];
     const clean = [...new Set(froms.map(x => String(x || '').trim()).filter(Boolean))];
     if (!clean.length) return sendJson(res, 400, { error: '请先选择要修改的标签' });
-    const r = store.renameTag(field, clean, to);
-    // 左栏自建标签只在改「分类标签」时同步；作者/人物/原作不要串到 shelfTags。
-    const toKey = to.toLowerCase(),
-      fromKeys = new Set(clean.map(x => x.toLowerCase()).filter(k => k !== toKey));
-    let shelfChanged = 0;
-    if (field === 'tags' && fromKeys.size) {
-      const out = [], seen = new Set();
-      for (const t of (store.data.shelfTags || [])) {
-        const key = String(t).trim().toLowerCase();
-        const val = fromKeys.has(key) || key === toKey ? to : String(t).trim();
-        if (!seen.has(val.toLowerCase())) { seen.add(val.toLowerCase()); out.push(val); if (val !== t) shelfChanged++; }
-      }
-      if (store.data.shelfTags.length !== out.length || shelfChanged) store.data.shelfTags = out;
-    }
+    const r = store.mergeTags(field, clean, to);
+    refreshBundleSnapshots();
     store.save();
-    return sendJson(res, 200, { ...r, shelfChanged, to, field, label: LABEL[field] });
+    return sendJson(res, 200, { ...r, to: r.to || to, field, label: LABEL[field] });
   }
 
-  // 相关标签推荐：按本作其它字段的线索，在全库找相似作品，推荐它们在目标字段上的值。
+  // 相似标签库：疑似重复分组（同 key 多种写法 / 编辑距离 / 包含关系）+ 当前字段的别名清单。
+  if (p === '/api/tags/similar' && method === 'POST') {
+    const field = String(body.field || 'tags').trim();
+    const LABEL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
+    if (!LABEL[field]) return sendJson(res, 400, { error: '字段类型无效' });
+    const res1 = store.similarTagGroups(field);
+    return sendJson(res, 200, {
+      ...res1, field, label: LABEL[field],
+      aliases: store.tagAliases.filter(a => a.field === field)
+    });
+  }
+
+  // 合并标签：把 from 合并到 to（人工确认后调用），同时写入别名并统一全库写法。
+  if (p === '/api/tags/merge' && method === 'POST') {
+    const field = String(body.field || 'tags').trim();
+    const LABEL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
+    if (!LABEL[field]) return sendJson(res, 400, { error: '字段类型无效' });
+    const to = String(body.to || '').trim();
+    if (!to) return sendJson(res, 400, { error: '统一后的标签名不能为空' });
+    if (to.length > 60) return sendJson(res, 400, { error: '标签过长（最多 60 字）' });
+    if (store.isIgnoredTag(field, to)) return sendJson(res, 400, { error: `「${to}」已设为无效标签，不能作为合并目标` });
+    const froms = Array.isArray(body.from) ? body.from : [body.from];
+    const clean = [...new Set(froms.map(x => String(x || '').trim()).filter(Boolean))];
+    if (!clean.length) return sendJson(res, 400, { error: '请先选择要合并的标签' });
+    const r = store.mergeTags(field, clean, to);
+    refreshBundleSnapshots();
+    store.save();
+    return sendJson(res, 200, { ...r, to: r.to || to, field, label: LABEL[field] });
+  }
+
+  // 解除已合并的别名：之后抓取带回旧写法不再自动转换（已合并的作品数据不会回退）。
+  if (p === '/api/tags/aliases' && method === 'DELETE') {
+    const field = String(u.searchParams.get('field') || '').trim();
+    const alias = String(u.searchParams.get('alias') || '').trim();
+    const removed = store.removeTagAlias(field, alias);
+    if (removed) store.save();
+    return sendJson(res, 200, { removed, items: store.tagAliases });
+  }
+
+  // 相关标签推荐：传了 q 时按当前输入搜索书库已有标签（避免自创/重复写法）；
+  // 没传 q 时保持原逻辑：按本作其它字段的线索，在全库找相似作品并推荐其目标字段值。
   if (p === '/api/tags/suggest' && method === 'POST') {
     const field = String(body.field || '').trim();
     const LABEL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
@@ -121,8 +151,14 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const comicId = String(body.comicId || '').trim();
     const c = store.comic(comicId);
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
-    const items = store.suggestTags(c.id, field, Number(body.limit) || 12);
-    return sendJson(res, 200, { items, field, label: LABEL[field] });
+    const q = String(body.q ?? '').trim();
+    const limit = Number(body.limit) || 12;
+    if (q) {
+      const items = store.searchExistingTags(c.id, field, q, limit);
+      return sendJson(res, 200, { items, field, label: LABEL[field], query: q, mode: 'query' });
+    }
+    const items = store.suggestTags(c.id, field, limit);
+    return sendJson(res, 200, { items, field, label: LABEL[field], mode: 'related' });
   }
   if (p === '/api/ignored-tags' && method === 'DELETE') {
     const field = String(u.searchParams.get('field') || '').trim();

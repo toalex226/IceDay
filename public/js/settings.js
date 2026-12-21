@@ -141,6 +141,71 @@ function ignoredTagChips() {
   return items.map(t => `<span class="chip ign-chip" title="${esc(ignFieldLabel(t.field))} · ${esc(t.name)}"><b>${esc(ignFieldLabel(t.field))}</b>${esc(t.name)}<button type="button" class="ign-del" data-ignfield="${esc(t.field)}" data-igndel="${esc(t.name)}" title="从无效标签库移除（不再自动清理，下次抓取会重新写回）">×</button></span>`).join('');
 }
 
+/* ---------------- 相似标签库（人工合并入口） ---------------- */
+const SIM_REASON_LABEL = { prefix: '前后缀相同', contains: '包含关系', similar: '写法相近' };
+/** 当前字段已合并的别名：别名 → 统一后的标签 + 解除按钮。 */
+function similarAliasChips(field = 'tags') {
+  const items = (state.boot?.tagAliases || []).filter(a => a.field === field);
+  if (!items.length) return '<div class="hint" style="margin:0">当前类型还没有合并过标签。</div>';
+  return items.map(a => `<span class="chip ign-chip sim-alias-chip" title="${esc(ignFieldLabel(a.field))}：搜「${esc(a.alias)}」会自动关联到「${esc(a.canonical)}」"><b>${esc(a.alias)}</b>→ ${esc(a.canonical)}<button type="button" class="ign-del" data-simaliasdel="${esc(a.alias)}" data-simaliasfield="${esc(a.field)}" title="解除别名（已合并的作品数据不会回退，之后抓取不再自动转换）">×</button></span>`).join('');
+}
+/**
+ * 设置页「相似标签库」卡片：拉取疑似重复分组并渲染；
+ * 同时填充手动合并的下拉、刷新当前字段的别名清单。
+ * 只向用户推荐候选，绝不自动合并不同 key 的标签。
+ */
+async function refreshSimilarCard() {
+  const fieldEl = $('#simField'), box = $('#simGroups');
+  if (!fieldEl || !box) return;
+  const field = fieldEl.value || 'tags';
+  const fillSel = (sel, keep) => {
+    if (!sel) return;
+    const tags = state.boot?.facets?.[field] || [];
+    const cur = keep ? sel.value : '';
+    sel.innerHTML = tags.length
+      ? tags.map(t => `<option value="${esc(t.name)}">${esc(t.name)}（${t.count}）</option>`).join('')
+      : '<option value="">暂无标签</option>';
+    if (cur && tags.some(t => t.name === cur)) sel.value = cur;
+  };
+  fillSel($('#simFromSel'), true);
+  fillSel($('#simToSel'), true);
+  const aliasBox = $('#simAliasList');
+  if (aliasBox) aliasBox.innerHTML = similarAliasChips(field);
+  const aliasCount = $('#simAliasCount');
+  if (aliasCount) aliasCount.textContent = (state.boot?.tagAliases || []).filter(a => a.field === field).length;
+  box.innerHTML = '<div class="hint" style="margin:0">正在检测疑似重复的标签…</div>';
+  try {
+    const r = await api('/api/tags/similar', { method: 'POST', body: { field } });
+    if (!document.body.contains(box) || fieldEl.value !== field) return; // 卡片已重绘或切走
+    state.simGroups = r.groups || [];
+    const groups = state.simGroups;
+    const msg = $('#simMsg');
+    if (msg) msg.textContent = groups.length ? `发现 ${groups.length} 组疑似重复` : '没有发现疑似重复的标签';
+    const vgroups = r.variantGroups || [];
+    const vHtml = vgroups.length
+      ? `<details class="sim-variants"><summary>已自动视为同一标签的写法（${vgroups.length} 组，无需操作）：忽略大小写 / 全角半角 / 空格 / 括号标点</summary>
+          <div class="sim-variant-list">${vgroups.map(g => `<span class="sim-variant" title="合并后作品数 ${g.count}">${esc(g.name)}<small>${g.variants.map(v => `${esc(v.name)}×${v.count}`).join(' / ')}</small></span>`).join('')}</div></details>`
+      : '';
+    if (!groups.length) {
+      box.innerHTML = `<div class="hint" style="margin:0">全库该类型下暂未发现疑似重复或相近的标签。</div>${vHtml}`;
+      return;
+    }
+    box.innerHTML = groups.map((g, gi) => {
+      const tags = g.items.map(it => `<span class="sim-tag" title="使用作品数 ${it.count}">${esc(it.name)}<b>${it.count}</b></span>`).join('');
+      const reason = g.reasons.map(x => SIM_REASON_LABEL[x] || x).join(' / ');
+      const opts = g.items.map(it => `<option value="${esc(it.name)}">${esc(it.name)}（${it.count}）</option>`).join('');
+      return `<div class="sim-group" data-simgroup="${gi}">
+        <div class="sim-group-tags">${tags}<span class="sim-reason" title="匹配原因">${esc(reason)}</span></div>
+        <div class="sim-group-ops"><label>统一为</label>
+          <select data-simtarget="${gi}">${opts}</select>
+          <button type="button" class="btn primary small" data-simmerge="${gi}">合并</button></div>
+      </div>`;
+    }).join('') + vHtml;
+  } catch (e) {
+    if (document.body.contains(box)) box.innerHTML = `<div class="hint" style="margin:0;color:#c0392b">检测失败：${esc(e.message || '未知错误')}</div>`;
+  }
+}
+
 /* ---------------- 额外设置：可选插件包 ---------------- */
 function pluginItemHtml(p) {
   return `<div class="plugin-item" data-pluginid="${esc(p.id)}">
@@ -254,12 +319,13 @@ document.addEventListener('animationend', e => {
 
 function viewSettings() {
   const s = state.boot.settings, dh = habitById(s.defaultHabitId);
+  const q = ['auto', 'high', 'original'].includes(s.readerPageQuality) ? s.readerPageQuality : 'auto';
   return `<div class="settings-page">
   <div class="page-head"><h1>设置</h1><span class="sub">安全、个性化与通用设置分区管理；修改后记得点顶部保存</span></div>
   <div class="settings-savebar"><span class="hint" style="margin:0">显示、阅读、快捷键等改动点「保存设置」即可；禁漫账号填完离开输入框会自动保存</span><span class="spacer"></span><button class="btn primary small" id="saveSettings">保存设置</button></div>
   <div class="settings-layout">
     <nav class="settings-cats" aria-label="设置分类">
-      <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>${[window.IceDayHarmony ? '和谐模式' : '', window.IceDayScreenLock ? '锁屏' : '', '无效标签'].filter(Boolean).join(' · ')}</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>${[window.IceDayHarmony ? '和谐模式' : '', window.IceDayScreenLock ? '锁屏' : '', '无效标签', '相似标签'].filter(Boolean).join(' · ')}</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>阅读习惯 · 背景主题 · 白边裁剪</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>书库 · 常规 · 快捷键</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'extra' ? 'active' : ''}" data-settingscat="extra"><svg viewBox="0 0 24 24"><path d="M12 2l3 3-3 3-3-3zM5 9l3 3-3 3-3-3zM19 9l3 3-3 3-3-3zM12 16l3 3-3 3-3-3z"/><path d="M9 5h6M5 12h6M13 12h6M9 19h6"/></svg><span>额外设置</span><small>批量抓取 · 自动抓取 · 插件包</small></button>
@@ -302,7 +368,8 @@ function viewSettings() {
   <div class="hint" style="margin:8px 0 0">「停用」只是暂时屏蔽：该文件夹内的作品会从书库、首页、搜索和统计里隐藏，本地文件、标签、阅读进度等设置全部保留，随时可重新启用。与「移除」不同，停用不会删除任何记录。</div>
   </section>
   <section class="set-card" id="setGeneral" data-setcat="general"><h2>阅读历史记录保留</h2>
-  <div class="form-row"><label>历史阅读作品保留数量</label><input type="number" id="setHistoryLimit" min="1" max="500" step="1" value="${historyCap()}"></div>
+  <div class="form-row"><label>历史阅读作品保留数量</label><input type="number" id="setHistoryLimit" min="1" max="192" step="1" value="${historyCap()}"></div>
+  <div class="hint" style="margin:8px 0 0">阅读历史每页 64 本、最多 3 页，保留数量范围 1–192 本（默认 192 本，即最近 3 页）。</div>
   </section>
   <section class="set-card" id="setExports" data-setcat="general"><h2>本地文件产出</h2>
     <div class="hint" style="margin:0 0 10px">右上角「打包」生成的数据包都保存在这里，类似 QQ / 微信的文件管理：可随时打开目录、定位文件或删除，不会影响作品库与个人数据。</div>
@@ -314,6 +381,16 @@ function viewSettings() {
     <div class="habit-opts">${HABIT_PAGES.map(([id, , name]) => `<button class="habit-opt ${String(dh.pages) === id ? 'active' : ''}" data-defaulthabitpages="${id}">${name}</button>`).join('')}</div>
     <div class="hint" style="margin:0;font-weight:600;color:#555">阅读方向</div>
     <div class="habit-opts">${HABIT_DIRS.map(([id, name]) => `<button class="habit-opt ${dh.direction === id ? 'active' : ''}" data-defaulthabitdir="${id}">${name}</button>`).join('')}</div>
+    <div class="hint" style="margin:16px 0 0;font-weight:600;color:#555">阅读画质（超大图片优化）</div>
+    <div class="form-row" style="margin-top:8px;align-items:flex-start"><label>大图处理</label>
+      <select id="setReaderQuality" style="min-width:320px">
+        <option value="auto" ${q === 'auto' ? 'selected' : ''}>自动（推荐）：超大图缩到长边 3000px，清晰且流畅</option>
+        <option value="high" ${q === 'high' ? 'selected' : ''}>极致清晰：长边 4000px（体积略大）</option>
+        <option value="original" ${q === 'original' ? 'selected' : ''}>原图：不处理（超大图可能卡顿）</option>
+      </select></div>
+    <div class="hint" style="margin:0 0 8px">有些作品的单页是 60MB 级的超大 PNG，直接阅读会卡顿、占很多内存。开启后阅读器会自动把超大页缩到所选清晰度（JPEG）缓存起来，首次打开某页时生成、之后秒开；<b>只影响阅读器显示，不会修改本地原图</b>。普通大小的页面原样显示。</div>
+    <div class="form-row"><label>阅读缓存</label><span id="readerCacheInfo" class="hint" style="margin:0">读取中…</span>
+      <button type="button" class="btn small" id="readerCacheClear">清除缓存</button></div>
   </section>
   <section class="set-card" id="setCrop" data-setcat="personal"><h2>自动裁剪白边</h2>
     <div class="hint" style="margin:0 0 10px">阅读时自动识别每页四周的空白边并裁掉，让画面铺满屏幕。只在<b>显示层</b>处理，不会修改或另存原图；关闭即恢复原样。空白页与近乎纯色的页面会自动跳过，避免误裁。</div>
@@ -342,6 +419,21 @@ function viewSettings() {
       <div class="ign-list" id="ignList">${ignoredTagChips()}</div></details>
     <div class="form-row" style="margin-top:12px"><label>&nbsp;</label><button class="btn small" id="ignPurge">按清单重新清理全库</button>
       <span class="hint" id="ignMsg" style="margin:0">已设置 <b>${(state.boot.ignoredTags || []).length}</b> 条 · 展开上方清单可逐条解除</span></div>
+  </section>
+  <section class="set-card" id="setSimilar" data-setcat="security"><h2>相似标签库</h2>
+    <div class="hint" style="margin:0 0 10px">同一批作品可能被写成不同标签（如「扶她 / 扶他」「松果 / （松果）」）。系统会先<b>自动忽略大小写、全角半角、空格与中英文括号标点</b>，这些写法无需操作；剩下的疑似重复只在这里列出，由你选统一写法后点「合并」。<b>合并后会改写全库作品数据并自动记下别名</b>：之后搜索旧写法、标签筛选与抓取写回都会指向统一后的标签；未确认的标签绝不会自动合并。</div>
+    <div class="form-row"><label>标签类型</label>
+      <select id="simField">${IGN_FIELDS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+      <span class="hint" id="simMsg" style="margin:0">检测中…</span></div>
+    <div id="simGroups" class="sim-groups"><div class="hint" style="margin:0">正在检测疑似重复的标签…</div></div>
+    <div class="form-row" style="margin-top:12px"><label>手动合并</label>
+      <select id="simFromSel" style="min-width:160px"></select>
+      <span class="hint" style="margin:0">合并到</span>
+      <select id="simToSel" style="min-width:160px"></select>
+      <button type="button" class="btn primary small" id="simMergeBtn" data-simmerge="manual">合并为同一标签</button></div>
+    <details class="ign-details"><summary>已合并的别名（<b id="simAliasCount">0</b> 条，点开查看/解除）</summary>
+      <div class="ign-list" id="simAliasList">${similarAliasChips('tags')}</div></details>
+    <div class="hint" style="margin:8px 0 0">解除别名只影响之后的搜索关联与抓取写入规整，已合并进作品的数据不会回退。</div>
   </section>
   <section class="set-card clip-section" id="setClip" data-setcat="general"><h2>数据爬取（推荐）</h2>
     <div class="clip-steps">

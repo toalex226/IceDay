@@ -43,6 +43,7 @@ async function importPath(folder) {
     }
     // 有压缩包时告知将要发生的自动处理（全自动，不额外要求确认）。
     if (pv.archiveCount) toast(`检测到 ${pv.archiveCount} 个压缩包，正在解压并按禁漫号抓取作品名…`);
+    if (pv.bundleCount) toast(`检测到 ${pv.bundleCount} 个合集文件夹，正在自动整理成合集…`);
     const r = await withBusy(api('/api/library/add', {
       method: 'POST',
       body: { path: folder, skipDuplicates: skip, overwrite: !skip, onlineMetadata: true }
@@ -59,6 +60,10 @@ async function importPath(folder) {
       if (a.duplicate) bits.push(`已存在跳过 ${a.duplicate}`);
       if (a.nocode) bits.push(`无禁漫号 ${a.nocode}`);
       msg += '；压缩包：' + (bits.join('、') || '无');
+    }
+    const ab = r.autoBundles;
+    if (ab && (ab.created || ab.migrated || ab.updated)) {
+      msg += `；自动合集 ${ab.created + ab.migrated + ab.updated} 个`;
     }
     toast(msg);
     await offerDuplicateCleanup(); // 自动检测重复并给清单，确认后移入 duplicates/

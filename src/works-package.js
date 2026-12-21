@@ -109,7 +109,13 @@ function buildWorksPackage(store) {
     if (!c.folderName || c.inFailed || c.inDuplicates || c.lost) continue;
     const o = {};
     for (const k of WORK_FIELDS) {
-      if (LIST_FIELDS.has(k)) { o[k] = Array.isArray(c[k]) ? c[k].slice() : []; continue; }
+      // 四类元数据按规范化 key 合并 + 别名解析后导出（扶他→扶她、NTR/ntr 只留一个），
+      // 避免对方导入后再出现同一标签的多个写法。
+      if (LIST_FIELDS.has(k)) {
+        const raw = Array.isArray(c[k]) ? c[k].slice() : [];
+        o[k] = typeof store.canonicalizeList === 'function' ? store.canonicalizeList(k, raw) : raw;
+        continue;
+      }
       if (TEXT_FIELDS.has(k)) { o[k] = c[k] == null ? '' : String(c[k]); continue; }
       if (c[k] !== undefined && c[k] !== null) o[k] = c[k];
     }
@@ -130,7 +136,8 @@ function buildWorksPackage(store) {
     const merged = typeof store.withBundleTags === 'function' ? store.withBundleTags(c) : c;
     const b = { title: c.title || '', members };
     for (const k of ['tags', 'authors', 'characters', 'works']) {
-      b[k] = Array.isArray(merged[k]) ? merged[k].slice() : [];
+      const raw = Array.isArray(merged[k]) ? merged[k].slice() : [];
+      b[k] = typeof store.canonicalizeList === 'function' ? store.canonicalizeList(k, raw) : raw;
     }
     bundles.push(b);
   }

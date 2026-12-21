@@ -19,6 +19,7 @@ const { FAILED_DIR, LIST_FILE: FAILED_LIST_FILE, inFailedDir, ensureFolder: ensu
 const { HABITS, HABIT_IDS } = require('./habits');
 const { recommend } = require('./recommend');
 const { thumbPath, THUMBS_DIR, thumbFresh, writeThumbMeta } = require('./thumbs');
+const readerPages = require('./reader-pages');
 const { applyProxy, detectSystemProxy, detectProxyAuto, normalize: normalizeProxy, probe: probeProxy } = require('./proxy');
 const archive = require('./archive');
 const forward = require('./forward');
@@ -295,6 +296,7 @@ function bootstrapPayload() {
         shelfTags: store.shelfTags,
         pinTags: store.data.pinTags || [],
         ignoredTags: store.ignoredTags,
+        tagAliases: store.tagAliases,
         facets: store.facets(),
         user: store.data.user,
         readerThemes: store.data.readerThemes,
@@ -706,10 +708,10 @@ function uniqueFolderDest(base) {
   return dest;
 }
 
-/** 阅读历史保留数量：只认有限数，钳到 1–500；负数/0/超大数/NaN 都不会越界。前后端同规则。 */
+/** 阅读历史保留数量：一页 64 本、最多 3 页，共 192 本；钳到 1–192，非法值回 192。前后端同规则。 */
 function clampHistoryLimit(v) {
   const n = Number(v);
-  return Number.isFinite(n) ? Math.max(1, Math.min(500, Math.round(n))) : 50;
+  return Number.isFinite(n) ? Math.max(1, Math.min(192, Math.round(n))) : 192;
 }
 /** 和谐豁免集合按数据版本复用，避免列表里每部作品都重新 split/trim/建 Set。 */
 let harmonyKeysCache = { rev: -1, keys: new Set() };
@@ -735,10 +737,31 @@ function isHarmonyExempt(c) {
   return false;
 }
 
+/** 封面文件指纹（大小 + 修改时间，36 进制）：删掉旧封面页或替换同名图后 URL 随之变化，
+ *  避免浏览器复用同一地址的旧解码图（表现为删过一次后第二次封面不再刷新）。 */
+function coverFingerprint(file) {
+  try {
+    const st = fs.statSync(file);
+    return Math.round(st.mtimeMs).toString(36) + '-' + st.size.toString(36);
+  } catch (_) { return ''; }
+}
+function coverUrlOf(id, file) {
+  const v = file ? coverFingerprint(file) : '';
+  return '/thumb?id=' + encodeURIComponent(id) + (v ? '&v=' + v : '');
+}
+
 function publicComic(c, withPages = false) {
+  // 封面页被外部删除/替换（如在本地删除最前面的图片）时，先按目录现状纠正旧封面，
+  // 否则详情和列表仍拿到已删文件，封面刷新不出来。
+  healStaleCover(c);
   // 合集的标签/作者/登场人物/作品继承自全部成员（并集），普通作品原样返回。
   const o = Object.assign({}, store.withBundleTags(c));
   o.harmonyExempt = isHarmonyExempt(c);
+  // 四类元数据统一按规范化 key 合并输出：别名解析到规范写法（扶他→扶她），
+  // 同键不同写法（NTR/ntr、（松果）/松果）只展示使用最多的那个写法，界面不再出现两个入口。
+  for (const k of ['tags', 'authors', 'characters', 'works']) {
+    if (Array.isArray(o[k])) o[k] = store.canonicalizeList(k, o[k]);
+  }
   delete o.pages;
   // 双语名只在输出时派生：中文名当主标题，日文原名另给一行副标题，磁盘 title 保持原样。
   const bilingual = splitBilingualTitle(o.title);
@@ -754,18 +777,19 @@ function publicComic(c, withPages = false) {
   }
   o.lost = !!c.lost;
   // 一律走 /thumb：有缓存直接读 220px jpg，没有则按需实时生成（首次一张，之后永久缓存）。
-  // 避免列表同屏近百张时直接解码原始大图。
-  o.coverUrl = (!c.lost && c.cover) ? '/thumb?id=' + encodeURIComponent(c.id) : '';
+  // 避免列表同屏近百张时直接解码原始大图。URL 带封面文件指纹，封面换了地址就变，强制重新加载。
+  const coverVer = (!c.lost && c.cover) ? coverFingerprint(c.cover) : '';
+  o.coverUrl = (!c.lost && c.cover) ? '/thumb?id=' + encodeURIComponent(c.id) + (coverVer ? '&v=' + coverVer : '') : '';
   // 原图地址：横版封面在竖卡片里要靠高度撑开，220px 缩略图不够会糊，前端据此按需换原图。
   // 只是一段字符串，不额外请求/解码；失效/越界文件留空让前端回退缩略图。
-  o.coverFullUrl = (!c.lost && c.cover && isImage(c.cover) && isAllowed(c.cover) && fs.existsSync(c.cover)) ? fileUrl(c.cover) : '';
+  o.coverFullUrl = (!c.lost && c.cover && isImage(c.cover) && isAllowed(c.cover) && coverVer) ? fileUrl(c.cover) + '&v=' + coverVer : '';
   if (withPages) o.pageUrls = c.lost ? [] : (collectPages(c.path).pages || []).map(fileUrl);
   // 合集：把成员封面一起回给前端做堆叠效果（第一话在最前，后面逐张露出边缘）。
   // 只在成员有效时取前 5 张，避免 20 部合集每次列表都生成几十个缩略图 URL。
   if (c.isBundle && Array.isArray(c.bundleIds)) {
     o.bundleCovers = c.bundleIds.slice(0, 5).map(id => {
       const m = store.comic(id);
-      return m && !m.lost && m.cover ? '/thumb?id=' + encodeURIComponent(id) : '';
+      return m && !m.lost && m.cover ? coverUrlOf(id, m.cover) : '';
     }).filter(Boolean);
     o.bundleCount = c.bundleIds.length;
   }
@@ -969,9 +993,21 @@ function searchHay(c) {
   // 双语标题：中文主名和日文原名分别进检索池，两个名字都能搜到；
   // 用空格隔开而不是整串归一，避免归一化去掉竖线后产生跨段误命中。
   const bilingual = splitBilingualTitle(c.title);
+  // 元数据展开：原文 + 别名解析后的规范写法 + 该规范标签的所有别名（如「扶她」展开出「扶他」），
+  // 这样搜索框搜别名能命中只标了规范标签的作品；后续统一 normSearch 归一大小写/标点。
+  const meta = [];
+  for (const f of ['tags', 'authors', 'characters', 'works']) {
+    for (const v of (c[f] || [])) {
+      const raw = String(v ?? '');
+      if (!raw) continue;
+      meta.push(raw);
+      const resolved = store.resolveAlias(f, raw);
+      if (resolved && resolved !== raw) meta.push(resolved);
+      for (const a of store.aliasesOf(f, resolved || raw)) meta.push(a);
+    }
+  }
   const hay = normSearch([bilingual.title, bilingual.altTitle, c.altTitle,
-    c.folderName, c.code, c.description, c.uploader,
-    ...(c.tags || []), ...(c.authors || []), ...(c.characters || []), ...(c.works || [])].join(' '));
+    c.folderName, c.code, c.description, c.uploader, ...meta].join(' '));
   searchCache.values.set(cacheKey, hay);
   return hay;
 }
@@ -1062,11 +1098,15 @@ function queryComics(params) {
   if (tag) {
     // 默认按分类标签；tagField 指定时查对应字段（登场人物 / 作品 / 作者 / 书架标签）。
     // tagMode=shelf 是旧入口，保持兼容。
+    // 按规范化 key + 别名比较：点「NTR」能筛出标「ntr」的作品，点「扶她」也能覆盖旧别名作品。
     const fieldKey = TAG_FIELD_KEYS[tagField] || (tagMode === 'shelf' ? 'shelfTags' : 'tags');
-    const needle = tag.toLowerCase();
-    list = list.filter(c => (c[fieldKey] || []).some(t => String(t).toLowerCase() === needle));
+    const targetKey = store.canonicalKey(fieldKey, tag);
+    list = list.filter(c => (c[fieldKey] || []).some(t => store.canonicalKey(fieldKey, t) === targetKey));
   }
-  if (author) list = list.filter(c => (c.authors || []).some(a => a.toLowerCase() === author.toLowerCase()));
+  if (author) {
+    const authorKey = store.canonicalKey('authors', author);
+    list = list.filter(c => (c.authors || []).some(a => store.canonicalKey('authors', a) === authorKey));
+  }
   if (fav === 'true' || fav === '1') list = list.filter(c => c.favorite);
   const out = sortComics(list, sort);
   if (sort !== 'random') queryCache = { rev: store.revision, key, list: out };
@@ -1159,19 +1199,29 @@ function serveMedia(res, u, req) {
   if (!abs || !isImage(abs) || !isAllowed(abs) || !fs.existsSync(abs)) {
     res.writeHead(404); return res.end('Not found');
   }
-  const stat = fs.statSync(abs);
+  // 阅读器请求（read=1）：巨型图片自动用降采样缓存（见 src/reader-pages.js），
+  // 普通封面/详情大图等不带该参数，仍返回原图。
+  let file = abs;
+  let type = MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream';
+  if (u.searchParams.get('read') === '1') {
+    try {
+      const alt = readerPages.readerPageVariant(abs, store.settings.readerPageQuality);
+      if (alt) { file = alt; type = 'image/jpeg'; }
+    } catch (_) { /* 优化失败一律退回原图 */ }
+  }
+  const stat = fs.statSync(file);
   // 本地替换/删除图片后要立刻生效：固定 URL 不能再用 max-age 强缓存，
   // 改为 no-cache + ETag 协商（文件没变走 304 不重复传输，变了立即拿到新图）。
   const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
   const headers = {
-    'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
+    'Content-Type': type,
     'Cache-Control': 'no-cache',
     'ETag': etag
   };
   if (req && req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
   headers['Content-Length'] = stat.size;
   res.writeHead(200, headers);
-  fs.createReadStream(abs).pipe(res);
+  fs.createReadStream(file).pipe(res);
 }
 
 /**
@@ -1179,18 +1229,23 @@ function serveMedia(res, u, req) {
  * 运行中的客户端内存里可能还留着旧封面路径，卡片就会裂图。
  * 请求封面时按当前 path 现场重扫一次、只在内存里纠正，不写库（写库交给下次正常保存）。
  */
+const coverHealAt = new WeakMap();
 function healStaleCover(c) {
   if (!c || c.lost || !c.path || !fs.existsSync(c.path)) return;
   if (c.cover && fs.existsSync(c.cover)) return;
+  // 目录里确实找不到替代图时才节流；成功换到新封面后不节流，下次删图能立刻再次纠正。
+  const now = Date.now();
+  if (now - (coverHealAt.get(c) || 0) < 2000) return;
   try {
     const { pages, chapters } = collectPages(c.path);
     const first = (pages || []).find(p => isImage(p) && isAllowed(p));
-    if (!first) return;
+    if (!first) { coverHealAt.set(c, now); return; }
     c.cover = first;
     if (pages.length) { c.pageCount = pages.length; c.chapters = chapters; }
+    coverHealAt.delete(c);
     // 封面被删后自动换成新的第一页：节流落盘，避免每次请求封面都重新扫一遍目录。
     try { store.saveSoon(); } catch (_) {}
-  } catch (_) { /* 扫描失败就保持原样，交给下面的回退逻辑 */ }
+  } catch (_) { coverHealAt.set(c, now); /* 扫描失败就保持原样，交给下面的回退逻辑 */ }
 }
 
 /** 缩略图：有缓存直接读；没有或已过期则回退当前封面原图（由前端解码后回填新缩略图）。 */

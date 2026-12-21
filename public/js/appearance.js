@@ -206,9 +206,11 @@ function setListPage(total, capOverride = 0) {
   state.page = Math.max(1, Math.min(state.page || 1, state.pages));
 }
 function pageCols() { return windowPreset().perRow; }
+/** 阅读历史固定每页 64 本（3 页共 192 本），不随窗口档位变化（大窗 8 列×8 行，小窗 4 列×16 行）。 */
+const HISTORY_PAGE_SIZE = 64;
 /** 每页行数由窗口档位决定，保证每页都是整行。 */
-function pageRows() { return windowPreset().rows; }
-function pageCapacity() { const cols = pageCols(); return cols * pageRows(cols); }
+function pageRows() { if (state.view === 'history') return Math.max(1, Math.ceil(HISTORY_PAGE_SIZE / pageCols())); return windowPreset().rows; }
+function pageCapacity() { if (state.view === 'history') return HISTORY_PAGE_SIZE; const cols = pageCols(); return cols * pageRows(cols); }
 /** 分页栏固定格式并居中：上一页 → 第 x / y 页 → 跳转 → 下一页。 */
 function pager() {
   if (!pagedView()) return '';

@@ -40,10 +40,16 @@ async function openAddTagModal(field) {
       <div class="tag-suggest-list" id="tagSugList"></div>
     </div>
     <div class="tag-added" id="tagAdded" hidden></div>
-    <div class="hint">点推荐项或按回车：添加一个并立即保存；可以继续点添加多个，最后点「完成」</div>`,
+    <div class="hint">点推荐项、按回车，或输入后直接点「完成」都会保存；可以连续添加多个，最后点「完成」</div>`,
     `<span class="spacer"></span><button class="btn" id="addTagClose">关闭</button><button class="btn primary" id="addTagDone">完成</button>`, true);
   const input = $('#addTagVal');
   input.focus();
+  // 中文输入法组字状态：组字期间的 Enter/完成不能把未上屏的拼音提交或清掉。
+  let composing = false;
+  let sugTimer = 0;
+  let sugSeq = 0;
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', () => { composing = false; scheduleSuggest(); });
   const paintAdded = () => {
     const host = $('#tagAdded'); if (!host) return;
     host.hidden = !addedHere.length;
@@ -74,8 +80,18 @@ async function openAddTagModal(field) {
           const r = await api(`/api/comics/${state.detail.id}/bundleMeta`, { method: 'POST', body: { op: 'add', field, value: v } });
           toast(`已添加到合集 ${r.changed} 部分册：${v}`);
         } else {
-          await api(`/api/comics/${state.detail.id}/meta`, { method: 'POST', body: { [field]: [...cur, v] } });
+          const done = await api(`/api/comics/${state.detail.id}/meta`, { method: 'POST', body: { [field]: [...cur, v] } });
+          // 以服务端返回为准：若新值被无效标签库拦截，不能假装添加成功。
+          const saved = Array.isArray(done?.[field]) ? done[field] : null;
+          if (saved && !saved.some(x => String(x).toLowerCase() === v.toLowerCase())) {
+            toast(`「${v}」已设为无效标签，不能添加`);
+            return;
+          }
+          state.detail[field] = saved || [...cur, v];
           toast('已添加：' + v);
+          addedHere.push(v);
+          paintAdded(); markAdded($('#tagSugList'));
+          return;
         }
         state.detail[field] = [...cur, v];
         addedHere.push(v);
@@ -86,24 +102,87 @@ async function openAddTagModal(field) {
       }
     });
   };
-  // 详情会由 render() 重拉，但左栏标签库读的是启动快照：这里必须一起刷新，
-  // 否则新加的标签要退出软件再进来才出现在标签库/快捷入口里。
-  const finish = async () => { await queue; closeModal(); await refreshBootMeta(); await render(); };
-  $('#addTagDone').onclick = finish;
-  $('#addTagClose').onclick = finish;
-  input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(input.value); } };
-  try {
-    const r = await api('/api/tags/suggest', { method: 'POST', body: { comicId: state.detail.id, field, limit: 30 } });
-    const host = $('#tagSugList'); if (!host) return; // 用户已关闭弹窗
-    if (!r.items.length) { $('#tagSugHead').textContent = '相关推荐 · 书库里没有可推荐的'; return; }
-    $('#tagSugHead').textContent = `相关推荐 · ${r.items.length} 个（点一下直接添加）`;
-    host.innerHTML = r.items.map(it => {
-      const reason = it.via.length ? '因为共同：' + it.via.join('、') : `${it.count} 部作品用过`;
-      return `<button type="button" class="tag-suggest-item" data-sug="${esc(it.name)}" data-reason="${esc(reason)}" title="${esc(reason)}"><b>${esc(it.name)}</b><span>${it.count}</span></button>`;
-    }).join('');
+  // 点「完成」时输入框里可能还留着刚敲完、没按回车的值：先提交再关弹窗，
+  // 否则用户「输入 → 点完成」会看起来什么都没加上。点「关闭」则视为放弃未提交内容。
+  const finish = async commit => {
+    // 组字中直接点「完成」：失焦让输入法把候选字上屏后再读值，避免只拿到拼音或空串。
+    if (composing) {
+      input.blur();
+      await new Promise(r => {
+        const done = () => setTimeout(r, 0);
+        input.addEventListener('compositionend', done, { once: true });
+        setTimeout(r, 150);
+      });
+    }
+    const pending = String(input.value || '').trim();
+    if (commit && pending) add(pending);
+    await queue;
+    clearTimeout(sugTimer);
+    closeModal();
+    await refreshBootMeta();
+    await render();
+  };
+  $('#addTagDone').onclick = () => finish(true);
+  $('#addTagClose').onclick = () => finish(false);
+  // 输入法组字期间的 Enter 是「选词/确认候选」，不能当成提交：否则会把未上屏的拼音清空/误存，
+  // 中文标签（分类标签、登场人物、原作等）看起来就永远加不进去。等组字结束后的 Enter 才添加。
+  input.onkeydown = e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') { e.preventDefault(); add(input.value); }
+  };
+  // 相关推荐：输入为空时查「本作其它字段的相关标签」，有输入时改为按输入搜索书库已有标签。
+  // 推荐项一律显示书库里已有的标签原文，点选直接 add(原文)，不会新建输入中的新写法。
+  const paintSugs = (r, q) => {
+    const host = $('#tagSugList'), head = $('#tagSugHead');
+    if (!host || !head) return;
+    const items = Array.isArray(r?.items) ? r.items : [];
+    if (q) {
+      if (!items.length) {
+        const raw = String(q).replace(/[<>]/g, '');
+        head.textContent = `相关推荐 · 未找到匹配「${raw}」的已有标签，可直接回车添加`;
+        host.innerHTML = '';
+        return;
+      }
+      head.textContent = `相关推荐 · 按输入匹配到 ${items.length} 个已有标签（点一下添加）`;
+      host.innerHTML = items.map(it => {
+        const reason = `书库已有标签 · ${it.count} 部作品用过`;
+        return `<button type="button" class="tag-suggest-item" data-sug="${esc(it.name)}" data-reason="${esc(reason)}" title="${esc(reason)}"><b>${esc(it.name)}</b><span>${it.count}</span></button>`;
+      }).join('');
+    } else {
+      if (!items.length) { head.textContent = '相关推荐 · 书库里没有可推荐的'; host.innerHTML = ''; return; }
+      head.textContent = `相关推荐 · ${items.length} 个（点一下直接添加）`;
+      host.innerHTML = items.map(it => {
+        const reason = it.via?.length ? '因为共同：' + it.via.join('、') : `${it.count} 部作品用过`;
+        return `<button type="button" class="tag-suggest-item" data-sug="${esc(it.name)}" data-reason="${esc(reason)}" title="${esc(reason)}"><b>${esc(it.name)}</b><span>${it.count}</span></button>`;
+      }).join('');
+    }
     markAdded(host);
-    host.onclick = e => { const b = e.target.closest('[data-sug]'); if (b) add(b.dataset.sug); };
-  } catch (_) { const h = $('#tagSugHead'); if (h) h.textContent = '相关推荐 · 加载失败，可直接输入'; }
+  };
+  const loadSuggest = async q => {
+    q = String(q || '').trim();
+    const seq = ++sugSeq;
+    const head = $('#tagSugHead');
+    if (head) head.textContent = q ? '相关推荐 · 正在按输入查找已有标签…' : '相关推荐 · 正在从书库查找…';
+    try {
+      const payload = { comicId: state.detail.id, field, limit: 30 };
+      if (q) payload.q = q;
+      const r = await api('/api/tags/suggest', { method: 'POST', body: payload });
+      if (seq !== sugSeq || !$('#tagSugList')) return; // 已有更新的输入或弹窗已关闭
+      paintSugs(r, q);
+    } catch (_) {
+      if (seq !== sugSeq) return;
+      const h = $('#tagSugHead'); if (h) h.textContent = '相关推荐 · 加载失败，可直接输入';
+    }
+  };
+  const scheduleSuggest = () => {
+    if (composing) return;
+    sugSeq++; // 立即作废还在路上的旧请求，避免旧响应把新输入的结果盖掉
+    clearTimeout(sugTimer);
+    sugTimer = setTimeout(() => loadSuggest(input.value), 200);
+  };
+  input.addEventListener('input', e => { if (composing || e.isComposing) return; scheduleSuggest(); });
+  $('#tagSugList').onclick = e => { const b = e.target.closest('[data-sug]'); if (b) add(b.dataset.sug); };
+  loadSuggest('');
 }
 
 /** 标签库弹窗：点标签=单选；「批量选择」进入多选模式；「全选」一次选中当前筛选结果。
@@ -224,7 +303,7 @@ function openTagPicker() {
     try {
       const r = await api('/api/tags/rename', { method: 'POST', body: { field: pick.field, from, to } });
       await finish(r.comics
-        ? `已把 ${r.renamed} 处${ignFieldLabel(pick.field)}改为「${to}」，涉及 ${r.comics} 部作品，去重 ${r.deduped} 处`
+        ? `已把 ${r.renamed} 处${ignFieldLabel(pick.field)}合并为「${to}」，涉及 ${r.comics} 部作品，去重 ${r.deduped} 处，登记别名 ${r.aliases || 0} 条（之后搜旧写法会自动关联）`
         : '没有找到需要修改的项');
     } catch (e) { toast('修改失败：' + e.message); }
   };

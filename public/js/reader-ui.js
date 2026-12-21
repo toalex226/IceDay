@@ -102,6 +102,8 @@ async function openReader(id, page = null, opts = {}) {
     return go('detail', { comicId: c.bundleInfo.id });
   }
   if (c.lost || !c.pageUrls?.length) { toast('关联漫画已失联，无法阅读'); return false; }
+  // 阅读器请求带上 read=1：超大页由后端降采样缓存，避免每页下载/解码几十 MB 原图。
+  c.pageUrls = c.pageUrls.map(u => u + (u.includes('?') ? '&' : '?') + 'read=1');
   reader = { comic: c, index: 0 };
   scr.group = 0; scr.tops = []; lastProgressPage = -1; progressAt = 0;
   wheelState.last = 0; wheelState.accum = 0; wheelState.steps = 0;

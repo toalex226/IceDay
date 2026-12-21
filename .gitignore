@@ -4,6 +4,7 @@ data/*.json.bak
 data/*.bak
 data/*.txt
 data/thumbs/
+data/page-cache/
 data/archives/
 data/bg-history/
 output/

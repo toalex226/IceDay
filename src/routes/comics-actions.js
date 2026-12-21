@@ -84,10 +84,11 @@ module.exports = async function handleComicsActions(req, res, u, body, rawBgUplo
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
     const out = publicComic(c, true);
     // 合集封面是成员封面堆叠：把成员原图也回传，避免放大后每片都糊。
+    // 直接取 publicComic(m).coverFullUrl：会先纠正被外部删掉/替换的成员封面，并带上封面指纹避免缓存旧图。
     if (c.isBundle && Array.isArray(c.bundleIds)) {
       out.bundleFullCovers = c.bundleIds.slice(0, 5).map(id => {
         const m = store.comic(id);
-        return m && !m.lost && m.cover && isImage(m.cover) && isAllowed(m.cover) && fs.existsSync(m.cover) ? fileUrl(m.cover) : '';
+        return m && !m.lost && m.cover ? (publicComic(m).coverFullUrl || '') : '';
       }).filter(Boolean);
     }
     // 成员详情里回传所属合集，便于显示「返回合集」；合集详情回传分册清单。

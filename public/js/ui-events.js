@@ -6,13 +6,23 @@
 
 // 回到窗口/标签页时静默刷新详情：外部改动或阅读产生的进度、收藏等能即时显示。
 // 节流避免频繁切换造成重复请求；refreshDetail 内部还会判断编辑态/弹窗/阅读器。
-let lastFocusRefresh = 0;
+// 节流窗口内再次切回会补排一次（trailing），避免快速连续操作时第二次切回被整个吞掉。
+let lastFocusRefresh = 0, focusRefreshTimer = null;
 function refreshDetailOnFocus() {
   if (state.view !== 'detail' || !state.comicId) return;
   const now = Date.now();
-  if (now - lastFocusRefresh < 1500) return;
-  lastFocusRefresh = now;
-  refreshDetail();
+  if (now - lastFocusRefresh >= 1500) {
+    lastFocusRefresh = now;
+    focusRefreshTimer = null;
+    refreshDetail();
+    return;
+  }
+  if (focusRefreshTimer) return; // 已排了补刷新，等它执行即可
+  focusRefreshTimer = setTimeout(() => {
+    focusRefreshTimer = null;
+    lastFocusRefresh = Date.now();
+    refreshDetail();
+  }, 1500 - (now - lastFocusRefresh));
 }
 window.addEventListener('focus', refreshDetailOnFocus);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshDetailOnFocus(); });
@@ -36,7 +46,7 @@ document.addEventListener('click', async e => {
   }
   if (suppressClick) { suppressClick = false; return; }
   if (t.closest('.reader-menu') && !t.closest('button')) return;
-  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-bmlayout],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag],[data-exportreveal],[data-exportdel]');
+  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-bmlayout],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag],[data-exportreveal],[data-exportdel],[data-simmerge],[data-simaliasdel]');
   if (!btn) { closeMenus(); return; }
   const d = btn.dataset;
   if (btn.id === 'harmonyToggle') return toggleHarmony();
@@ -399,6 +409,46 @@ document.addEventListener('click', async e => {
     finally { btn.disabled = false; }
     return;
   }
+  // 相似标签库：人工确认后把一组疑似重复/同义标签统一为同一个写法（合并会改写全库并登记别名）。
+  if (d.simmerge !== undefined) {
+    const field = $('#simField')?.value || 'tags';
+    const label = ignFieldLabel(field);
+    let from = [], to = '';
+    if (btn.id === 'simMergeBtn' || d.simmerge === 'manual') {
+      const fromOne = ($('#simFromSel')?.value || '').trim();
+      to = ($('#simToSel')?.value || '').trim();
+      if (!fromOne || !to) return toast('请先选择要合并的两个标签');
+      if (fromOne === to) return toast('来源与目标相同，无需合并');
+      from = [fromOne];
+    } else {
+      const gi = Number(d.simmerge);
+      const g = (state.simGroups || [])[gi];
+      if (!g) return toast('疑似重复列表已过期，请重新切换标签类型检测');
+      to = (document.querySelector(`[data-simtarget="${gi}"]`)?.value || '').trim();
+      if (!to) return toast('请先选择统一后的写法');
+      from = (g.items || []).map(it => it.name).filter(n => n !== to);
+      if (!from.length) return toast('这一组只有一种写法，无需合并');
+    }
+    const ok = await askConfirm('合并标签', `<div style="font-size:13px;color:#666;line-height:1.9">将「${esc(label)}」下的 ${from.length} 个写法合并为 <b style="color:#333">${esc(to)}</b>：<br><b>${from.map(esc).join('</b>、<b>')}</b> → <b style="color:#333">${esc(to)}</b><br>会改写全库作品里的这些标签、去重并登记别名（之后搜索旧写法也会关联到统一标签）；此操作不删除作品，但会直接改动标签数据。</div>`, '确认合并');
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/tags/merge', { method: 'POST', body: { field, from, to } });
+      await bootstrap(true);
+      toast(`已统一为「${r.to || to}」：改写 ${r.comics} 部作品、合并重复写法 ${r.deduped || 0} 处、登记别名 ${r.aliases || 0} 条`);
+    } catch (e) { toast('合并失败：' + e.message); btn.disabled = false; }
+    return;
+  }
+  if (d.simaliasdel !== undefined) {
+    const field = d.simaliasfield || 'tags', alias = d.simaliasdel;
+    if (!confirm(`解除别名「${alias}」？\n\n解除后：搜索「${alias}」不再关联到统一标签，之后抓取/导入带回这个写法也不再自动转换；已合并进作品的数据不会回退。`)) return;
+    try {
+      const r = await api('/api/tags/aliases?field=' + encodeURIComponent(field) + '&alias=' + encodeURIComponent(alias), { method: 'DELETE' });
+      await bootstrap(true);
+      toast(r.removed ? '已解除别名：' + alias : '别名不存在或已解除');
+    } catch (e) { toast('解除失败：' + e.message); }
+    return;
+  }
   if (btn.id === 'delComic') return deleteComic(state.detail.id, state.detail.title);
   if (btn.id === 'addBtn') return openAddMenu();
   if (btn.id === 'avatarBtn') return go('profile');
@@ -425,6 +475,10 @@ document.addEventListener('click', async e => {
         notes.push(`压缩包 ${bits.join('、') || `${a.total} 个未处理`}`);
       }
       if (r.added) notes.push(`新增 ${r.added} 部`);
+      if (r.autoBundles && (r.autoBundles.created || r.autoBundles.migrated || r.autoBundles.updated)) {
+        notes.push(`自动合集 ${r.autoBundles.created + r.autoBundles.migrated + r.autoBundles.updated} 个`);
+      }
+      if (r.autoBundles && r.autoBundles.dissolved) notes.push(`解散失效自动合集 ${r.autoBundles.dissolved} 个`);
       if (r.updated) notes.push(`更新 ${r.updated} 部`);
       if (r.restored) notes.push(`恢复 ${r.restored} 部`);
       if (r.lost) notes.push(`失联 ${r.lost} 部（已隐藏，可在设置页清理）`);
@@ -570,6 +624,20 @@ document.addEventListener('click', async e => {
     await bootstrap(true); return toast('设置已保存，网络代理已同步');
   }
   if (btn.id === 'cropResetBtn') return resetCropSettings();
+  if (btn.id === 'readerCacheClear') {
+    let stats;
+    try { stats = await api('/api/reader-cache'); } catch (e) { return toast(e.message); }
+    if (!stats.count) return toast('当前没有阅读缓存');
+    const mb = ((stats.bytes || 0) / 1048576).toFixed(1);
+    const ok = await askConfirm('清除阅读缓存', `将删除 ${stats.count} 页降采样缓存（约 ${mb} MB）。只删缓存，本地原图、收藏和阅读进度都不受影响；下次阅读时会重新生成。`, '清除');
+    if (!ok) return;
+    try {
+      const r = await api('/api/reader-cache/clear', { method: 'POST', body: {} });
+      refreshReaderCache();
+      toast(`已清除 ${r.removed} 个缓存文件`);
+    } catch (e) { toast(e.message); }
+    return;
+  }
   if (btn.id === 'clearZipPass') {
     try {
       const r = await api('/api/settings', { method: 'POST', body: { clearZipPass: true } });

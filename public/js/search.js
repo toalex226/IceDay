@@ -5,8 +5,10 @@
 'use strict';
 
 /* ---------------- 搜索历史 ----------------
- * 关键词搜索执行时记入 settings.searchHistory（最新在前，最多 30 条），点击搜索框弹出下拉。
+ * 关键词搜索执行时记入 settings.searchHistory（最新在前，存储上限 30 条作为后备池），
+ * 点击搜索框弹出下拉时只展示最近 10 条；删掉其中一条后，后备池里更早的记录自动递补进前 10。
  * 数据走 /api/settings 全量透传存后端，重启仍在；纯标签点击（tag 视图）不算搜索词。 */
+const SEARCH_HISTORY_MAX_SHOW = 10;
 function searchHistoryList() {
   const arr = state.boot?.settings?.searchHistory;
   return Array.isArray(arr) ? arr.filter(x => typeof x === 'string' && x.trim()) : [];
@@ -14,7 +16,8 @@ function searchHistoryList() {
 function renderSearchHistory() {
   const box = $('#searchHistory');
   if (!box) return;
-  const list = searchHistoryList();
+  const all = searchHistoryList();
+  const list = all.slice(0, SEARCH_HISTORY_MAX_SHOW);
   box.innerHTML = list.length
     ? `<div class="sh-head"><span>搜索历史</span><button type="button" class="sh-clear" data-shclear>清空</button></div>`
       + list.map(q => `<button type="button" class="sh-item" data-shterm="${esc(q)}"><span>${esc(q)}</span><span class="sh-item-del" data-shdel="${esc(q)}" title="删除这条">×</span></button>`).join('')

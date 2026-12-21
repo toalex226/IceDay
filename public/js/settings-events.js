@@ -15,6 +15,18 @@ async function refreshDupStatus() {
   const lc = $('#lostCount');
   if (lc) lc.textContent = state.boot?.stats?.lost ?? 0;
 }
+async function refreshReaderCache() {
+  const el = $('#readerCacheInfo');
+  if (!el) return;
+  try {
+    const r = await api('/api/reader-cache');
+    const mb = (r.bytes || 0) / 1048576;
+    el.textContent = r.count
+      ? `已缓存 ${r.count} 页 · 约 ${mb.toFixed(mb >= 10 ? 0 : 1)} MB`
+      : '暂无缓存（阅读超大页面时自动生成）';
+  } catch (_) { el.textContent = '—'; }
+}
+
 // 模糊强度滑杆拖动时实时预览（不落盘，松开 change 再保存），避免每动一下都发请求。
 document.addEventListener('input', e => {
   const t = e.target;
@@ -47,6 +59,19 @@ document.addEventListener('change', async e => {
     }
     return;
   }
+  // 阅读画质：选完即存，下次打开页面按新档位生成/读取缓存。
+  if (e.target?.id === 'setReaderQuality') {
+    try {
+      const r = await api('/api/settings', { method: 'POST', body: { readerPageQuality: e.target.value } });
+      state.boot.settings = r.settings;
+      refreshReaderCache();
+      const label = { auto: '自动（长边 3000px）', high: '极致清晰（长边 4000px）', original: '原图不处理' }[e.target.value] || '';
+      toast('阅读画质已设为：' + label);
+    } catch (err) { toast(err.message); refreshReaderCache(); }
+    return;
+  }
+  // 相似标签库：切换字段后重新检测疑似重复分组并刷新手动合并下拉与别名清单。
+  if (e.target?.id === 'simField') { refreshSimilarCard(); return; }
   // 个性化设置「自动裁剪白边」：即时生效 + 自动保存（滑杆松开才提交，拖动中只更新数值标签）。
   if (e.target?.id === 'setAutoCrop') return saveCropSettings({ autoCrop: e.target.checked });
   if (e.target?.id === 'setCropSmartBg') return saveCropSettings({ cropSmartBg: e.target.checked });

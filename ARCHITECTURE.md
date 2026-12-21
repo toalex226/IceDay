@@ -148,7 +148,7 @@ start.bat / npm start
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `perRow` | 8 | 每行本数 2–12，决定分页容量与封面大小 |
-| `historyLimit` | 50 | 阅读历史条数，前后端同规则钳到 1–500，非法值回 50 |
+| `historyLimit` | 192 | 阅读历史保留条数，前后端同规则钳到 1–192；一页固定 64 本、最多 3 页（192 本），非法值回 192；旧版默认 50 启动时一次性升到 192 |
 | `readerBg` / `readerBgEnabled` / `readerThemeId` | `#1c1c1c` / false / '' | 阅读背景与当前方案 |
 | `defaultHabitId` | `1-ltr` | 默认阅读习惯，指向 `src/habits.js` 的 6 种组合 |
 | `autoReadInterval` / `autoReadHotkey` | 5 / `Ctrl+Shift+KeyA` | 自动阅读间隔与快捷键 |
@@ -387,7 +387,9 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | --- | --- | --- |
 | 左栏「我的标签」快速添加 | `openTagPicker()` | `/api/shelf-tags`，5×10 网格、搜索；先按分类标签/作者/登场人物/原作切换类型（facets 四类），再搜索；默认单选，「批量选择」进入多选，「全选」按当前筛选结果全选/取消；大小写变体按原文精确区分 |
 | 详情页标签 → 左栏快捷入口 | 详情 chip 长按 0.4 秒拖到左栏「我的标签」 | `pinTags: [{tag, field}]`（field = tags/authors/characters/works）存顶层、`bootstrap` 下发；`POST/DELETE /api/pin-tags` 增删（按 tag+field 去重，不同字段可同名）；左栏 chip 带字段前缀、点击按对应 `tagField` 筛出所有作品（作者/人物/原作不走 tags），× 移除；拖重用自管 pointer（mousedown 长按 + mousemove 高亮 `#tagSection` + mouseup 落点），未长按需移动就取消以便 chip 正常点开搜索；无效标签登记/全库重清时同步清掉对应字段的 pin，避免死入口 |
-| 一键改名 | 标签库「一键修改」 | `/api/tags/rename` → `store.renameTag()`，全库按字段改名、大小写不敏感去重、保留目标写法，同步 shelfTags |
+| 一键改名 | 标签库「一键修改」 | `/api/tags/rename` → `store.mergeTags()`：全库按规范化 key 改名/合并、去重、保留目标写法、自动登记别名，同步 shelfTags / pinTags / ignoredTags |
+| 规范化 key | 全局读写层 | `src/tag-normalize.js` 的 `tagKey()`：NFKC 全半角 → 小写 → 去 Unicode 标点符号与空白（纯符号退化为 `sym:` 前缀）。`store.canonicalKey(field,name)` 先解析别名再取 key；读取层（facets 聚合 `{name,count,key,variants}`、标签筛选、搜索 hay/别名展开、标签推荐）与写入层（`applyMetadata`、`works-meta` 导入、`/meta`、`/bundleMeta`、打包导出）统一按 key 比较、去重、规整。同 key 多写法并列时展示名取计数最高，并列优先不带首尾标点、更短者 |
+| 相似标签库（人工合并） | 设置 → 安全设置 → 相似标签库 | `tagAliases: [{field,alias,canonical,createdAt}]` 存 `user.json`，按字段隔离、链折叠、带环保护。`POST /api/tags/similar` 返回疑似重复分组（`findSimilarGroups`：编辑距离 + 前缀/包含，并查集）与同 key 写法组 `variantGroups`；`POST /api/tags/merge` 把选中的 from 合并到 to（改写全库作品、去重、登记别名、同步快捷标签/固定标签/无效标签）；`DELETE /api/tags/aliases?field=&alias=` 解除别名（不回退数据）。`matchAliasHints(q)` 让 `/api/comics` 返回 `aliasHints`，搜索页副标题提示「已关联同义标签「A」→「B」」；合集 `bundleMeta rename` 用 `rememberTagAlias()` 局部登记别名。**只推荐、不自动合并不同 key 的标签** |
 | 无效标签库 | 标签库「无效标签」/ 设置页 / 详情删除标签时勾选 | `/api/ignored-tags` 支持 `names[]`，全库清理；写回拦截统一由全局 `ignoredTags` 负责（抓取收尾 `stripIgnoredFrom()`、手工/合集 `isIgnoredTag()`），**不再给每部作品抄一份 `excludedMeta`**；启动时 `compactExcludedMeta()` 清掉旧版冗余登记。详情/卡片/标签库/我的标签统一隐藏；`releaseIgnoredTag()` 解除。详情单颗 × / 合集 × / 编辑模式「删除选中」统一走 `askDeleteTagOptions()` 弹窗，勾选「标记为无效标签，并应用到全库其他作品」时改调 `markTagsIgnored()`；登记/解除/全库重清后都跑 `refreshBundleSnapshots()` 同步合集快照 |
 | 相关推荐 | 详情标签字段 `+` 弹窗 | `/api/tags/suggest` → `store.suggestTags()`，以本作其它字段为线索找相似作品，推荐目标字段值；点一下即添加 |
 | 详情编辑模式 | 详情标题栏「✎ 编辑模式」 | 单部作品可在编辑框改作品名，「完成编辑」时 `/meta {renameFolder:true}` 同步重命名磁盘文件夹（ID 不变）；仅通过封面右侧拖拽手柄调整详情封面宽度（`--cov-w`，按作品存 `coverW`，「完成编辑」保存）；四类标签保持原 chip 外观、整颗可勾选，勾选后「删除选中」即时落库（普通作品 `/meta` 整体写回、合集逐字段 `/bundleMeta remove`），支持全选四类/清空选择；无 textarea、禁漫号不在编辑态修改；放弃则连作品名/封面草稿一起丢弃 |
@@ -409,7 +411,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 - `/api/comics/:id` 带 `withPages=true` 返回 `pageUrls`；阅读器按习惯分组、渲染、绑定点击/滚轮/按键/缩放/进度条。
 - 阅读器是覆盖层，退出时底层详情不会重绘：`closeReader()` 在 `flushProgress()` 落盘后调 `refreshDetail()` 静默重拉详情，进度/上次阅读时间即时可见；窗口回焦同样触发（节流）。顶栏「刷新」在详情页也只走 `refreshDetail({manual:true})`，不重扫整个书库。
 - 书签：`/api/bookmarks` 按作品+页码唯一，写原因；左栏列表可跳转/编辑/删除。
-- 阅读历史：`/api/history` 按 `lastRead` 倒序，排除失联/合集成员，数量由 `historyLimit` 控制；详情页可清空进度，清后自动离开历史。
+- 阅读历史：`/api/history` 按 `lastRead` 倒序，排除失联/合集成员，数量由 `historyLimit` 控制（默认 192）；列表固定每页 64 本、最多 3 页，前端切片；详情页可清空进度，清后自动离开历史。
 - 推荐阅读链：`/api/comics/:id/recommendations` 按共同标签排序；从推荐进阅读，退出时返回刚才那本详情，并提供一次性「返回刚才阅读」提示。
 
 ### 5.8 设置与个人中心
@@ -534,7 +536,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | GET | `/api/recycle` | — | 回收站条目 + 孤儿文件夹 |
 | POST | `/api/recycle/restore` | `ids[]` | 还原文件夹并重扫，清除失联 |
 | POST | `/api/recycle/purge` | `ids[]`（空=全部） | 彻底删除，不可撤销 |
-| GET | `/api/history` | — | 最近阅读，排除 `lastRead` 空/失联/合集成员，`limit` 来自设置 |
+| GET | `/api/history` | — | 最近阅读，排除 `lastRead` 空/失联/合集成员，返回条数上限 `historyLimit`（默认 192）；前端固定每页 64 本、最多 3 页 |
 
 ### 7.5 抓取失败库
 
@@ -595,8 +597,11 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | POST | `/api/ignored-tags` | `field, name` 或 `names[]` | 登记无效标签 + 全库清理；写回由全局 `ignoredTags` 拦截，不再逐部抄 `excludedMeta` |
 | DELETE | `/api/ignored-tags?field=&name=` | `field, name` | 解除无效，并清掉旧版残留的同名 `excludedMeta` 登记 |
 | POST | `/api/ignored-tags/purge` | — | 全库再清一遍无效标签 |
-| POST | `/api/tags/rename` | `field, from[], to` | 全库按字段改名、去重、同步 shelfTags |
-| POST | `/api/tags/suggest` | `comicId, field, limit` | 相关标签推荐，最多 30 |
+| POST | `/api/tags/rename` | `field, from[], to` | 全库按字段合并/改名、按 key 去重、自动登记别名、同步 shelfTags/pinTags/ignoredTags |
+| POST | `/api/tags/similar` | `field` | 疑似重复分组 `groups[]` + 同 key 写法组 `variantGroups[]` + 本字段别名 `aliases[]` |
+| POST | `/api/tags/merge` | `field, from[], to` | 人工确认合并：改写全库、去重、登记别名、同步快捷/固定/无效标签，返回 `{comics,renamed,deduped,aliases,shelfChanged,to}` |
+| DELETE | `/api/tags/aliases?field=&alias=` | `field, alias` | 解除已合并别名（不改回已合并的数据） |
+| POST | `/api/tags/suggest` | `comicId, field, limit, q?` | 传 q 时按输入推荐已有标签（规范化 key 匹配），否则相关标签推荐，最多 30 |
 
 ### 7.9 代理、抓取任务与浏览器窗口
 

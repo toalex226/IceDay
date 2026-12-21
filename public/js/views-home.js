@@ -125,8 +125,8 @@ function isFailedFolder() {
   // 失败库是左栏的虚拟分类，不是磁盘上的书库；作品文件仍在原书库。
   return state.view === 'failed';
 }
-/** 阅读历史数量：与后端同规则，只认有限数并钳到 1–500。 */
-function clampHistoryLimit(v) { const n = Number(v); return Number.isFinite(n) ? Math.max(1, Math.min(500, Math.round(n))) : 50; }
+/** 阅读历史数量：与后端同规则，只认有限数并钳到 1–192（3 页 × 64 本）。 */
+function clampHistoryLimit(v) { const n = Number(v); return Number.isFinite(n) ? Math.max(1, Math.min(192, Math.round(n))) : 192; }
 function historyCap() { return clampHistoryLimit(state.boot?.settings?.historyLimit); }
 function viewGrid() {
   const dup = isDupFolder(), failed = isFailedFolder(), history = state.view === 'history';
@@ -136,6 +136,10 @@ function viewGrid() {
   const sub = [];
   if (state.view === 'tag' && state.tag) sub.push('关键词「' + state.tag + '」');
   else if (state.q) sub.push('关键词「' + state.q + '」');
+  if (state.aliasHints?.length && state.view === 'search') {
+    const labels = { tags: '标签', authors: '作者', characters: '人物', works: '原作' };
+    sub.push('已关联同义' + state.aliasHints.map(h => `${labels[h.field] || '标签'}「${h.alias}」→「${h.canonical}」`).join('、'));
+  }
   sub.push(state.total + ' 部作品');
   // 搜索会把「抓取失败库」里的作品也算进来（否则搜编号会得到空结果）。这里说明有几部是失败件。
   const inSearch = !!state.q && !failed && !dup;
@@ -145,7 +149,7 @@ function viewGrid() {
     ? `${gridOpen()}${state.comics.map(c => history ? historyCard(c) : failed ? failedCard(c) : dup ? dupCard(c) : card(c)).join('')}</div>`
     : `<div class="empty"><span class="big">◫</span>${failed ? '失败库是空的，没有抓取失败的作品' : history ? '还没有阅读记录<br>打开作品读上几页，这里就会自动记下最近读过的作品' : dup ? '检视库是空的，没有待比对的重复作品' : '没有找到作品<br>' + (state.view === 'library' ? '试试添加书库，或换个搜索词' : '换个条件试试')}${state.backStack.length ? '<div class="empty-back"><button class="btn small" data-back title="快捷键 Alt + ←">‹ 返回上一页</button><div class="hint" style="margin:8px 0 0">回到刚才浏览的界面</div></div>' : ''}</div>`;
   const tip = history
-    ? `<div class="hint" style="margin:0 0 10px">最近读过的作品，按<b>最后阅读时间</b>倒序，最多保留 <b>${historyCap()} 本</b>（可在设置里调整）。点封面看详情可继续阅读；在详情里清空进度后，这本会自动从这里消失。</div>`
+    ? `<div class="hint" style="margin:0 0 10px">最近读过的作品，按<b>最后阅读时间</b>倒序，最多保留 <b>${historyCap()} 本</b>（每页 <b>${HISTORY_PAGE_SIZE} 本</b>、最多 <b>3 页</b>，可在设置里调整保留数量）。点封面看详情可继续阅读；在详情里清空进度后，这本会自动从这里消失。</div>`
     : failed
     ? '<div class="hint" style="margin:0 0 10px">这里只是把批量抓取失败的作品<b>归到这一栏</b>，<b>文件仍在原来的书库位置</b>，没有移动。其中一部分可能是站点故障导致的误标。失败原因已写入 <b>data/抓取失败名单.txt</b>；修好站点地址后点「重抓失败作品」只重抓这一批（也可到「设置 → 批量抓取」把范围选成失败库），成功的会自动移出。确认不要的，点卡片右上角 <b>↩</b> 单部移出；或点右上角 <b>「选择」</b> 框选（要整库移出就点「全选本页」）再点「移出所选」。</div>'
     : dup

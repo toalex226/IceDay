@@ -103,14 +103,16 @@ function viewRecommendations() {
     + (fallback ? '<span class="rec-batch" title="本作暂无共同分类标签，已从书库随机抽取">随机推荐</span>' : '')
     + '<button class="more rec-reroll" id="recReroll" title="重新抽取一批（批号 +1）">换一批 ↻</button></h2>';
   if (!list.length) return head + '<div class="hint" style="margin-top:-4px">作品库里暂时没有可推荐的作品；补充分类标签或收藏更多作品后再来看看。</div></div>';
-  const tierText = { high: '高权重', mid: '中权重', low: '低权重' };
   const max = Math.max(0, list.length - per);
   return head +
-    `<div class="rec-viewport" id="recViewport"><div class="rec-track" style="--cols:${per}">${list.map(c => card(c,
-      fallback ? `随机推荐 · 权重 ${c.weight}` : `共同 ${c.sharedCount} 个标签 · 权重 ${c.weight}`,
-      fallback
-        ? `本作暂无共同分类标签，已从书库随机抽取\n${tierText[c.tier] || ''}（基础 ${c.base} ${c.jitter >= 0 ? '+' : ''}${c.jitter}${c.penalty ? ' −已读' : ''} = 权重 ${c.weight}）`
-        : `共同标签：${(c.sharedTags || []).join('、')}\n${tierText[c.tier] || ''}（基础 ${c.base} ${c.jitter >= 0 ? '+' : ''}${c.jitter}${c.penalty ? ' −已读' : ''} = 权重 ${c.weight}）`, true)).join('')}</div></div>
+    `<div class="rec-viewport" id="recViewport"><div class="rec-track" style="--cols:${per}">${list.map(c => {
+      // 副标题直接展示标签（不再显示「共同 N 个标签 · 权重 N」这类内部参数）；
+      // 相似推荐展示与本作的共同标签，随机推荐退化为该作品自己的标签，悬停可看完整列表。
+      const raw = fallback ? c.tags : (c.sharedTags && c.sharedTags.length ? c.sharedTags : c.tags);
+      const tags = visibleMeta(raw, 'tags').filter(Boolean).map(String);
+      const sub = tags.slice(0, 4).join(' · ');
+      return card(c, sub, tags.join(' · '), true);
+    }).join('')}</div></div>
     <div class="rec-controls">
       <button class="rec-arrow" id="recPrev" title="上一部">‹</button>
       <input type="range" class="rec-range" id="recRange" min="0" max="${max}" step="0.02" value="0" aria-label="相似推荐进度">

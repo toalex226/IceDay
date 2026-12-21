@@ -52,8 +52,12 @@ async function render() {
     else if (v === 'history') {
       const r = await api('/api/history');
       if (!fresh()) return;
-      state.comics = r.items || []; state.total = r.items?.length || 0;
-      setListPage(state.total);
+      const items = r.items || [];
+      state.total = items.length;
+      // 阅读历史固定每页 64 本、最多 3 页（192 本），数据一次取回后按页切片（同书签/回收站）。
+      setListPage(state.total, HISTORY_PAGE_SIZE);
+      const cap = pageCapacity();
+      state.comics = items.slice((state.page - 1) * cap, state.page * cap);
       content.innerHTML = viewGrid();
     }
     else if (v === 'forward') {
@@ -108,7 +112,7 @@ async function render() {
       content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
       if (v === 'settings') {
       paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus();
-      refreshExportsCard();
+      refreshExportsCard(); refreshReaderCache(); refreshSimilarCard();
       paintPluginCard(); await mountExtraPlugin();
       // 禁漫账号密码框由抓取插件 mountExtraPlugin() 插入 DOM，必须在它之后回填，
       // 否则 fillJmAccount 找不到 #setJmPass 直接返回，用户会以为密码没保存。
@@ -135,6 +139,7 @@ async function render() {
       if (!fresh()) return;
       state.comics = r.items; state.total = r.total;
       state.failedCount = r.failedCount || 0;
+      state.aliasHints = r.aliasHints || [];
       state.pages = r.pages || 1; state.page = r.page || (pagedView() ? state.page : 1);
       if (dupFolder) {
         state.dupInfo = new Map();
@@ -292,8 +297,11 @@ function scheduleThumbFill(img) {
   if (!m) return;
   const id = decodeURIComponent(m[1]);
   // naturalWidth=220 说明命中的是已生成的缩略图（或恰好 220px 的原图），不必回填。
-  if (!id || thumbFillDone.has(id) || img.naturalWidth === 220) return;
-  thumbFillDone.add(id);
+  if (!id || img.naturalWidth === 220) return;
+  // 按「id + 完整地址」去重：封面换了以后 URL 的 v 指纹会变，换了新封面要允许重新回填缩略图。
+  const key = id + '|' + src;
+  if (thumbFillDone.has(key)) return;
+  thumbFillDone.add(key);
   thumbFillQueue.push({ id, img });
   pumpThumbFill();
 }

@@ -25,6 +25,7 @@ const {
   store
 } = require('../api-shared');
 const { applyWorksMeta } = require('../works-meta');
+const { syncAutoBundles, cleanupStaleAutoBundles } = require('../auto-bundles');
 
 module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -43,7 +44,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
   if (p === '/api/library/preview' && method === 'POST') {
     const root = normalizePath(body.path);
-    const { entries, errors } = scanRoot(root);
+    const { entries, errors, bundles } = scanRoot(root);
     if (root) previewRoots.add(root.toLowerCase());
     const seen = [];
     const items = entries.map(e => {
@@ -52,9 +53,12 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       return previewEntry(e, prev ? { ...prev, inBatch: true } : null);
     });
     const archiveList = archive.listArchives(root).map(a => ({ name: a.name, code: a.code, size: a.size }));
+    const bundleList = (bundles || []).map(b => ({ title: b.title, folderName: b.folderName, count: b.entryIds.length }));
     return sendJson(res, 200, {
       root, errors, entries: items, archives: archiveList,
       archiveCount: archiveList.length,
+      bundles: bundleList,
+      bundleCount: bundleList.length,
       conflictCount: items.filter(x => x.conflict).length
     });
   }
@@ -74,7 +78,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
     // 压缩包解压后文件夹已落盘，重新扫描一次即可把它们当作普通作品处理；
     // importArchive 里已入库并打了 archiveImported 标记，这里只补尚未收录的其他文件夹。
-    const { entries, errors } = scanRoot(root);
+    const { entries, errors, bundles } = scanRoot(root);
     if (errors.length && !entries.length) return sendJson(res, 400, { error: errors.join('; ') });
     const added = [], skipped = [];
     const addedEntries = [];
@@ -124,11 +128,14 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     // 新入库的作品立刻按无效标签库清一次（黑名单对新增内容同样生效）。
     const purged = store.purgeIgnoredAll();
     if (purged.removed) store.save();
+    // 大文件夹 + 多个含图小文件夹：自动把大文件夹建/更新为合集，小文件夹作为成员作品。
+    const autoBundles = syncAutoBundles(store, bundles);
+    if (autoBundles.changed) store.save();
     // 新入库/恢复的作品立刻按作品数据包（data/works-meta.json）补一次元数据：
     // 对方解压数据包后再添加书库，这次扫描完就自动填好标签，无需重启。
     const worksMeta = applyWorksMeta(store);
     return sendJson(res, 200, { added: added.length + arc.ok + arc.failed, skipped: skipped.length + arc.duplicate,
-      entries: added, conflicts: skipped, root, archives: arc, purged: purged.removed, worksMeta });
+      entries: added, conflicts: skipped, root, archives: arc, purged: purged.removed, worksMeta, autoBundles });
   }
 
   /** 刷新书库：重新扫描已添加的根目录，发现新作品并同步已有作品的磁盘派生信息。 */
@@ -209,6 +216,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     const successRoots = []; // 本次成功扫描的库根（小写），失联检测只针对这些库
     const seenIds = new Set(); // 本次磁盘上实际见到的作品 id
     const seenEntries = []; // 本次所有 entry，用于 id 变化时按名称/禁漫号兜底，避免误判失联
+    const scannedBundles = []; // 本次扫描到的「大文件夹套小文件夹」合集容器
     // 增量扫描：签名索引 + 按路径定位已有记录，命中时复用页数/封面/章节，不再逐页读目录。
     const scanIndex = loadScanIndex(store);
     const knownByPath = new Map();
@@ -220,7 +228,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       if (!store.isFolderEnabled(f)) continue; // 停用的书库不扫描：既不新增作品，也不把里面的作品误标失联
       const root = f.path;
       const rootKey = pathKey(root) + '/';
-      const { entries, errors } = scanRoot(root, {
+      const { entries, errors, bundles } = scanRoot(root, {
         scanIndex,
         known: knownByPath,
         onIndex: fresh => {
@@ -234,6 +242,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       });
       if (errors.length) { result.errors.push(...errors); continue; } // 整库失败：跳过该库，避免误判整库失联
       successRoots.push(root.toLowerCase());
+      if (bundles && bundles.length) scannedBundles.push(...bundles);
       const addedEntries = []; // 同一批扫描里的重复作品只收一部
       for (const e of entries) {
         result.scanned++;
@@ -298,9 +307,20 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       }
     }
 
+    // 自动合集：大文件夹下多个含图小文件夹，各自作为作品，大文件夹名做合集名。
+    // 必须在失联检测前执行：旧版把大文件夹当单部作品的记录会原地迁成合集，避免被误标失联。
+    const autoBundles = syncAutoBundles(store, scannedBundles);
+    if (autoBundles.changed) changed = true;
+    const staleAuto = cleanupStaleAutoBundles(store, successRoots, scannedBundles.map(b => b.key));
+    if (staleAuto.changed) changed = true;
+    result.autoBundles = {
+      created: autoBundles.created, updated: autoBundles.updated, migrated: autoBundles.migrated,
+      skipped: autoBundles.skipped, dissolved: staleAuto.dissolved, names: autoBundles.names
+    };
+
     // 失联检测：本次成功扫描的书库里，库中有记录但磁盘没见到的作品 → 标记失联（保留数据，隐藏，回来可自动恢复）。
     for (const c of store.comics) {
-      if (c.lost || c.inDuplicates || c.inFailed) continue;
+      if (c.isBundle || c.lost || c.inDuplicates || c.inFailed) continue;
       const fr = String(c.folderRoot || '').toLowerCase();
       if (!fr || !successRoots.includes(fr)) continue; // 不属于本次成功扫描的库，跳过
       if (seenIds.has(c.id)) continue;

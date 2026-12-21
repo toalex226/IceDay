@@ -44,9 +44,12 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     const total = list.length;
     // 搜索命中里有多少部属于「抓取失败库」：前端据此提示，避免用户以为这些记录丢了。
     const failedCount = list.filter(c => c.inFailed).length;
+    const q = u.searchParams.get('q') || '';
+    // 搜索词命中了已合并的同义别名时，回传给前端提示「已按同义标签…匹配」。
+    const aliasHints = q ? store.matchAliasHints(q) : [];
     // 不传 page 时保持原来的全量返回；传 page 时按 limit 切片，页码自动钳制到有效范围
     const rawPage = u.searchParams.get('page');
-    if (rawPage === null) return sendJson(res, 200, { total, failedCount, items: list.map(c => publicComic(c)) });
+    if (rawPage === null) return sendJson(res, 200, { total, failedCount, aliasHints, items: list.map(c => publicComic(c)) });
     const limit = Math.max(1, Math.min(500, Number(u.searchParams.get('limit')) || 100));
     const rawCols = u.searchParams.get('cols');
     const cols = rawCols === null ? 0 : Math.max(1, Math.min(limit, Number(rawCols) || 0));
@@ -58,7 +61,7 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     const pageItems = list.slice(from, to);
     // 缺缓存的封面由前端解码后回填（POST /api/thumb），后端不再排队生成。
     return sendJson(res, 200, {
-      total, failedCount, page, pages, limit,
+      total, failedCount, aliasHints, page, pages, limit,
       items: pageItems.map(c => publicComic(c))
     });
   }
