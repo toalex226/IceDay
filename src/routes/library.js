@@ -24,6 +24,7 @@ const {
   sendJson,
   store
 } = require('../api-shared');
+const { applyWorksMeta } = require('../works-meta');
 
 module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -123,8 +124,11 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     // 新入库的作品立刻按无效标签库清一次（黑名单对新增内容同样生效）。
     const purged = store.purgeIgnoredAll();
     if (purged.removed) store.save();
+    // 新入库/恢复的作品立刻按作品数据包（data/works-meta.json）补一次元数据：
+    // 对方解压数据包后再添加书库，这次扫描完就自动填好标签，无需重启。
+    const worksMeta = applyWorksMeta(store);
     return sendJson(res, 200, { added: added.length + arc.ok + arc.failed, skipped: skipped.length + arc.duplicate,
-      entries: added, conflicts: skipped, root, archives: arc, purged: purged.removed });
+      entries: added, conflicts: skipped, root, archives: arc, purged: purged.removed, worksMeta });
   }
 
   /** 刷新书库：重新扫描已添加的根目录，发现新作品并同步已有作品的磁盘派生信息。 */
@@ -320,6 +324,8 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     if (indexChanged) changed = true;
     result.cached = result.unchanged; // 命中签名缓存、跳过逐页读取的作品数
     if (changed) store.save(); // 整批只写一次盘
+    // 刷新扫描出新作品（或首次放入作品数据包）后，再按 data/works-meta.json 补一次元数据与合集。
+    result.worksMeta = applyWorksMeta(store);
     // 封面统一走 /thumb 按需生成（列表分页已对当前页优先生成），
     // 不再因刷新就把全库 2500+ 部排进高优队列，避免刷完仍持续吃磁盘 I/O 造成卡顿。
     return sendJson(res, 200, result);
