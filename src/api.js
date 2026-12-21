@@ -18,6 +18,7 @@ const sections = [
   require('./routes/duplicates'),
   require('./routes/history-failed'),
   require('./routes/library-nav'),
+  require('./routes/exports'),
   require('./routes/forward'),
   require('./routes/library-ops'),
   require('./routes/tags'),

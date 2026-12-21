@@ -108,6 +108,7 @@ async function render() {
       content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
       if (v === 'settings') {
       paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus();
+      refreshExportsCard();
       paintPluginCard(); await mountExtraPlugin();
       // 禁漫账号密码框由抓取插件 mountExtraPlugin() 插入 DOM，必须在它之后回填，
       // 否则 fillJmAccount 找不到 #setJmPass 直接返回，用户会以为密码没保存。

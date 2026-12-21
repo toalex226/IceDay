@@ -1148,6 +1148,22 @@ body[data-settings-cat="extra"] .set-card[data-setcat]:not([data-setcat="extra"]
 .advanced-net.set-card{padding:0;background:#fff;overflow:hidden}
 .advanced-net.set-card>summary{padding:16px 20px;font-size:14px;color:#444}
 .advanced-net.set-card .advanced-body{padding:0 20px 18px}
+/* ---------- 数据打包 & 本地文件产出 ---------- */
+.pkg-options{display:flex;flex-direction:column;gap:10px}
+.pkg-option{display:flex;flex-direction:column;gap:6px;text-align:left;width:100%;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:#fff;cursor:pointer;transition:border-color .15s,background .15s}
+.pkg-option:hover{border-color:var(--accent);background:#f7f9ff}
+.pkg-option b{font-size:14px;color:#2b3648}
+.pkg-option span{font-size:12px;line-height:1.7;color:#6b7280}
+.pkg-option .pkg-warn{color:#d9534f}
+.exports-dir{flex:1;min-width:0;font-size:12px;color:#6b7280;background:#f7f9fc;border:1px solid var(--line);border-radius:8px;padding:7px 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.exports-list{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.export-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:#fbfcfe}
+.export-type{flex:0 0 auto;font-size:11px;padding:3px 8px;border-radius:20px;background:var(--accent-soft);color:var(--accent)}
+.export-type.is-user{background:#fff1f0;color:#d9534f}
+.export-main{flex:1;min-width:0}
+.export-main b{display:block;font-size:13px;color:#2b3648;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.export-main small{display:block;font-size:11px;color:#94a3b8;margin-top:2px}
+.export-ops{display:flex;gap:6px;flex:0 0 auto}
 .settings-foot{text-align:center;font-size:11px;color:#aaa;padding:4px 0 10px}
 /* ---------- 个人中心：Steam 展柜式布局 ---------- */
 .profile-page{max-width:1060px;margin:0 auto;padding:0 0 34px}

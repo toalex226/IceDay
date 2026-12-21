@@ -36,7 +36,7 @@ document.addEventListener('click', async e => {
   }
   if (suppressClick) { suppressClick = false; return; }
   if (t.closest('.reader-menu') && !t.closest('button')) return;
-  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-bmlayout],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag]');
+  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-bmlayout],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag],[data-exportreveal],[data-exportdel]');
   if (!btn) { closeMenus(); return; }
   const d = btn.dataset;
   if (btn.id === 'harmonyToggle') return toggleHarmony();
@@ -445,6 +445,7 @@ document.addEventListener('click', async e => {
       if (label) label.textContent = oldText || '刷新';
     }
   }
+  if (btn.id === 'packageBtn') return openPackageMenu();
   if (btn.id === 'sortBtn') return openSortMenu();
   if (btn.id === 'reroll') return rerollHomeRandom();
   // 首页「最近添加」：按入库次序每次多显示两行；只追加新卡片，不重建整页。
@@ -611,6 +612,9 @@ document.addEventListener('click', async e => {
     catch (e) { toast(e.message); }
     return;
   }
+  if (btn.id === 'exportsOpenDir') return openExportsDir();
+  if (d.exportreveal) return openExportsDir(d.exportreveal);
+  if (d.exportdel) return deleteExportFile(d.exportdel);
   if (btn.id === 'purgeLostBtn') {
     const n = state.boot?.stats?.lost ?? 0;
     if (!n) return toast('当前没有失联作品');

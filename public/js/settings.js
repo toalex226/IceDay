@@ -304,6 +304,11 @@ function viewSettings() {
   <section class="set-card" id="setGeneral" data-setcat="general"><h2>阅读历史记录保留</h2>
   <div class="form-row"><label>历史阅读作品保留数量</label><input type="number" id="setHistoryLimit" min="1" max="500" step="1" value="${historyCap()}"></div>
   </section>
+  <section class="set-card" id="setExports" data-setcat="general"><h2>本地文件产出</h2>
+    <div class="hint" style="margin:0 0 10px">右上角「打包」生成的数据包都保存在这里，类似 QQ / 微信的文件管理：可随时打开目录、定位文件或删除，不会影响作品库与个人数据。</div>
+    <div class="form-row"><label>产出目录</label><code id="exportsDir" class="exports-dir">读取中…</code><button class="btn small" id="exportsOpenDir">打开目录</button></div>
+    <div class="exports-list" id="exportsList"><div class="hint" style="margin:0">加载中…</div></div>
+  </section>
   <section class="set-card" id="setHabit" data-setcat="personal"><h2>阅读习惯</h2>
     <div class="hint" style="margin:0;font-weight:600;color:#555">每屏页数</div>
     <div class="habit-opts">${HABIT_PAGES.map(([id, , name]) => `<button class="habit-opt ${String(dh.pages) === id ? 'active' : ''}" data-defaulthabitpages="${id}">${name}</button>`).join('')}</div>
