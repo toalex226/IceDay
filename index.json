@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "IceDay 插件商店",
-  "updatedAt": "2026-12-22T04:06:26.480Z",
+  "updatedAt": "2026-12-22T08:53:31.967Z",
   "plugins": [
     {
       "id": "JMComic-Tag-Skill",
@@ -34,10 +34,10 @@
       "id": "screen-lock",
       "name": "锁屏",
       "version": "1.0.0",
-      "description": "立即锁屏、密码解锁与自动锁屏。",
+      "description": "立即锁屏、可选密码解锁与自动锁屏。",
       "file": "screen-lock.zip",
-      "size": 8394,
-      "sha256": "0304db366b2bbf90c2f49b09ed2dac5d5f27df4b49f1dbc679a21131498ecec8"
+      "size": 8642,
+      "sha256": "5a513a7635deed64177d51b7cba51fac3cf91e4f26f032021732773f4f748da6"
     }
   ]
 }
