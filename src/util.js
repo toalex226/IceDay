@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.jfif']);
@@ -115,4 +116,16 @@ function isUnder(p, root) {
 }
 function isAppDir(p) { return isUnder(p, APP_ROOT); }
 
-module.exports = { IMAGE_EXT, isImage, idFrom, naturalCompare, uniq, splitBilingualTitle, nowISO, sendJson, readBody, normalizePath, APP_ROOT, isUnder, isAppDir };
+/** 统计单个文件或整棵目录树的字节数（不存在/读取失败按 0 计；不跟随符号链接）。 */
+function pathBytes(target) {
+  let st;
+  try { st = fs.lstatSync(target); } catch (_) { return 0; }
+  if (!st.isDirectory()) return st.size;
+  let entries;
+  try { entries = fs.readdirSync(target, { withFileTypes: true }); } catch (_) { return 0; }
+  let total = 0;
+  for (const entry of entries) total += pathBytes(path.join(target, entry.name));
+  return total;
+}
+
+module.exports = { IMAGE_EXT, isImage, idFrom, naturalCompare, uniq, splitBilingualTitle, nowISO, sendJson, readBody, normalizePath, APP_ROOT, isUnder, isAppDir, pathBytes };

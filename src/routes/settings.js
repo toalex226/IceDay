@@ -81,7 +81,9 @@ module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
       body.historyPages = clampHistoryPages(Math.ceil(clampHistoryLimit(body.historyLimit) / HISTORY_PAGE_SIZE));
       body.historyLimit = body.historyPages * HISTORY_PAGE_SIZE;
     }
-    // 三个区域各自校验模式与颜色；图片仍只由专用接口写入，设置里只保存文件名。
+    // 顶部栏背景已移除：丢弃旧客户端可能仍在提交的 topBg* 字段，避免废弃配置被写回。
+    for (const k of Object.keys(body)) if (/^topBg[A-Z]/.test(k)) delete body[k];
+    // 两个区域各自校验模式与颜色；图片仍只由专用接口写入，设置里只保存文件名。
     for (const [area, cfg] of Object.entries(BG_AREAS)) {
       if (cfg.mode in body) {
         if (!['default', 'color', 'image'].includes(body[cfg.mode])) return sendJson(res, 400, { error: `${area} 背景模式无效` });

@@ -135,7 +135,7 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const LABEL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
     if (!LABEL[field]) return sendJson(res, 400, { error: '字段类型无效' });
     if (field === 'authors') {
-      return sendJson(res, 400, { error: '作者标签不支持合并：同一作者常有社团名、笔名等多个写法，请在「相似标签」里维护搜索等同关系' });
+      return sendJson(res, 400, { error: '作者标签不支持合并：社团名与作者名是彼此独立的作者标签，请分开维护' });
     }
     const to = String(body.to || '').trim();
     if (!to) return sendJson(res, 400, { error: '统一后的标签名不能为空' });
@@ -162,7 +162,7 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     return sendJson(res, 200, { removed, items: store.tagAliases });
   }
 
-  // 解除等效标签（作者双名字搜索等同）：只删除等效关系，已补进作品的作者标签不回退。
+  // 解除等效标签（历史搜索等同关系）：只删除等效关系，不改写作品作者标签。
   if (p === '/api/tags/equivalents' && method === 'DELETE') {
     const field = String(u.searchParams.get('field') || '').trim();
     const name = String(u.searchParams.get('name') || '').trim();

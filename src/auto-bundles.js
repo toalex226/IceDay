@@ -14,6 +14,7 @@
 
 const { nowISO, idFrom } = require('./util');
 const { clearFailedFlag } = require('./failed');
+const { attachByIds, detachByIds } = require('./bundles');
 
 function normPathKey(p) {
   return String(p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -80,7 +81,8 @@ function syncAutoBundles(store, descriptors) {
       bundle.metaSource = 'bundle';
       bundle.cover = candidates[0].cover || '';
       bundle.pageCount = candidates.reduce((n, c) => n + (Number(c.pageCount) || 0), 0);
-      for (const c of candidates) { c.inBundleId = bundle.id; clearFailedFlag(c); }
+      attachByIds(store, candidates.map(c => c.id), bundle.id);
+      for (const c of candidates) clearFailedFlag(c);
       snapshotBundleMeta(store, bundle);
       res.migrated++;
       res.changed = true;
@@ -100,7 +102,8 @@ function syncAutoBundles(store, descriptors) {
         tags: [], authors: [], characters: [], works: []
       };
       store.data.comics.push(newBundle);
-      for (const c of candidates) { c.inBundleId = newBundle.id; clearFailedFlag(c); }
+      attachByIds(store, candidates.map(c => c.id), newBundle.id);
+      for (const c of candidates) clearFailedFlag(c);
       snapshotBundleMeta(store, newBundle);
       res.created++;
       res.changed = true;
@@ -121,14 +124,11 @@ function syncAutoBundles(store, descriptors) {
       bundle.bundleIds = nextIds;
       touched = true;
     }
-    for (const id of removed) {
-      const m = store.comic(id);
-      if (m && m.inBundleId === bundle.id) { delete m.inBundleId; touched = true; }
-    }
+    if (detachByIds(store, removed, bundle.id)) touched = true;
+    if (attachByIds(store, nextIds, bundle.id)) touched = true;
+    // 合集成员不单独在失败库出现（与手动合集一致）。
     for (const id of nextIds) {
       const m = store.comic(id);
-      if (m && m.inBundleId !== bundle.id) { m.inBundleId = bundle.id; touched = true; }
-      // 合集成员不单独在失败库出现（与手动合集一致）。
       if (m && clearFailedFlag(m)) touched = true;
     }
     // 自动标题跟随大文件夹名；用户改过名字（不等于上次自动标题）则保留自定义。
@@ -176,10 +176,7 @@ function cleanupStaleAutoBundles(store, successRoots, activeKeys) {
     if (!b || !b.isBundle || !b.autoBundleSource) continue;
     const src = normPathKey(b.autoBundleSource);
     if (!src || !underRoot(src) || active.has(src)) continue;
-    for (const id of (Array.isArray(b.bundleIds) ? b.bundleIds : [])) {
-      const m = store.comic(id);
-      if (m && m.inBundleId === b.id) delete m.inBundleId;
-    }
+    detachByIds(store, b.bundleIds, b.id);
     store.data.comics = store.data.comics.filter(c => c.id !== b.id);
     res.dissolved++;
     res.changed = true;

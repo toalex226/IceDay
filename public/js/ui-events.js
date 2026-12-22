@@ -389,8 +389,10 @@ document.addEventListener('click', async e => {
     btn.disabled = true;
     try {
       const r = await api('/api/plugins/' + encodeURIComponent(p.id), { method: 'DELETE' });
-      toast(r.message || '插件已删除');
-      setTimeout(() => location.reload(), 500);
+      const freed = Number(r.freedBytes) || 0;
+      toast(freed > 0 ? `已删除「${p.name}」，释放 ${fmtBytes(freed)} 空间` : (r.message || '插件已删除'));
+      // 留足 toast 展示时间再刷新，否则反馈会被 reload 截断。
+      setTimeout(() => location.reload(), 2000);
     } catch (e) { toast('删除失败：' + e.message); btn.disabled = false; }
     return;
   }
@@ -633,7 +635,7 @@ document.addEventListener('click', async e => {
   if (hkSet) { hotkeyCapture = hkSet; return renderHotkeyPanel(); }
   if (hkDef) { hotkeyCapture = null; const a = HOTKEY_ACTIONS.find(x => x.key === hkDef); return saveHotkey(hkDef, a ? a.def : ''); }
   if (hkClr) { hotkeyCapture = null; return saveHotkey(hkClr, ''); }
-  /* 软件背景：内容区 / 左栏 / 顶栏各自设置默认、纯色、图片 */
+  /* 软件背景：内容区 / 左栏各自设置默认、纯色、图片 */
   const bgSplit = v => { const i = String(v || '').indexOf(':'); return [String(v || '').slice(0, i), String(v || '').slice(i + 1)]; };
   if (d.bgmode) {
     const [area, mode] = bgSplit(d.bgmode);

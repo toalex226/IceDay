@@ -1,5 +1,5 @@
 /* IceDay 前端 · appearance.js
- * 窗口档位、每行列数、导航模式、三区背景（软件/导航/顶栏）应用、分页与首页数量、背景上传保存。
+ * 窗口档位、每行列数、导航模式、两区背景（内容区/导航栏）应用、分页与首页数量、背景上传保存。
  * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
 'use strict';
@@ -65,7 +65,7 @@ function toggleNavOpen(force) {
   document.body.classList.toggle('nav-open', open);
   $('.sidebar')?.classList.toggle('nav-open', open);
 }
-/* 背景分成内容区 / 左栏 / 顶栏：三套设置独立生效，互不覆盖。 */
+/* 背景分成内容区 / 左栏：两套设置独立生效，互不覆盖。 */
 const BG_AREAS_UI = {
   content: { area: 'content', title: '内容区', tip: '作品列表和详情页所在的主区域',
     mode: 'appBgMode', color: 'appBgColor', image: 'appBgImage', fit: 'appBgFit', pos: 'appBgPos',
@@ -78,13 +78,7 @@ const BG_AREAS_UI = {
     edge: 'navBgEdge', edgeColor: 'navBgEdgeColor', edgeBlur: 'navBgEdgeBlur',
     panel: '--side', imageVar: '--nav-bg-image', sizeVar: '--nav-bg-size', repeatVar: '--nav-bg-repeat', posVar: '--nav-bg-pos',
     layerVar: '--nav-bg-layer', filterVar: '--nav-bg-filter',
-    overlayVar: '--nav-overlay', ink: '--nav-ink', muted: '--nav-muted', fallback: '#edf0f6', inkDefault: '#2b3547', mutedDefault: '#5c6b82' },
-  top: { area: 'top', title: '顶部栏', tip: '搜索框与上方工具栏所在区域',
-    mode: 'topBgMode', color: 'topBgColor', image: 'topBgImage', fit: 'topBgFit', pos: 'topBgPos',
-    edge: 'topBgEdge', edgeColor: 'topBgEdgeColor', edgeBlur: 'topBgEdgeBlur',
-    panel: '--top-panel', imageVar: '--top-bg-image', sizeVar: '--top-bg-size', repeatVar: '--top-bg-repeat', posVar: '--top-bg-pos',
-    layerVar: '--top-bg-layer', filterVar: '--top-bg-filter',
-    overlayVar: '--top-overlay', ink: '--top-ink', muted: '--top-muted', fallback: '#ffffff', inkDefault: '#5b6b82', mutedDefault: '#5b6b82' }
+    overlayVar: '--nav-overlay', ink: '--nav-ink', muted: '--nav-muted', fallback: '#edf0f6', inkDefault: '#2b3547', mutedDefault: '#5c6b82' }
 };
 /* 背景图适配方式：cover 填充裁切不变形 / contain 完整显示留边 / fill 拉伸铺满 / tile 原图平铺。 */
 const BG_FITS = [['cover', '填充裁切'], ['contain', '完整显示'], ['fill', '拉伸铺满'], ['tile', '平铺']];

@@ -144,15 +144,14 @@
   }
   function batchHtml() {
     return `  <section class="set-card" id="setBatch" data-setcat="extra"><h2>批量抓取元数据 JMComic</h2>
-    <div class="hint" style="margin:0 0 8px">按禁漫号抓取元数据，已抓取的自动跳过；抓完把本地文件夹改名为「作品名_禁漫号」（拿不准作品名时保持原名，不会乱改）。</div>
+    <div class="hint" style="margin:0 0 8px">按禁漫号抓取元数据；全库重抓只把本地文件夹改名为「完整原标题_禁漫号」并更新降噪后的界面显示标题，不改标签/作者等任何现有数据。</div>
     <div class="form-row"><label>抓取范围</label><select id="batchScope">
       <option value="pending">待抓取作品</option>
       <option value="failed">失败库重抓</option>
-      <option value="all">全部作品（重抓）</option>
+      <option value="all">全部作品（仅重命名与显示标题）</option>
     </select></div>
     <div class="hint" style="margin:-4px 0 4px 120px">待抓取 <b id="batchPending">—</b> 部 · 失败库 <b id="batchFailedPending">—</b> 部 · 全库 <b id="batchAll">—</b> 部 · 手动跳过 <b id="batchManual">—</b> 部</div>
     <div class="hint" style="margin:0 0 10px 120px">待抓取 = 有禁漫号但还没抓到元数据或真名的普通作品；压缩包导入件在添加/刷新书库时已自动抓取并改名，失败件在「失败库重抓」里处理。</div>
-    <label class="opt-row" style="margin:0 0 8px 120px"><input type="checkbox" id="batchIncludeManual" ${state.batchIncludeManual ? 'checked' : ''}>全库重抓时也覆写手动标注</label>
     <div class="form-row"><label>&nbsp;</label><button class="btn primary small" id="batchFetchBtn">开始批量抓取</button><button class="btn small danger" id="batchCancelBtn" hidden>取消抓取</button><button class="btn small" id="failedListBtn">打开失败名单</button><button class="btn small" id="failedOpenBtn">打开名单位置</button></div>
     <div class="hint" id="batchStatus" style="margin:0"></div>
   </section>

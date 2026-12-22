@@ -142,7 +142,7 @@ function paintBgArea(area) {
  *  一个区域只能用一张图，勾选别处时该区域原来的勾选会由后端自动解除（互斥）。 */
 function bgHistoryHtml() {
   const h = state.bgHistory || { items: [], count: 0, bytes: 0 };
-  const areas = [['content', '内容区'], ['nav', '左侧导航栏'], ['top', '顶部栏']];
+  const areas = [['content', '内容区'], ['nav', '左侧导航栏']];
   const unused = h.items.filter(x => !x.usedBy?.length).length;
   return `<div class="form-row">
       <button type="button" class="btn small" id="bgHistRefresh">刷新</button>

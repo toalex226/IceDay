@@ -9,6 +9,7 @@ const path = require('path');
 const store = require('./store');
 const { nowISO, naturalCompare, isAppDir, isUnder } = require('./util');
 const { collectPages } = require('./scanner');
+const { uniqueDest, moveFolderSync: moveFolder } = require('./fsmove');
 
 const APP_ROOT = path.join(__dirname, '..');
 const DELETE_DIR = path.join(__dirname, '..', 'delete');
@@ -28,30 +29,6 @@ function inRoot(p, root) {
 /** 只允许操作 delete/ 直属条目，避免路径越界。 */
 function inDeleteDir(p) {
   return !!p && path.dirname(p).toLowerCase() === DELETE_DIR.toLowerCase();
-}
-
-function uniqueDest(base) {
-  let dest = base, i = 2;
-  while (fs.existsSync(dest)) {
-    dest = base + ' (' + i + ')';
-    i++;
-  }
-  return dest;
-}
-
-function copyThenRemove(src, dest) {
-  fs.cpSync(src, dest, { recursive: true });
-  // 复制成功后再移除源，保证「移动」不会丢数据
-  fs.rmSync(src, { recursive: true, force: true });
-}
-
-function moveFolder(src, dest) {
-  try {
-    fs.renameSync(src, dest);
-  } catch (e) {
-    if (!['EXDEV', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-    copyThenRemove(src, dest);
-  }
 }
 
 /** 把指定 id 的作品移入回收站。返回 { recycled, dropped, failed, deleteDir }。

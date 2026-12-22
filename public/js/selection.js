@@ -46,16 +46,6 @@ function failedSelectBar() {
     <button class="btn small primary" id="failedRestoreSel" ${n ? '' : 'disabled'}>移出所选</button>
     <button class="btn small" id="exitSelect">退出</button></div>`;
 }
-/** 重复检视库选择模式：批量移出（移回各自原书库）或删除；这里不需要「移动 / 压缩转发 / 做成合集」。 */
-function dupSelectBar() {
-  const n = state.selected.size;
-  return `<div class="delete-bar dup-select-bar"><b>选择模式</b><span class="db-hint">框选或点圆圈选择检视库里的作品；可批量移回原书库或删除，移回只搬文件夹，原书库里的正主不受影响</span>
-    <span class="spacer"></span><span class="sel-count">已选 <b id="selCount">${n}</b> 部</span>
-    <button class="btn small" id="selAll">全选本页</button>
-    <button class="btn small primary" id="dupRestoreSel" ${n ? '' : 'disabled'}>移出所选</button>
-    <button class="btn small danger-solid" id="delSelected" ${n ? '' : 'disabled'}>删除所选</button>
-    <button class="btn small" id="exitSelect">退出</button></div>`;
-}
 function moveBar() {
   const n = state.selected.size;
   const cols = state.boot?.collections || [];
@@ -150,51 +140,14 @@ function updateSelectionUI() {
   const fr = $('#failedRestoreSel'), fx = $('#failedRetrySel');
   if (fr) { fr.disabled = !n; fr.textContent = n ? `移出所选 (${n})` : '移出所选'; }
   if (fx) { fx.disabled = !n; fx.textContent = n ? `重抓所选 (${n})` : '重抓所选'; }
-  // 检视库选择栏：没有选中时两个动作都不可点，移出按钮带上已选数量
-  const dr = $('#dupRestoreSel');
-  if (dr) { dr.disabled = !n; dr.textContent = n ? `移出所选 (${n})` : '移出所选'; }
-}
-/** 检视库选择模式：把所选作品批量移回各自原本所属的书库（误判纠正），正主不受影响。 */
-async function restoreSelectedDuplicates() {
-  const ids = [...state.selected];
-  if (!ids.length) return toast('请先选择要移出的作品');
-  const yes = await askConfirm('移出重复检视库',
-    `<div style="font-size:13px;color:#666;line-height:1.9">把已勾选的 <b>${ids.length}</b> 部作品移回各自原本所属的书库（原位置还在就放回原位置，不在了就放到那个书库根目录），并从重复检视库移除。<br><b>原书库里的正主不受影响</b>，书评与阅读进度都会保留。</div>`, '移出所选');
-  if (!yes) return;
-  try {
-    const r = await withBusy((async () => {
-      const out = await api('/api/duplicates/restore', { method: 'POST', body: { ids } });
-      state.selectMode = false; state.selected.clear();
-      await bootstrap(); await render();
-      return out;
-    })(), '正在移回原书库…', true);
-    const failed = r.failed || [];
-    toast(`已移出重复检视库 ${(r.restored || []).length} 部` + (failed.length ? `，${failed.length} 部失败：${failed.map(f => f.error).join('；')}` : ''));
-  } catch (e) { toast(e.message); }
+  // 检视库选择栏由检视库模块（duplicates.js）自行更新，选择模块不感知其按钮细节
+  updateDupSelectionUI(n);
 }
 async function deleteSelected() {
   const ids = [...state.selected];
   if (!ids.length) return;
-  // 检视库是真实文件夹（duplicates/），通用删除接口按原书库路径处理会不对，走专用接口。
-  if (isDupFolder()) {
-    const names = ids.map(id => knownComic(id)?.title || id);
-    const yes = await askConfirm('删除检视库作品',
-      `<div style="font-size:13px;color:#666;line-height:1.9">已勾选 <b>${ids.length}</b> 部：${esc(names.slice(0, 5).join('、'))}${names.length > 5 ? ' 等' : ''}<br>
-      有实体文件夹的移入<b>回收站</b>（可还原或彻底删除），没有实体的纯影子记录只移除软件内记录；<b>原书库里的正主不受影响</b>。</div>`,
-      '确认删除');
-    if (!yes) return;
-    try {
-      const r = await withBusy((async () => {
-        const out = await api('/api/duplicates/delete', { method: 'POST', body: { ids } });
-        state.selectMode = false; state.selected.clear();
-        await bootstrap(); await render();
-        return out;
-      })(), '正在移入回收站…', true);
-      const n = (r.deleted?.length || 0) + (r.removed?.length || 0);
-      toast(`已删除 ${n} 部${r.removed?.length ? `（其中 ${r.removed.length} 部无实体，仅清记录）` : ''}${r.failed?.length ? `，${r.failed.length} 部失败` : ''}`);
-    } catch (e) { toast(e.message); }
-    return;
-  }
+  // 检视库是真实文件夹（duplicates/），通用删除接口按原书库路径处理会不对，交给检视库模块的专用删除。
+  if (isDupFolder()) return deleteSelectedDuplicates();
   const action = await askRemove(ids);
   if (!action) return;
   try {

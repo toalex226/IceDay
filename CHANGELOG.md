@@ -3,6 +3,42 @@
 IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.41**；v0.31 及以后各版发布于 2026-12-08 至 2026-12-22。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
 本地 git tag 与 GitHub 上的 tag / Release 一一对应，详细功能说明见 [README.md](README.md)。
 
+## 未发布 — 作者标签拆分 · 完整原标题命名 · 数据安全加固 · 模块化重构
+
+> 收拢 v0.41 之后（2026-12-22 16:32–18:50）尚未发布的改动，版本号暂保持 v0.41。
+
+**作者标签规则（新增 `src/author-tags.js`）**
+- 新增作者标签拆分唯一权威：`splitAuthorTag()` 把「社团 (作者)」拆成两个独立作者标签（如「ディオゲネスクラブ(灰川ヘムレン)」→「ディオゲネスクラブ」「灰川ヘムレン」）；整条作者名被成对括号包裹时去括号只留内部名；括号内并列多作者按 `、,，` 拆开；首尾孤立/残缺括号剥除；期号、纯数字、嵌套/并列等脏数据保守跳过。
+- `normalizeAuthorTags()` 按 `nameKey` 去重保序（最多 10 个）；`fillAuthorsFromTitle()` 从完整原标题的 `[社团 (作者)]` 段给作品补全缺失的另一个独立标签，只补作品已认识其一的、尊重 `excludedMeta.authors`，不登记等效。
+- `store.canonicalizeList('authors', …)`、抓取写入 `applyMetadata()` 与启动迁移 `normalizeLegacyAuthorTags()` 统一接入；删除 `src/author-aliases.js` 及其自动补全/登记；清理 `user.json#equivalentTags` 中 229 组误登记的「社团↔作者」双名字等效（245→16，保留 16 组真实的繁简/全半角同写法）；存量迁移 310 部作品作者标签。
+- 设置页与标签库文案同步：作者标签禁止合并，社团名与作者名作为独立标签；`ARCHITECTURE.md` 登记新模块。
+
+**文件夹命名与全库重抓**
+- 新增 `src/folder-naming.js`（`originalTitleOf / folderNameOf`）作为本地文件夹命名唯一权威：统一「完整原标题_禁漫号」（如 `[常時無常(篠塚醸二)][にっく&じゃがー]_4311`），长标题只截原标题部分并保留 `_编号`；刷新解压、单部/批量抓取、添加书库与改名合并全部走同一接口。
+- `src/metadata.js` 拆分 `normalizeSiteTitle()`（保留完整原标题）与 `cleanTitle()`（展示标题降噪），`pickTitle()` 不再提前降噪；`src/api-shared.js` 的 `titledFolderName` 委托 `folderNameOf`，`renameComicFolderForFetched` 目录名取完整原标题、前端显示名走 `displayTitleOf(..., {strict:true})`，`importArchive` 分离完整原标题与降噪标题。
+- 批量抓取改为 rename-only（`JMComic-Tag-Skill` 1.1.1）：`scope=all` 不再调用 `applyFetchedForBatch`，不写 `metaFetchedAt / metaUpdatedAt / publishDate / code`、不改标签/作者等元数据、结束不跑 `purgeIgnoredAll`；仅重命名文件夹并更新降噪显示标题（手工标注作品只改名，不改标签与手工标题）；前端勾选项与确认文案同步为「全部作品（仅重命名与显示标题）」。
+- 新增断点续抓：`data/batch-all-progress.json` 记录已尝试的作品 id，站点拦截/手动取消保留断点、正常完成清理；`POST /api/metadata/batch-fetch {scope:'all'}` 自动跳过断点并返回 `resumed`，`batch-status` 新增 `checkpointCount`。全库重抓（3110 部）在 2067 部时被站点 Cloudflare 403 中断，已成功 1854 部、改名 128 个，断点保留待续。
+- 抓取可打开抓取窗口通过 Cloudflare 验证（`user.json.settings.browserFetch=true`，原值已备份）。
+
+**数据安全与存储加固**
+- 新增 `src/data-backup.js`：每日首次启动/写盘自动生成快照到 `Documents\IceDayBackups\YYYYMMDD-HHMMSS`（`library.json` + `user.json`，约 4.5 MB/份，不含可再生的 `thumbs/`），保留最近 5 份（约 22.7 MB）；轮转只清理自家快照命名目录，`ICEDAY_BACKUP_DIR` 可覆盖路径。
+- `store.save()` 与 `_writeUserFile()` 改为 临时文件 → fsync → 回读 JSON 校验（作品库额外核对作品数）→ 原子重命名（Windows 占用时重试；回退直接覆盖同样 fsync + 校验）；校验失败不覆盖原文件，最新数据保留在 tmp。
+- 启动时 `library.json` / `user.json` 解析失败或结构损坏自动另存 `*.corrupt-*.bak` 并从最近有效快照恢复；无可用快照时安全降级不崩溃。敏感字段按用户要求保持本地明文，不加密。
+
+**模块化重构（P0 + P1）**
+- 新增 `src/fsmove.js`（`uniqueDest / moveFolderSync / moveFolderAsync`）统一文件夹搬运，`src/bundles.js`（`attachMember / attachByIds / detachMember / detachByIds`）统一合集成员挂载与释放；archive / failed / recycle / api-shared / duplicates / library-ops 等删除各自副本。
+- `src/scanner.js` 抽出 `imageNames / subDirNames / buildPages` 并新增 `collectPagesAsync()`，同步与异步页码收集共用规则；检视库 `findDuplicates()` 跳过已处理/合集成员/自动合集容器，改名保留 `duplicateHandled`，移入/移回/删除/改用它/做成合集全链路异步并合并保存一次，修复大文件夹移入卡顿。
+- 前端检视库逻辑归位 `public/js/duplicates.js`（卡片、专用选择栏、批量移回/删除、比对弹窗封面可点进详情），`views-home.js` / `selection.js` 只保留分发；`about.js` 改用自有样式类，解除与设置页 `.set-row-*` 耦合。
+
+**锁屏、设置与反馈**
+- `screen-lock` 插件升至 1.0.1：恢复默认免密/可选密码解锁，移除「启动 IceDay 时自动锁屏」选项与后端 `startupLock` 字段（旧字段读到不再生效），保留立即锁屏、可选密码与无操作自动锁屏；插件包与插件商店同步。
+- 个性化设置移除「顶部栏背景」：前后端 `BG_AREAS` 只保留内容区与左侧导航栏，删除 `topBg*` 字段与相关样式，启动迁移清理旧字段，已移除区域请求返回 400；背景二级标题 `.appbg-area h3` 调至 16px/650 形成层级递进。
+- 个人中心个性签名展示/编辑字号 18→21px、上边距 9→16px，窄屏编辑框 16→18px。
+- 删除插件包后反馈释放空间：`util.pathBytes()` 统计目录树/文件字节，`plugin-manager.uninstall()` 返回 `freedBytes`，前端提示「已删除「名称」，释放 xxx 空间」，刷新延迟调至 2000ms。
+
+**验证**
+- 各专项隔离沙箱测试通过（作者标签 30/30、18/18、7/7；命名 11/11；批量 rename-only 10/10；数据备份与恢复 17/17；模块化 29/29 + 21/21；锁屏 14/14 等）；改动 JS 全部 `node --check` 通过，`git diff --check` 通过；零新增依赖。
+
 ## v0.41 — Ehentai 双语抓取 · 作者别名与繁简等效 · 命名规则收紧 · 个人中心与设置页改版 · 重复检视库修复
 
 > 收拢 2026-12-22 当天的全部改动。主线是新增 Ehentai-Tag 双语抓取与繁简归一、作者别名与标签库重构、抓取命名/改名规则收紧、个人中心与设置页改版，以及重复检视库的判重与卡顿修复；另含阅读历史、失败库、合集、插件商店与退出稳定性增强。

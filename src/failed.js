@@ -12,6 +12,7 @@ const path = require('path');
 const store = require('./store');
 const { nowISO, isUnder } = require('./util');
 const { collectPages } = require('./scanner');
+const { uniqueDest, moveFolderSync: moveFolder } = require('./fsmove');
 
 const FAILED_DIR = path.join(__dirname, '..', 'failed'); // 旧版本物理失败目录，仅用于兼容还原
 const LIST_FILE = path.join(__dirname, '..', 'data', '抓取失败名单.txt');
@@ -57,20 +58,6 @@ function ensureFolder() {
   relocateLegacyFailed();
   // 启动即保证名单文件存在（用户删掉后重启也会重建）。
   writeFailureList();
-}
-
-function uniqueDest(base) {
-  let dest = base, i = 2;
-  while (fs.existsSync(dest)) { dest = base + ' (' + i + ')'; i++; }
-  return dest;
-}
-function moveFolder(src, dest) {
-  try { fs.renameSync(src, dest); }
-  catch (e) {
-    if (!['EXDEV', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-    fs.cpSync(src, dest, { recursive: true });
-    fs.rmSync(src, { recursive: true, force: true });
-  }
 }
 
 /** 生成人类可读的失败名单（每次失败/还原后重写，始终反映当前失败库）。 */

@@ -6,11 +6,52 @@ const { nowISO, idFrom } = require('./util');
 const { parseFolderName, repairTitle, nameKey } = require('./scanner');
 const { DEFAULT_HABIT_ID, HABIT_IDS } = require('./habits');
 const { tagKey, ignoredKey, findSimilarGroups, similarity } = require('./tag-normalize');
+const { normalizeAuthorTags, fillAuthorsFromTitle } = require('./author-tags');
+const { detachByIds } = require('./bundles');
+const dataBackup = require('./data-backup');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DATA_FILE = path.join(DATA_DIR, 'library.json');
 /** 用户数据（个人数据）独立落盘：个人中心、标签、收藏、书签、阅读行为、全部设置与凭据。 */
 const USER_FILE = path.join(DATA_DIR, 'user.json');
+/** 自动轮转备份保留份数：每天一份，约 4.55MB/份，5 份约 22.7MB（Documents/IceDayBackups）。 */
+const BACKUP_KEEP = 5;
+
+/** 写文件并 fsync 落盘：避免进程崩溃/断电时文件只写了一部分却已改名成正式文件。 */
+function writeDurableSync(file, text) {
+  const fd = fs.openSync(file, 'w');
+  try {
+    const buf = Buffer.from(String(text), 'utf8');
+    let off = 0;
+    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+    try { fs.fsyncSync(fd); } catch (_) { /* 个别文件系统不支持 fsync：忽略 */ }
+  } finally {
+    try { fs.closeSync(fd); } catch (_) {}
+  }
+}
+
+/** 回读校验：文件内容必须是可解析 JSON 且符合预期结构。 */
+function verifyJsonFile(file, validate) {
+  try {
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return !!(validate ? validate(v) : v);
+  } catch (_) { return false; }
+}
+
+/** rename 短暂重试（Windows 杀毒/索引/另一实例占用目标文件时会 EPERM/EACCES/EBUSY）。 */
+function renameWithRetry(from, to) {
+  let lastErr = null;
+  for (let i = 0; i < 8; i++) {
+    try { fs.renameSync(from, to); return; }
+    catch (e) {
+      lastErr = e;
+      if (!['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'EAGAIN'].includes(e.code)) throw e;
+      const until = Date.now() + 40;
+      while (Date.now() < until) { /* 同步等待，save 本就是同步写盘 */ }
+    }
+  }
+  throw lastErr;
+}
 
 /** 属于用户数据的顶层字段：只写 user.json，library.json 里不再保存。 */
 const USER_TOP_KEYS = ['collections', 'shelfTags', 'pinTags', 'ignoredTags', 'tagAliases', 'equivalentTags', 'readerThemes', 'bookmarks', 'readStats', 'ehBindings', 'user', 'settings'];
@@ -54,7 +95,7 @@ const DEFAULT = () => ({
   pinTags: [],       // 左栏快捷入口：从详情页拖来的标签 [{ tag, field }]，field 决定按哪个字段筛
   ignoredTags: [],   // 无效标签库：[{ field, name, createdAt }]，添加后立刻从全库对应字段里清除
   tagAliases: [],    // 相似标签库别名：[{ field, alias, canonical, createdAt }]，合并后写入，搜索/筛选/写入统一走 canonical
-  equivalentTags: [], // 等效标签（搜索等同，不折叠写入）：[{ field, names:[a,b], createdAt }]，目前由作者双名字规则自动登记
+  equivalentTags: [], // 等效标签（搜索等同，不折叠写入）：[{ field, names:[a,b], createdAt }]；相似标签页查看/解除
   readerThemes: [],  // 保存的阅读背景方案
   bookmarks: [],     // 书签：{ id, comicId, page, reason, createdAt, updatedAt }
   // 阅读统计：seconds=累计阅读时长（秒），pages=累计翻页数；个人中心「历史数据」展示。
@@ -73,11 +114,9 @@ const DEFAULT = () => ({
     // edge=完整显示时留边的过渡方式（blur 模糊延展 / color 纯色），edgeColor=过渡色，edgeBlur=模糊半径。
     appBgMode: 'default', appBgColor: '#f4f6fa', appBgImage: '', appBgFit: 'cover', appBgPos: 'center',
     appBgEdge: 'blur', appBgEdgeColor: '#1f2937', appBgEdgeBlur: 48,
-    // 左侧导航栏与顶栏独立背景：三套配置互不覆盖，旧版只有 appBg* 时保持默认外观。
+    // 左侧导航栏独立背景：与内容区两套配置互不覆盖，旧版只有 appBg* 时保持默认外观。
     navBgMode: 'default', navBgColor: '#edf0f6', navBgImage: '', navBgFit: 'cover', navBgPos: 'center',
     navBgEdge: 'blur', navBgEdgeColor: '#1f2937', navBgEdgeBlur: 48,
-    topBgMode: 'default', topBgColor: '#ffffff', topBgImage: '', topBgFit: 'cover', topBgPos: 'center',
-    topBgEdge: 'blur', topBgEdgeColor: '#1f2937', topBgEdgeBlur: 48,
     readerBg: '#1c1c1c', readerBgEnabled: false, readerThemeId: '', autoReadInterval: 5,
     autoReadHotkey: 'Ctrl+Shift+KeyA', defaultHabitId: DEFAULT_HABIT_ID,
     bookmarkLayout: 'grid', // 书签页排布：grid=大封面卡片墙 / list=紧凑列表
@@ -116,6 +155,9 @@ class Store {
     // 上次保存若卡在 rename（Windows 文件占用 / 进程被强关），tmp 里是比正式文件更新的数据，先恢复。
     this.recoverTmp();
     this.data = this.load();
+    // 每天首次启动（或跨天首次写盘）时把当前磁盘数据留一份轮转快照，供异常/误操作回滚。
+    this._snapshotDay = '';
+    this._snapshotDaily();
     // 高频写盘节流：翻页进度等只在内存改，攒一批后再落盘，避免每次同步序列化整个库。
     this._saveTimer = null;
     this._dirty = false;
@@ -141,6 +183,8 @@ class Store {
     if (this.normalizeLocalTags()) dirty = true;
     if (this.normalizeHistoryLimit()) dirty = true;
     if (this.normalizeHistoryPages()) dirty = true;
+    if (this.normalizeLegacyBg()) dirty = true;
+    if (this.normalizeLegacyAuthorTags()) dirty = true;
     // 旧版 library.json 首次拆分迁移时无条件落盘一次（user.json + 去掉用户字段的 library.json）。
     if (dirty || this._needSplitSave) this.save();
     // 启动时自动应用作品数据包（data/works-meta.json）：对方解压后什么都不用做。
@@ -265,22 +309,118 @@ class Store {
     return s.historyPages !== beforePages || s.historyLimit !== beforeLimit;
   }
 
-  load() {
-    let raw = {};
+  /**
+   * 作者标签存量规范化：
+   *  1) 把旧数据里的「社团(作者)」复合写法拆成两个独立作者标签；
+   *  2) 按完整原标题的 [社团 (作者)] 段，把作品里已有其一的另一个独立作者标签补齐
+   *     （只补作品已认识的名字，尊重 excludedMeta.authors，不登记任何等效关系）。
+   * 规则唯一来源是 author-tags.js；幂等；只动 authors 字段。
+   */
+  normalizeLegacyAuthorTags() {
+    const list = Array.isArray(this.data.comics) ? this.data.comics : [];
+    let changed = false;
+    for (const c of list) {
+      if (!c || !Array.isArray(c.authors) || !c.authors.length) continue;
+      const next = normalizeAuthorTags(c.authors, 10);
+      if (next.length === c.authors.length && next.every((x, i) => x === c.authors[i])) continue;
+      c.authors = next;
+      changed = true;
+    }
+    for (const c of list) {
+      if (!c || !Array.isArray(c.authors) || !c.authors.length) continue;
+      const titles = [c.folderName, c.title].filter(Boolean);
+      if (!titles.length) continue;
+      const excluded = new Set((c.excludedMeta?.authors || []).map(nameKey).filter(Boolean));
+      const next = fillAuthorsFromTitle(c.authors, titles, 10, excluded);
+      if (next.length === c.authors.length && next.every((x, i) => x === c.authors[i])) continue;
+      c.authors = next;
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** 顶部栏背景区域已移除：清掉旧数据里遗留的 topBg* 字段，避免废弃配置继续写回 user.json。 */
+  normalizeLegacyBg() {
+    const s = this.data.settings;
+    if (!s) return false;
+    let changed = false;
+    for (const k of Object.keys(s)) {
+      if (/^topBg[A-Z]/.test(k)) { delete s[k]; changed = true; }
+    }
+    return changed;
+  }
+
+  /**
+   * 每天最多创建一份自动备份快照（保留最近 BACKUP_KEEP 份，默认在 Documents/IceDayBackups）。
+   * 同一天已存在快照就直接跳过；没有有效作品库（新用户/空库）时不创建。
+   */
+  _snapshotDaily() {
+    const day = dataBackup.dayStamp(new Date());
+    if (this._snapshotDay === day) return;
     try {
-      raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')) || {};
-      if (typeof raw !== 'object' || Array.isArray(raw)) raw = {};
-    } catch (_) { raw = {}; }
+      const root = dataBackup.backupRoot();
+      if (dataBackup.hasSnapshotOn(day, root)) { this._snapshotDay = day; return; }
+      const dir = dataBackup.createSnapshot({ libraryFile: DATA_FILE, userFile: USER_FILE, root, keep: BACKUP_KEEP });
+      if (dir) {
+        this._snapshotDay = day;
+        console.log(`[IceDay] 已创建自动备份：${dir}`);
+      }
+    } catch (e) { console.warn('[IceDay] 自动备份失败：' + e.message); }
+  }
+
+  /**
+   * 数据文件损坏时的自动恢复：先备份损坏文件（.corrupt-*.bak），
+   * 再从最近一份有效自动备份复制回正式路径；无可用备份/恢复失败返回 null（绝不静默覆盖）。
+   */
+  _recoverFileFromBackup(file, fileName, validate) {
+    try {
+      if (fs.existsSync(file)) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        try { fs.copyFileSync(file, `${file}.corrupt-${stamp}.bak`); } catch (_) {}
+      }
+    } catch (_) {}
+    const snap = dataBackup.latestValidSnapshot({ fileName, validate, root: dataBackup.backupRoot() });
+    if (!snap) return null;
+    try {
+      const tmp = `${file}.restore.${process.pid}`;
+      fs.copyFileSync(snap.file, tmp);
+      if (!verifyJsonFile(tmp, validate)) throw new Error('备份内容校验失败');
+      renameWithRetry(tmp, file);
+      console.warn(`[IceDay] ${fileName} 损坏，已从自动备份恢复：${snap.name}/${fileName}（损坏文件已另存为 .corrupt-*.bak）`);
+      return snap.value;
+    } catch (e) {
+      console.warn(`[IceDay] 从自动备份恢复 ${fileName} 失败：${e.message}`);
+      try { fs.unlinkSync(`${file}.restore.${process.pid}`); } catch (_) {}
+      return null;
+    }
+  }
+
+  load() {
+    let raw = null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed;
+    } catch (_) { raw = null; }
+    // 文件不存在（全新库）按空库；存在但解析失败或缺少 comics 数组时，从最近一份有效自动备份恢复。
+    if (fs.existsSync(DATA_FILE) && (!raw || !Array.isArray(raw.comics))) {
+      const recovered = this._recoverFileFromBackup(DATA_FILE, 'library.json',
+        v => !!v && typeof v === 'object' && !Array.isArray(v) && Array.isArray(v.comics));
+      if (recovered) raw = recovered;
+    }
+    if (!raw) raw = {};
     // 用户数据：优先读 data/user.json；没有时从旧 library.json 的字段迁移（首次启动自动拆分）。
     let user = null;
     if (fs.existsSync(USER_FILE)) {
       try {
         const u = JSON.parse(fs.readFileSync(USER_FILE, 'utf8'));
         if (u && typeof u === 'object' && !Array.isArray(u)) user = u;
+        else throw new Error('内容不是 JSON 对象');
       } catch (e) {
-        // user.json 损坏：先备份损坏文件，绝不静默覆盖；若旧 library.json 还有用户字段则回退迁移。
-        try { fs.copyFileSync(USER_FILE, USER_FILE + '.corrupt-' + Date.now() + '.bak'); } catch (_) {}
-        console.warn('[IceDay] user.json 解析失败，已备份损坏文件：' + e.message);
+        // user.json 损坏：先备份损坏文件并尝试从最近自动备份恢复；绝不静默覆盖。
+        console.warn('[IceDay] user.json 解析失败：' + e.message);
+        user = this._recoverFileFromBackup(USER_FILE, 'user.json',
+          v => !!v && typeof v === 'object' && !Array.isArray(v));
+        if (!user) console.warn('[IceDay] user.json 没有可用的自动备份，损坏文件已另存为 .corrupt-*.bak');
       }
     }
     const hasLegacy = USER_TOP_KEYS.some(k => k in raw) ||
@@ -492,29 +632,30 @@ class Store {
     }
   }
 
-  /** 原子写 data/user.json（tmp + 重命名，Windows 占用时短暂重试）。 */
+  /** 原子写 data/user.json（tmp + fsync + 回读 JSON 校验 + 重命名，Windows 占用时短暂重试）。 */
   _writeUserFile(user) {
     const tmp = USER_FILE + '.tmp.' + process.pid;
     const json = JSON.stringify(user);
+    const valid = v => !!v && typeof v === 'object' && !Array.isArray(v);
     try {
-      fs.writeFileSync(tmp, json, 'utf8');
-      let lastErr = null;
-      for (let i = 0; i < 8; i++) {
-        try {
-          fs.renameSync(tmp, USER_FILE);
-          return true;
-        } catch (e) {
-          lastErr = e;
-          if (!['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'EAGAIN'].includes(e.code)) throw e;
-          const until = Date.now() + 40;
-          while (Date.now() < until) { /* 同步等待 */ }
-        }
-      }
-      fs.writeFileSync(USER_FILE, json, 'utf8');
-      try { fs.unlinkSync(tmp); } catch (_) {}
-      console.warn(`[IceDay] 保存回退：user.json rename 持续失败（${lastErr && lastErr.code}），已直接覆盖写入`);
+      writeDurableSync(tmp, json);
+      if (!verifyJsonFile(tmp, valid)) throw new Error('写入后回读校验失败');
+      renameWithRetry(tmp, USER_FILE);
       return true;
     } catch (e) {
+      if (e && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'EAGAIN'].includes(e.code)) {
+        // rename 持续被占用：回退直接覆盖写入（同样 fsync + 校验）。
+        try {
+          writeDurableSync(USER_FILE, json);
+          if (!verifyJsonFile(USER_FILE, valid)) throw new Error('回退写入校验失败');
+          try { fs.unlinkSync(tmp); } catch (_) {}
+          console.warn(`[IceDay] 保存回退：user.json rename 持续失败（${e.code}），已直接覆盖写入`);
+          return true;
+        } catch (e2) {
+          console.error(`[IceDay] 保存用户数据失败：${e2.message}；最新数据已保留在 ${path.basename(tmp)}`);
+          return false;
+        }
+      }
       console.error(`[IceDay] 保存用户数据失败：${e.message}；最新数据已保留在 ${path.basename(tmp)}`);
       return false;
     }
@@ -525,6 +666,8 @@ class Store {
     if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
     this._dirty = false;
     this._rev++;
+    // 跨天后第一次写盘前先补一份当日自动备份（软件长期不关时靠这里）。
+    this._snapshotDaily();
     // 拆成两份：先写用户数据（user.json），再写作品库（library.json，不含任何用户字段）。
     // 顺序保证中途失败时最坏只是作品库偏旧，用户数据绝不丢。
     const { lib, user } = splitForDisk(this.data);
@@ -534,29 +677,33 @@ class Store {
     // JSON 是程序数据而非人工排版文档：紧凑写盘不改变任何值，能省下约四分之一体积，
     // 也减少每次保存时的字符串分配与磁盘写入。旧文件会在下一次正常保存时自动转为紧凑格式。
     const json = JSON.stringify(lib);
-    fs.writeFileSync(tmp, json, 'utf8');
-    // Windows 上目标文件被杀毒/索引/另一实例短时占用时 rename 会 EPERM/EACCES：短暂重试。
-    let lastErr = null;
-    for (let i = 0; i < 8; i++) {
-      try {
-        fs.renameSync(tmp, DATA_FILE);
-        return true;
-      } catch (e) {
-        lastErr = e;
-        if (!['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'EAGAIN'].includes(e.code)) throw e;
-        const until = Date.now() + 40;
-        while (Date.now() < until) { /* 同步等待，save 本就是同步写盘 */ }
-      }
-    }
-    // 仍被占用：直接覆盖目标文件；成功就清掉 tmp。这是极端回退，正常路径永远走 rename。
+    const libCount = Array.isArray(lib.comics) ? lib.comics.length : 0;
+    const valid = v => !!v && typeof v === 'object' && !Array.isArray(v)
+      && Array.isArray(v.comics) && v.comics.length === libCount;
     try {
-      fs.writeFileSync(DATA_FILE, json, 'utf8');
-      try { fs.unlinkSync(tmp); } catch (_) {}
-      console.warn(`[IceDay] 保存回退：rename 持续失败（${lastErr && lastErr.code}），已直接覆盖写入 library.json`);
+      writeDurableSync(tmp, json);
+      // 写入后回读校验：JSON 无效或作品数对不上时绝不 rename 覆盖原文件。
+      if (!verifyJsonFile(tmp, valid)) throw new Error('写入后回读校验失败（JSON 无效或作品数不一致）');
+      renameWithRetry(tmp, DATA_FILE);
       return true;
     } catch (e) {
-      // 绝不因写盘失败让主进程崩掉；最新数据完整保留在 tmp，下次启动 recoverTmp() 会自动恢复。
-      console.error(`[IceDay] 保存失败：${e.message}；最新数据已保留在 ${path.basename(tmp)}，下次启动会自动恢复`);
+      if (e && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'EAGAIN'].includes(e.code)) {
+        // 仍被占用：直接覆盖目标文件；成功就清掉 tmp。这是极端回退，正常路径永远走 rename。
+        try {
+          writeDurableSync(DATA_FILE, json);
+          if (!verifyJsonFile(DATA_FILE, valid)) throw new Error('回退写入校验失败');
+          try { fs.unlinkSync(tmp); } catch (_) {}
+          console.warn(`[IceDay] 保存回退：rename 持续失败（${e.code}），已直接覆盖写入 library.json`);
+          return true;
+        } catch (e2) {
+          // 绝不因写盘失败让主进程崩掉；最新数据完整保留在 tmp，下次启动 recoverTmp() 会自动恢复。
+          console.error(`[IceDay] 保存失败：${e2.message}；最新数据已保留在 ${path.basename(tmp)}，下次启动会自动恢复`);
+          return false;
+        }
+      }
+      // 校验失败或其它写盘错误：原数据文件未被改动，最新数据仍在内存中。
+      console.error(`[IceDay] 保存失败：${e.message}；原数据文件未改动`);
+      try { fs.unlinkSync(tmp); } catch (_) {}
       return false;
     }
   }
@@ -793,8 +940,10 @@ class Store {
   /** 把一组标签按别名解析 + 规范化 key 去重（保序、保留首个规范写法）。 */
   canonicalizeList(field, list) {
     if (!Array.isArray(list)) return [];
+    // 作者标签：先拆分「社团(作者)」复合写法（author-tags.js 唯一规则），再走别名/去重。
+    const source = field === 'authors' ? normalizeAuthorTags(list, 10) : list;
     const out = [], seen = new Set();
-    for (const raw of list) {
+    for (const raw of source) {
       const name = String(this.resolveAlias(field, raw) ?? '').trim();
       if (!name) continue;
       const key = tagKey(name) || name.toLowerCase();
@@ -1330,10 +1479,7 @@ class Store {
     // 1) 删除合集本身：先解放其成员。
     for (const c of this.data.comics) {
       if (!c.isBundle || !set.has(String(c.id))) continue;
-      for (const id of (Array.isArray(c.bundleIds) ? c.bundleIds : [])) {
-        const m = this.comic(id);
-        if (m && m.inBundleId === c.id) { delete m.inBundleId; changed = true; }
-      }
+      if (detachByIds(this, c.bundleIds, c.id)) changed = true;
     }
     // 2) 删除普通作品：从各合集分册里摘掉。
     for (const c of this.data.comics) {
@@ -1344,7 +1490,7 @@ class Store {
       changed = true;
       // 只剩 0/1 部时合集失去意义，直接解散，剩余那部也回到书库。
       if (next.length < 2) {
-        for (const id of next) { const m = this.comic(id); if (m && m.inBundleId === c.id) delete m.inBundleId; }
+        detachByIds(this, next, c.id);
         this.data.comics = this.data.comics.filter(x => x.id !== c.id);
       }
     }

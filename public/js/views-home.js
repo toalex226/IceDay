@@ -118,9 +118,6 @@ async function rerollHomeRandom() {
     if (content) content.scrollTop = keep;
   }
 }
-function isDupFolder() {
-  return state.view === 'folder' && !!(state.boot?.folders || []).find(f => f.isDuplicates && f.path === state.folderPath);
-}
 function isFailedFolder() {
   // 失败库是左栏的虚拟分类，不是磁盘上的书库；作品文件仍在原书库。
   return state.view === 'failed';
@@ -169,31 +166,6 @@ function viewGrid() {
           ? '<div class="hint" style="margin:0 0 10px">含抓取失败作品，文件仍在原书库。</div>' : '';
   const actions = failed ? '<span class="spacer"></span><button class="btn small" id="failedRetryAll" title="只重抓失败库里的这一批作品，不会抓全库；建议先在设置里换好站点地址">重抓失败作品</button><button class="btn small" id="failedListBtn">打开失败名单</button>' : '';
   return `<div class="page-head"><h1>${esc(titles[state.view] || '')}</h1><span class="sub">${esc(sub.join(' · '))}</span>${actions}</div>${tip}${body}${pager()}`;
-}
-/** 检视库卡片：显示重复理由与正主，提供并排对比与移回原书库。 */
-function dupCard(c) {
-  const cover = c.coverUrl ? `<img loading="lazy" src="${c.coverUrl}" alt="">` : '<div class="ph">无封面</div>';
-  const keeper = state.dupInfo?.get?.(c.id);
-  // 正主已失联/不存在：这份是唯一实体，不是待判重的重复，去掉「对比」按钮。
-  const keeperGone = !keeper || keeper.exists === false;
-  const compareBtn = keeperGone ? '' : `<button class="card-detail" data-dupcompare="${c.id}">对比</button>`;
-  // 同名但其实是「第一部/第二部」不同分册：把这份与正主合成合集（需在比对弹窗确认）
-  const bundleBtn = keeperGone ? '' : `<button class="card-bundle" data-dupbundle="${c.id}" title="与正主做成合集（不同分册）">合</button>`;
-  const sub = keeperGone
-    ? '<span class="dup-only">正主已失联 · 唯一实体，可移回或删除</span>'
-    : `${c.duplicateReason ? '判重：' + esc(c.duplicateReason) : ''}${keeper?.title ? ' · 正主：' + esc(keeper.title) : ''}`;
-  // 顶部「选择」在检视库走专用 dup 选择模式：卡片进入勾选态，批量操作走 /api/duplicates/restore 与 delete。
-  const sel = state.selectMode && state.selectKind === 'dup';
-  const controls = sel
-    ? `<span class="select-dot ${state.selected.has(c.id) ? 'on' : ''}"></span>`
-    : `${compareBtn}${bundleBtn}
-      <button class="dup-del" data-dupdelete="${c.id}" title="删除这份（有实体移入回收站可还原，无实体只清记录）">×</button>
-      <button class="card-del" data-duprestore="${c.id}" title="移回原书库">↩</button>`;
-  return `<div class="card dup-card ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''}" ${sel ? `data-sel="${esc(c.id)}"` : ''}>
-    <div class="card-cover">${cover}${controls}</div>
-    <div class="card-title" title="${esc(c.title)}">${esc(c.title)}</div>
-    <div class="card-sub" title="${esc(keeper?.title || '')}">${sub}</div>
-  </div>`;
 }
 /** 失败库卡片：显示失败原因，提供详情与放回原书库；选择模式下换成勾选圈。 */
 function failedCard(c) {

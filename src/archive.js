@@ -22,21 +22,6 @@ function safeFolderName(s) {
   return out;
 }
 
-function uniqueDest(base) {
-  let dest = base, i = 2;
-  while (fs.existsSync(dest)) { dest = base + ' (' + i + ')'; i++; }
-  return dest;
-}
-
-function moveFolder(src, dest) {
-  try { fs.renameSync(src, dest); }
-  catch (e) {
-    if (!['EXDEV', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-    fs.cpSync(src, dest, { recursive: true });
-    fs.rmSync(src, { recursive: true, force: true });
-  }
-}
-
 /** 从压缩包名取禁漫号：支持 1 / 123456 / JM123456 / 作品名_123456。 */
 function archiveCode(fileName) {
   const name = String(fileName || '').replace(ARCHIVE_RE, '');
@@ -153,4 +138,4 @@ function findComicFolder(root) {
   return '';
 }
 
-module.exports = { ARCHIVE_RE, safeFolderName, uniqueDest, moveFolder, archiveCode, listArchives, extractArchive, findComicFolder, tools };
+module.exports = { ARCHIVE_RE, safeFolderName, archiveCode, listArchives, extractArchive, findComicFolder, tools };

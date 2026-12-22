@@ -24,6 +24,9 @@ const { thumbPath, THUMBS_DIR, thumbFresh, writeThumbMeta } = require('./thumbs'
 const readerPages = require('./reader-pages');
 const { applyProxy, detectSystemProxy, detectProxyAuto, normalize: normalizeProxy, probe: probeProxy } = require('./proxy');
 const archive = require('./archive');
+const folderNaming = require('./folder-naming');
+const { uniqueDest, moveFolderSync } = require('./fsmove');
+const { attachByIds, detachByIds } = require('./bundles');
 const forward = require('./forward');
 const pluginManager = require('./plugin-manager');
 
@@ -136,16 +139,14 @@ function publicSettings() {
 }
 
 /**
- * 背景分为内容区 / 左侧导航 / 顶栏三个独立区域。
+ * 背景分为内容区 / 左侧导航两个独立区域。
  * 图片固定存在 data/ 下，文件名只由后端生成；区域参数不在白名单时一律按内容区处理。
  */
 const BG_AREAS = {
   content: { mode: 'appBgMode', color: 'appBgColor', image: 'appBgImage', fit: 'appBgFit', pos: 'appBgPos',
     edge: 'appBgEdge', edgeColor: 'appBgEdgeColor', edgeBlur: 'appBgEdgeBlur', file: 'app-background', fallback: '#f4f6fa' },
   nav: { mode: 'navBgMode', color: 'navBgColor', image: 'navBgImage', fit: 'navBgFit', pos: 'navBgPos',
-    edge: 'navBgEdge', edgeColor: 'navBgEdgeColor', edgeBlur: 'navBgEdgeBlur', file: 'nav-background', fallback: '#edf0f6' },
-  top: { mode: 'topBgMode', color: 'topBgColor', image: 'topBgImage', fit: 'topBgFit', pos: 'topBgPos',
-    edge: 'topBgEdge', edgeColor: 'topBgEdgeColor', edgeBlur: 'topBgEdgeBlur', file: 'top-background', fallback: '#ffffff' }
+    edge: 'navBgEdge', edgeColor: 'navBgEdgeColor', edgeBlur: 'navBgEdgeBlur', file: 'nav-background', fallback: '#edf0f6' }
 };
 /** 背景图片适配方式与对齐位置白名单；不在白名单的值一律回退到 cover / center。 */
 const BG_FITS = new Set(['cover', 'contain', 'fill', 'tile']);
@@ -405,35 +406,30 @@ function displayTitleOf(title, code, authors, options = {}) {
   return t;
 }
 
-/** 用户约定的入库命名：作品名_禁漫号；已有后缀时不重复追加。 */
+/** 用户约定的入库命名：完整原标题_禁漫号；规则唯一实现在 folder-naming.js。 */
 function titledFolderName(title, code) {
-  const t = String(title || '').trim();
-  const c = String(code || '').trim();
-  if (!t) return archive.safeFolderName(c);
-  if (!c || t.endsWith('_' + c)) return archive.safeFolderName(t);
-  // 留足编号后缀的位置，避免安全化后超过 Windows 常用 120 字文件夹名限制。
-  const base = t.length > 110 ? t.slice(0, 110).trim() : t;
-  return archive.safeFolderName(base + '_' + c);
+  return folderNaming.folderNameOf(title, code);
 }
 
 /**
- * 抓取成功后把本地文件夹重命名为「作品名_禁漫号」（用户要求：抓到的必正确，可覆盖原命名）。
+ * 抓取成功后把本地文件夹重命名为「完整原标题_禁漫号」
+ * （用户要求：整个原标题原样保留，包含括号标签；降噪只用于界面显示名）。
  * 只改磁盘目录名与该 comic 的派生字段，id 保持不变（书签/合集/书评都按 id 引用）。
  * 改名失败只记日志、不影响已经抓取成功的元数据。
  */
-function renameComicFolderToTitle(c, title) {
-  const name = titledFolderName(title, c.code);
+function renameComicFolderToTitle(c, originalTitle) {
+  const name = titledFolderName(originalTitle, c.code);
   // 合集成员也要能改名：合集记录按 id 引用成员，磁盘目录改名不会打断引用。
   // 之前跳过 inBundleId 的作品，导致误编成 1496/1497 的压缩包作品永远停在纯数字目录名。
   if (!name || !c.path || c.lost || isReservedAppPath(c.path)) return false;
   const cur = path.basename(c.path);
   if (cur === name) return false; // 已经是作品名，不动
   if (!fs.existsSync(c.path) || !fs.statSync(c.path).isDirectory()) return false;
-  const dest = archive.uniqueDest(path.join(path.dirname(c.path), name));
+  const dest = uniqueDest(path.join(path.dirname(c.path), name));
   if (dest === c.path) return false;
   const oldCover = c.cover || '';
   try {
-    archive.moveFolder(c.path, dest);
+    moveFolderSync(c.path, dest);
     const { pages, chapters } = collectPages(dest);
     c.path = dest; c.folderPath = dest; c.folderName = path.basename(dest);
     // folderRoot 不变（同一父目录），id 不变（引用稳定性）。
@@ -454,11 +450,11 @@ function renameComicFolderToTitle(c, title) {
 }
 
 /**
- * 抓取成功后的统一改名入口：目录名固定为「作品全名_禁漫号」。
- * 标题先经 displayTitleOf 清洗（站点名不采信、剥掉末尾重复的禁漫号），再交给
- * renameComicFolderToTitle 落地；单部抓取、批量待抓取/失败库/全库重抓、添加书库自动抓取
- * 与压缩包导入都走这一处，保证同一部作品从不同入口抓到后得到同一个目录名。
- * 没有禁漫号或标题无效时不改名（避免生成不带编号或错误命名的目录）。
+ * 抓取成功后的统一改名入口（所有抓取/刷新/添加入口都走这里）：
+ *  - 本地文件夹名 = 「完整原标题_禁漫号」：直接取站点完整原标题（不降噪），
+ *    交 folder-naming.js#folderNameOf 落地；
+ *  - 界面显示标题 = displayTitleOf() 降噪后的作品名（按作者段排除作者/社团块）；
+ *  - 没有禁漫号或没有原标题时不改名；显示名拿不准时保留原标题显示，但文件夹仍按完整原标题命名。
  * 合集本体跳过；改名失败只记日志并返回 renamed:false，不影响已抓取的元数据。
  */
 function renameComicFolderForFetched(c, remote) {
@@ -468,10 +464,11 @@ function renameComicFolderForFetched(c, remote) {
   const code = String(c.code || meta.code || '').trim();
   if (!code) return res;
   const authors = meta.authors || c.authors || [];
-  const name = displayTitleOf(meta.title || c.title, code, authors, { strict: true });
+  const originalTitle = folderNaming.originalTitleOf(meta.title || c.title || '');
+  const name = displayTitleOf(originalTitle, code, authors, { strict: true });
   res.name = name;
-  if (!name) return res;
-  res.renamed = renameComicFolderToTitle(c, name);
+  if (!originalTitle) return res;
+  res.renamed = renameComicFolderToTitle(c, originalTitle);
   res.folderName = c.folderName || res.folderName;
   return res;
 }
@@ -542,15 +539,16 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
       }
     }
 
-    // 目标文件夹名：抓到用「作品名_禁漫号」（必正确，可覆盖原名）；抓不到沿用压缩包名。
-    // 标题与代码都按站点最终结果清洗（站点可能把旧编号跳到新编号），与其它抓取入口同一口径。
+    // 目标文件夹名：抓到用「完整原标题_禁漫号」（整个原标题原样保留，降噪只用于界面显示名）；
+    // 抓不到沿用压缩包名。标题与代码都按站点最终结果清洗（站点可能把旧编号跳到新编号）。
     const siteCode = (remote && remote.code) || a.code;
-    const fetchedTitle = remote && remote.title ? displayTitleOf(remote.title, siteCode, remote.authors, { strict: true }) : '';
-    const folderName = fetchedTitle
-      ? titledFolderName(fetchedTitle, siteCode)
+    const originalTitle = remote && remote.title ? folderNaming.originalTitleOf(remote.title) : '';
+    const fetchedDisplayTitle = remote && remote.title ? displayTitleOf(remote.title, siteCode, remote.authors, { strict: true }) : '';
+    const folderName = originalTitle
+      ? titledFolderName(originalTitle, siteCode)
       : archive.safeFolderName(path.basename(a.name).replace(archive.ARCHIVE_RE, '')) || a.name.replace(archive.ARCHIVE_RE, '');
-    const dest = archive.uniqueDest(path.join(a.dir, folderName));
-    archive.moveFolder(comicRoot, dest);
+    const dest = uniqueDest(path.join(a.dir, folderName));
+    moveFolderSync(comicRoot, dest);
     result.folder = dest;
 
     // 用解压后的真实文件夹构造入库记录（章节、页数、封面都来自磁盘事实）。
@@ -579,7 +577,7 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
       const initialTitle = comic.title;
       applyFetched(comic, remote, 'online', { replaceLists: true });
       // 严格命名：只有解析出可信作品名才写回显示标题；拿不准就保留解压时的原名（宁可少命名，不要错命名）。
-      comic.title = fetchedTitle || initialTitle || folderName;
+      comic.title = fetchedDisplayTitle || initialTitle || folderName;
       if (remote.publishDate) comic.publishDate = remote.publishDate;
       if (remote.code) comic.code = remote.code;
       comic.metaFetchedAt = nowISO();
@@ -790,21 +788,6 @@ function folderStats(root) {
   return out;
 }
 
-function moveFolderOnDisk(src, dest) {
-  try { fs.renameSync(src, dest); }
-  catch (e) {
-    if (!['EXDEV', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-    fs.cpSync(src, dest, { recursive: true });
-    fs.rmSync(src, { recursive: true, force: true });
-  }
-}
-
-function uniqueFolderDest(base) {
-  let dest = base, i = 2;
-  while (fs.existsSync(dest)) { dest = base + ' (' + i + ')'; i++; }
-  return dest;
-}
-
 /** 阅读历史按页保留：每页固定 64 本、最多 3 页（192 本）。前后端同规则。 */
 const HISTORY_PAGE_SIZE = 64;
 const HISTORY_MAX_PAGES = 3;
@@ -981,10 +964,7 @@ function createBundle(body) {
   };
   store.data.comics.push(bundle);
   // 合集内的作品视作一部作品：成员标记为已处理，不再参与重复判重（解散后也保留该结论）。
-  for (const id of ids) {
-    const m = store.comic(id);
-    if (m) { m.inBundleId = bundle.id; m.duplicateHandled = true; }
-  }
+  attachByIds(store, ids, bundle.id);
   snapshotBundleMeta(bundle); // 标签/作者/登场人物/作品 = 成员并集
   const released = releaseFailedMembers(ids);
   store.save();
@@ -996,17 +976,14 @@ function editBundle(bundle, body) {
   if (!title) throw new Error('合集名称不能为空');
   if (title.length > 120) throw new Error('合集名称不能超过 120 个字符');
   const oldIds = [...(bundle.bundleIds || [])];
-  for (const id of oldIds) { const m = store.comic(id); if (m && m.inBundleId === bundle.id) delete m.inBundleId; }
+  detachByIds(store, oldIds, bundle.id);
   bundle.bundleIds = ids;
   bundle.title = title;
   const first = store.comic(ids[0]);
   bundle.cover = first?.cover || '';
   bundle.pageCount = ids.reduce((n, id) => n + (store.comic(id)?.pageCount || 0), 0);
   // 加入合集的成员同样视为已处理（不再被重复检测反复列出）。
-  for (const id of ids) {
-    const m = store.comic(id);
-    if (m) { m.inBundleId = bundle.id; m.duplicateHandled = true; }
-  }
+  attachByIds(store, ids, bundle.id);
   snapshotBundleMeta(bundle); // 成员变动后同步标签并集
   const released = releaseFailedMembers(ids);
   store.save();
@@ -1014,7 +991,7 @@ function editBundle(bundle, body) {
 }
 function dissolveBundle(bundle) {
   const ids = [...(bundle.bundleIds || [])];
-  for (const id of ids) { const m = store.comic(id); if (m && m.inBundleId === bundle.id) delete m.inBundleId; }
+  detachByIds(store, ids, bundle.id);
   store.removeComic(bundle.id);
   // removeComic 会 save 一次，这里成员标记在其之前已改好，落盘即生效。
   return ids.length;
@@ -1527,7 +1504,6 @@ module.exports = {
   migrateLegacyBg,
   migrateWindowSize,
   moveDuplicates,
-  moveFolderOnDisk,
   normCode,
   normSearch,
   normalizeHarmonyPass,
@@ -1584,7 +1560,6 @@ module.exports = {
   thumbPath,
   titledFolderName,
   uniq,
-  uniqueFolderDest,
   validateBundleIds,
   visibleCache,
   visibleComics,

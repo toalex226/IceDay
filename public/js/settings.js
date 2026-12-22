@@ -506,7 +506,7 @@ const SETTINGS_CAT_NAMES = { security: '安全设置', personal: '个性化设�
 /** Windows 设置式入口行元数据：卡片 id → [图标 SVG 内容, 一句简介]。
  *  只在「设置分组入口列表」用图标 + 实心标题 + 浅色简介展示；无记录的插件卡片只显示标题。 */
 const SET_CARD_META = {
-  setAppBg: ['<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/>', '内容区、导航栏与顶栏的背景图'],
+  setAppBg: ['<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/>', '内容区与导航栏的背景图'],
   setBgHistory: ['<path d="M3 12a9 9 0 109-9 9 9 0 00-6.4 2.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>', '用过的背景记录，随时切回去'],
   setNavText: ['<path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/>', '左侧导航栏的文字颜色'],
   setNavSection: ['<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>', '导航栏常驻、收纳还是悬停展开'],
@@ -717,7 +717,6 @@ function viewSettings() {
   <section class="set-card" id="setAppBg" data-setcat="personal"><h2>软件背景</h2>
     ${appBgAreaHtml('content', '内容区', '作品列表与详情页')}
     ${appBgAreaHtml('nav', '左侧导航栏', '书库与标签入口')}
-    ${appBgAreaHtml('top', '顶部栏', '搜索框与工具栏')}
   </section>
   <section class="set-card" id="setBgHistory" data-setcat="personal"><h2>历史背景</h2>
     <div class="appbg-history" id="bgHistoryBox">${bgHistoryHtml()}</div>
@@ -806,9 +805,9 @@ function viewSettings() {
       <span class="hint" id="ignMsg" style="margin:0"></span></div>
   </section>
   <section class="set-card" id="setMerge" data-setcat="tags"><h2>合并标签</h2>
-    <div class="hint" style="margin:0 0 10px">把写法相近或同义的标签统一成一个：先选<b>主标签</b>（保留），再在右侧多选<b>副标签</b>合并进去。合并会改写全库作品并登记别名，之后搜索旧写法也会关联到主标签；<b>作者标签不参与合并</b>，作者关系请到「相似标签」维护。</div>
+    <div class="hint" style="margin:0 0 10px">把写法相近或同义的标签统一成一个：先选<b>主标签</b>（保留），再在右侧多选<b>副标签</b>合并进去。合并会改写全库作品并登记别名，之后搜索旧写法也会关联到主标签；<b>作者标签不参与合并</b>：社团名与作者名是彼此独立的作者标签，抓取或填写「社团(作者)」时会自动拆成两个标签。</div>
     <div class="tag-pick-types" id="mergeTypes"></div>
-    <div class="merge-blocked" id="mergeBlocked" hidden>作者标签不支持合并：同一作者常有社团名、笔名等多个写法，合并会改写作品作者字段。作者关系请到「相似标签」里维护搜索等同；下方仍可解除以前合并过的作者别名。</div>
+    <div class="merge-blocked" id="mergeBlocked" hidden>作者标签不支持合并：社团名与作者名是彼此独立的作者标签，合并会改写作品作者字段；抓取或填写「社团(作者)」时会自动拆成两个独立标签。下方仍可解除以前合并过的作者别名。</div>
     <div class="merge-board" id="mergeBoard">
       <div class="merge-col">
         <div class="merge-col-title">主标签（保留）</div>
@@ -831,7 +830,7 @@ function viewSettings() {
     </div>
   </section>
   <section class="set-card" id="setSimilar" data-setcat="tags"><h2>相似标签</h2>
-    <div class="hint" style="margin:0 0 10px">等效关系只影响搜索：搜同一组里任一名字，都会同时命中只标了另一个名字的作品；<b>不会合并、不会改写</b>作品标签。目前由作者双名字规则自动登记，暂不支持手动新增；解除只删关系，不会回退已经补进作品的标签。</div>
+    <div class="hint" style="margin:0 0 10px">等效关系只影响搜索：搜同一组里任一名字，都会同时命中只标了另一个名字的作品；<b>不会合并、不会改写</b>作品标签。暂不支持手动新增；解除只删关系，不会改写作品标签。</div>
     <div class="tag-pick-types" id="simTypes"></div>
     <div class="form-row" style="margin-top:10px"><label>搜索</label><input type="text" id="simSearch" placeholder="输入名字筛选，例如 うさぎなごむ"></div>
     <div class="hint" id="simHint" style="margin:0">当前类型共 <b id="simTotal">0</b> 组。</div>

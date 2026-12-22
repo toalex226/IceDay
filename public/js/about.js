@@ -33,13 +33,13 @@ function versionPageHtml() {
     </div>
     <div class="ver-rows">
       <button type="button" class="ver-row" id="verFeatures">
-        <span class="set-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
-        <span class="set-row-text"><span class="set-row-title">功能介绍</span><small class="set-row-desc">各版本的更新记录与功能说明</small></span>
+        <span class="ver-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
+        <span class="ver-row-text"><span class="ver-row-title">功能介绍</span><small class="ver-row-desc">各版本的更新记录与功能说明</small></span>
         <svg class="ver-row-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
       </button>
       <button type="button" class="ver-row" id="verUpdate">
-        <span class="set-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
-        <span class="set-row-text"><span class="set-row-title">版本更新</span><small class="set-row-desc">检查 GitHub 上是否有新版本</small></span>
+        <span class="ver-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
+        <span class="ver-row-text"><span class="ver-row-title">版本更新</span><small class="ver-row-desc">检查 GitHub 上是否有新版本</small></span>
         <svg class="ver-row-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
       </button>
     </div>

@@ -2,6 +2,7 @@
 
 const { uniq, nowISO } = require('./util');
 const { pickTitleFromName, repairTitle, stripLeadingIndexNumber } = require('./scanner');
+const { fillAuthorsFromTitle } = require('./author-tags');
 
 // Electron 下用 Chromium 网络栈（自动带系统代理与会话 Cookie），普通 Node 回退内置 fetch。
 // 站点被 Cloudflare 这类反爬挡在门口（403 / 验证页）时，再借用户已通过验证的浏览器抓一次。
@@ -110,18 +111,28 @@ const SITE_NAME_RE = /^(?:禁漫天堂|禁漫|jmcomic\d*|18comic(?:\.(?:vip|club
 /** 页面导航 / 按钮之类的 UI 文案，不是作品名。 */
 const UI_TEXT_RE = /^(?:登录|登入|註冊|注册|首页|首頁|主页|主頁|搜索|搜尋|目錄|目录|分類|分类|標籤|标签|排行|最新|更新|留言|評論|评论|收藏|喜欢|喜歡|下載|下载|返回|上一頁|下一頁|上一页|下一页|更多|全部|原创|原創)$/;
 
-/** 归一化标题文本：去空白、去「- 禁漫天堂」这类站点前后缀。 */
-function cleanTitle(raw) {
+/** 归一化站点标题原文：去空白、去「- 禁漫天堂」这类站点前后缀；保留括号标签等完整原标题。 */
+function normalizeSiteTitle(raw) {
   let t = decodeEntities(String(raw || '')).replace(/\s+/g, ' ').trim();
   if (!t) return '';
-  // 页面上抓到的标题若也是「(标签) 作品名 (标签) 禁漫号」格式，按与文件夹名相同的规则取中间作品名。
-  const picked = pickTitleFromName(t, '');
-  if (picked && picked !== t && /[\[\]【】()（）]/.test(t)) t = picked;
   const SEP = '\\s*[-–—|｜·•_/]\\s*';
   const SITE = '(?:禁漫天堂|禁漫|jmcomic\\d*|18comic(?:\\.[a-z]+)*|18comicvip|紳士漫畫|绅士漫画|nhentai)';
   t = t.replace(new RegExp(SEP + SITE + '\\s*$', 'i'), '').trim();
   t = t.replace(new RegExp('^\\s*' + SITE + SEP, 'i'), '').trim();
   return t.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 展示用标题归一：站点标题若是「(标签) 作品名 (标签) 禁漫号」格式，
+ * 按与文件夹名相同的规则取中间作品名（用于章节标题等展示字段）。
+ * 抓取结果的完整原标题由 normalizeSiteTitle / pickTitle 保留，界面标题另经 applyMetadata 降噪。
+ */
+function cleanTitle(raw) {
+  let t = normalizeSiteTitle(raw);
+  if (!t) return '';
+  const picked = pickTitleFromName(t, '');
+  if (picked && picked !== t && /[\[\]【】()（）]/.test(t)) t = picked;
+  return t;
 }
 
 /** 是否只是站点名 / UI 文案，不能当作作品名。 */
@@ -192,7 +203,9 @@ function pickTitle(html, options = {}) {
   // 4) 元信息与 <title>
   if (!options.metaFirst) metaCands();
   for (const c of cands) {
-    const t = cleanTitle(c);
+    // 保留完整原标题（含括号标签）：界面显示名在 applyMetadata/cleanFetchedTitle 里按作者段降噪，
+    // 本地文件夹名按「完整原标题_禁漫号」命名，二者不能混成同一个清洗步骤。
+    const t = normalizeSiteTitle(c);
     if (t && !isSiteName(t)) return t;
   }
   return '';
@@ -388,7 +401,7 @@ async function probeChapterPhoto(rawId, base, albumHtml) {
     // 标题 = 站点自己的分集名（含「第2話 Part 2」这种话序+名字，缺话序才补）+ 合集名归属。
     // <title> 在合集里可能所有分话都是首话名，所以分集名只认章节列表 / h1，且不改写名字。
     const full = chapterFullName(label, sortNo, listedIdx >= 0 ? listedIdx + 1 : 0);
-    const baseTitle = album.title || cleanTitle(chapter.albumPart) || '';
+    const baseTitle = cleanTitle(album.title) || cleanTitle(chapter.albumPart) || '';
     if (full && baseTitle && full !== baseTitle) chapter.title = `${full} - ${baseTitle}`;
     else chapter.title = full || baseTitle || chapter.title;
     chapter.tags = uniq([...(chapter.tags || []), ...(album.tags || [])]);
@@ -398,7 +411,7 @@ async function probeChapterPhoto(rawId, base, albumHtml) {
     chapter.description = album.description || '';
     chapter.uploader = album.uploader || '';
     chapter.publishDate = album.publishDate || '';
-    chapter.albumTitle = album.title || '';
+    chapter.albumTitle = baseTitle || album.title || '';
   } else if (label) {
     const full = chapterFullName(label, sortNo, listedIdx >= 0 ? listedIdx + 1 : 0);
     const baseTitle = cleanTitle(chapter.albumPart) || '';
@@ -676,6 +689,7 @@ function applyMetadata(comic, meta, source, options = {}) {
   const lim = { tags: [30, 40], authors: [40, 10], characters: [40, 10], works: [60, 20] };
   // 用户手工删掉的标签/作者/人物/作品不再被自动抓取写回来（各抓取入口都走这里）。
   const excluded = comic.excludedMeta || {};
+  const authorTitles = [comic.folderName, meta.title, comic.title].filter(Boolean);
   for (const key of ['tags', 'authors', 'characters', 'works']) {
     if (!Array.isArray(meta[key])) continue;
     // 抓错页面时标签/作者会被别人的数据污染，写入前再洗一遍（来源可能是插件、手工传入）。
@@ -685,17 +699,25 @@ function applyMetadata(comic, meta, source, options = {}) {
     const bannedKey = x => String(x).trim().toLowerCase();
     const banned = new Set((excluded[key] || []).map(bannedKey));
     if (banned.size) clean = clean.filter(x => !banned.has(bannedKey(x)));
+    // 作者标签：用完整原标题里的 [社团 (作者)] 段把作品已认识其一的另一个独立标签补齐；
+    // 只补缺失项，排除清单里的名字不补回，不登记等效、不把两个名字当同一人。
+    const withAuthorPairs = arr => {
+      if (key !== 'authors') return arr;
+      let next = canonicalTagList('authors', fillAuthorsFromTitle(arr, authorTitles, lim.authors[1]));
+      if (banned.size) next = next.filter(x => !banned.has(bannedKey(x)));
+      return next;
+    };
     if (excluded[key] && excluded[key].length) {
       // 即使本次抓到的全是用户删掉的项，也按空处理，不能靠「洗成空就跳过」把它们带回来。
       const kept = canonicalTagList(key, cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1])
         .filter(x => !banned.has(bannedKey(x))));
-      comic[key] = kept;
+      comic[key] = withAuthorPairs(kept);
       continue;
     }
     // 洗成空说明这次没取到有效值（页面缺少该区块），不要拿空列表把已有数据冲掉。
     if (!clean.length) continue;
-    comic[key] = options.replaceLists ? clean
-      : canonicalTagList(key, cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1]));
+    comic[key] = withAuthorPairs(options.replaceLists ? clean
+      : canonicalTagList(key, cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1])));
   }
   // 分集归属：章节页确认是某个合集的分集时记下合集号、话序与合集名；
   // 抓到的是普通合集/单本时清掉旧分集字段（避免旧数据残留）。
@@ -710,12 +732,6 @@ function applyMetadata(comic, meta, source, options = {}) {
   comic.metaUpdatedAt = nowISO();
   // 成功抓到元数据即解除「移出失败库后被忽略」标记：这部作品已经被用户处理好了。
   delete comic.failedDismissed; delete comic.failedDismissedAt;
-  // 作者别名等效：用抓取到的完整原标题里的 [A (B)] 双名字段 + 本次抓取作者 / 本地作者库，
-  // 命中即把另一个名字补进该作者名下全部作品，并登记搜索等效（仅搜索，不合并折叠）。
-  try {
-    const authorAliases = require('./author-aliases');
-    if (authorAliases && typeof authorAliases.applyAfterFetch === 'function') authorAliases.applyAfterFetch(comic, meta);
-  } catch (e) { console.warn('[IceDay] 作者别名等效处理失败（不影响元数据）', e && e.message); }
   return comic;
 }
 

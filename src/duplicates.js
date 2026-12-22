@@ -8,9 +8,10 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
-const { scanRoot, collectPages, parseFolderName } = require('./scanner');
+const { scanRoot, collectPages, collectPagesAsync, parseFolderName } = require('./scanner');
 const { comicFromEntry } = require('./metadata');
-const { nowISO, idFrom, naturalCompare, isImage, isAppDir, isUnder } = require('./util');
+const { nowISO, idFrom, naturalCompare, isAppDir, isUnder } = require('./util');
+const { uniqueDest, moveFolderAsync } = require('./fsmove');
 
 const DUPLICATES_DIR = path.join(__dirname, '..', 'duplicates');
 const DEL_DIR = path.join(__dirname, '..', 'delete');
@@ -32,65 +33,9 @@ function inDuplicatesDir(p) {
   return !!p && inRoot(p, DUPLICATES_DIR);
 }
 
-function uniqueDest(base) {
-  let dest = base, i = 2;
-  while (fs.existsSync(dest)) { dest = base + ' (' + i + ')'; i++; }
-  return dest;
-}
-
 /** 路径归一：反斜杠/正斜杠、大小写、尾斜杠统一，用来匹配自动合集容器路径。 */
 function normPathKey(p) {
   return String(p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
-/**
- * 移动文件夹（异步版）：同盘 rename，跨盘（如 E: 书库 → 项目 duplicates/）走 fs.promises.cp。
- * HTTP 服务跑在 Electron 主进程里，同步的 cpSync 会把窗口一起卡死；异步 fs 走 libuv 线程池，
- * 复制期间主进程照常处理事件与渲染加载遮罩。cp 失败要清掉半成品目标目录，不留残留。
- */
-async function moveFolderAsync(src, dest) {
-  try {
-    await fs.promises.rename(src, dest);
-  } catch (e) {
-    if (!['EXDEV', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-    try {
-      await fs.promises.cp(src, dest, { recursive: true, force: true });
-    } catch (err) {
-      try { await fs.promises.rm(dest, { recursive: true, force: true }); } catch (_) {}
-      throw err;
-    }
-    await fs.promises.rm(src, { recursive: true, force: true });
-  }
-}
-
-/** collectPages 的异步版本：规则完全一致（同层图片→正篇，否则子目录按自然序分章节），
- *  只是把逐层 readdir 换成 fs.promises，避免大文件夹搬运后同步走盘卡住主进程。 */
-async function collectPagesAsync(dir) {
-  let entries;
-  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
-  catch (_) { return { pages: [], chapters: [] }; }
-  const files = entries.filter(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))
-    .map(e => e.name).sort(naturalCompare);
-  if (files.length) {
-    return {
-      pages: files.map(f => path.join(dir, f)),
-      chapters: [{ name: '正篇', start: 0, count: files.length }]
-    };
-  }
-  const pages = [], chapters = [];
-  const subs = entries.filter(e => e.isDirectory() && !e.name.startsWith('.'))
-    .map(e => e.name).sort(naturalCompare);
-  for (const sub of subs) {
-    const p = path.join(dir, sub);
-    let subEntries;
-    try { subEntries = await fs.promises.readdir(p, { withFileTypes: true }); } catch (_) { continue; }
-    const imgs = subEntries.filter(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))
-      .map(e => e.name).sort(naturalCompare);
-    if (!imgs.length) continue;
-    chapters.push({ name: sub, start: pages.length, count: imgs.length });
-    for (const f of imgs) pages.push(path.join(p, f));
-  }
-  return { pages, chapters };
 }
 
 /** p 属于哪个已添加书库（取最深的那个，兼容书库互为子目录的情况）。 */

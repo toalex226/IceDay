@@ -1,15 +1,14 @@
 'use strict';
 
 /* IceDay 插件 · screen-lock/frontend.js
- * 锁屏：顶栏立即锁屏、全屏遮罩、可选数字 PIN 解锁、启动锁屏与无操作自动锁屏。
+ * 锁屏：顶栏立即锁屏、全屏遮罩、可选数字 PIN 解锁与无操作自动锁屏。
  * 插件设置保存在插件自己的 data/screen-lock.json，不经过核心 /api/settings。
  * 核心只在 bootstrap 调 init()、在设置页渲染后调 mountSettings()；未加载插件时这些入口和遮罩都不存在。
  */
 (function () {
   const IDLE_OPTIONS = [[0, '关闭'], [1, '1 分钟'], [5, '5 分钟'], [10, '10 分钟'], [30, '30 分钟']];
   const PIN_RE = /^\d{4,12}$/;
-  let status = { configured: false, locked: false, startupLock: false, idleMinutes: 0 };
-  let started = false;
+  let status = { configured: false, locked: false, idleMinutes: 0 };
   let busy = false;
   let lastActivity = Date.now();
   let idleTimer = null;
@@ -21,7 +20,7 @@
     const link = document.createElement('link');
     link.id = 'screenLockCss';
     link.rel = 'stylesheet';
-    link.href = '/api/plugins/screen-lock/asset?file=frontend.css&v=1.0.0';
+    link.href = '/api/plugins/screen-lock/asset?file=frontend.css&v=1.0.1';
     document.head.appendChild(link);
   }
 
@@ -74,7 +73,6 @@
     const s = { ...status };
     if ('configured' in next) s.configured = !!next.configured;
     if ('locked' in next) s.locked = !!next.locked;
-    if ('startupLock' in next) s.startupLock = !!next.startupLock;
     if ('idleMinutes' in next) s.idleMinutes = Math.max(0, Number(next.idleMinutes) || 0);
     s.locked = !!s.locked;
     status = s;
@@ -212,7 +210,6 @@
         <button type="button" class="btn small primary" id="screenLockSetPass">${st.configured ? '修改密码' : '设置密码'}</button>
         <button type="button" class="btn small danger" id="screenLockClearPass" ${st.configured ? '' : 'disabled'}>清除密码</button>
         <span class="hint" style="margin:0">${st.configured ? '已设置锁屏密码' : '未设置密码（点击即可解锁）'}</span></div>
-      <label class="opt-row" style="margin-top:0"><input type="checkbox" id="screenLockStartup" ${st.startupLock ? 'checked' : ''}>启动 IceDay 时自动锁屏</label>
       <div class="form-row"><label>无操作自动锁屏</label>
         <select id="screenLockIdle" style="width:200px">${idleOptionsHtml(st.idleMinutes)}</select>
         <span class="hint" style="margin:0">未设密码时点击即可解锁</span></div>
@@ -285,10 +282,9 @@
   }
 
   async function saveSettings() {
-    const startupLock = !!($('#screenLockStartup')?.checked);
     const idleMinutes = Number($('#screenLockIdle')?.value || 0);
     try {
-      const r = await api('/api/screen-lock/settings', { method: 'POST', body: { startupLock, idleMinutes } });
+      const r = await api('/api/screen-lock/settings', { method: 'POST', body: { idleMinutes } });
       setStatus(r);
       lastActivity = Date.now();
       mountSettings();
@@ -311,19 +307,8 @@
     ensureCss();
     ensureToggle();
     ensureLayer();
-    const first = !started;
     const st = await refreshStatus();
-    if (first) {
-      started = true;
-      if (st.startupLock && !st.locked) {
-        const ok = await lockScreen({ silent: true });
-        if (!ok) applyLock(st.locked);
-      } else {
-        applyLock(st.locked);
-      }
-    } else {
-      applyLock(st.locked);
-    }
+    applyLock(st.locked);
   }
 
   // 锁屏层之外的键盘事件全部截断，避免在锁屏状态下通过快捷键导航、取消弹窗或触发操作。

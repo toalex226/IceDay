@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 锁屏插件后端：4–12 位数字 PIN（scrypt 加盐哈希）、立即锁定/解锁、启动与无操作自动锁屏设置。
+ * 锁屏插件后端：4–12 位数字 PIN（scrypt 加盐哈希）、立即锁定/解锁与无操作自动锁屏设置。
  * 状态只保存在本机 data/screen-lock.json；该文件属于插件私有数据，不会随 /api/bootstrap 下发。
  * 仅当插件已加载时由 src/plugin-manager.js 分发；插件停用后以下接口均返回 404。
  */
@@ -23,7 +23,6 @@ function readState() {
   return {
     salt: typeof raw.salt === 'string' ? raw.salt : '',
     hash: typeof raw.hash === 'string' ? raw.hash : '',
-    startupLock: !!raw.startupLock,
     idleMinutes: Number.isFinite(n) ? Math.max(0, Math.min(1440, Math.floor(n))) : 0,
     locked: !!raw.locked
   };
@@ -31,7 +30,7 @@ function readState() {
 function isConfigured(d) { return !!(d.salt && d.hash); }
 function status(d) {
   // 密码是可选的：configured 仅表示是否设置了密码，锁定状态与自动锁屏不依赖它。
-  return { configured: isConfigured(d), locked: d.locked, startupLock: d.startupLock, idleMinutes: d.idleMinutes };
+  return { configured: isConfigured(d), locked: d.locked, idleMinutes: d.idleMinutes };
 }
 function save(d) {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
@@ -84,7 +83,7 @@ async function handle(req, res, u, body) {
       const d = readState();
       if (isConfigured(d) && !checkPin(b.currentPin, d)) return fail(res, '当前锁屏密码不正确');
       if (b.clear === true) {
-        // 清除密码只取消解锁校验；锁屏、启动锁屏与自动锁屏偏好保留。
+        // 清除密码只取消解锁校验；锁屏与自动锁屏偏好保留。
         d.salt = ''; d.hash = '';
         save(d);
         return sendStatus(res, d, { ok: true });
@@ -101,7 +100,6 @@ async function handle(req, res, u, body) {
 
     if (p === '/api/screen-lock/settings' && method === 'POST') {
       const d = readState();
-      if (typeof b.startupLock === 'boolean') d.startupLock = b.startupLock;
       if (b.idleMinutes !== undefined) {
         const n = Number(b.idleMinutes);
         if (!Number.isInteger(n) || n < 0 || n > 1440) return fail(res, '自动锁屏时间需为 0–1440 的整数分钟');

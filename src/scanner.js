@@ -334,13 +334,18 @@ function parseFolderName(folderName, opts = {}) {
   return { title, code, bracketTags, allBracketTexts, folderName: raw };
 }
 
-/** Collect images of a comic folder, flattening chapter sub-folders when needed. */
-function collectPages(dir) {
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-  catch (_) { return { pages: [], chapters: [] }; }
-  const files = entries.filter(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))
+/** 目录里的图片文件名（自然序）。collectPages 同步/异步版共用，保证排序规则只有一份。 */
+function imageNames(entries) {
+  return entries.filter(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))
     .map(e => e.name).sort(naturalCompare);
+}
+/** 目录里的子文件夹名（自然序），同样供同步/异步版共用。 */
+function subDirNames(entries) {
+  return entries.filter(e => e.isDirectory() && !e.name.startsWith('.'))
+    .map(e => e.name).sort(naturalCompare);
+}
+/** 页列表组装规则（同步/异步共用）：同层有图片 → 「正篇」；否则每个含图子目录按自然序成一章。 */
+function buildPages(dir, files, subFolders) {
   if (files.length) {
     return {
       pages: files.map(f => path.join(dir, f)),
@@ -348,19 +353,49 @@ function collectPages(dir) {
     };
   }
   const pages = [], chapters = [];
-  const subs = entries.filter(e => e.isDirectory() && !e.name.startsWith('.'))
-    .map(e => e.name).sort(naturalCompare);
-  for (const sub of subs) {
-    const p = path.join(dir, sub);
-    let subEntries;
-    try { subEntries = fs.readdirSync(p, { withFileTypes: true }); } catch (_) { continue; }
-    const imgs = subEntries.filter(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))
-      .map(e => e.name).sort(naturalCompare);
+  for (const { name, imgs } of subFolders) {
     if (!imgs.length) continue;
-    chapters.push({ name: sub, start: pages.length, count: imgs.length });
-    for (const f of imgs) pages.push(path.join(p, f));
+    chapters.push({ name, start: pages.length, count: imgs.length });
+    for (const f of imgs) pages.push(path.join(dir, name, f));
   }
   return { pages, chapters };
+}
+
+/** Collect images of a comic folder, flattening chapter sub-folders when needed. */
+function collectPages(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (_) { return { pages: [], chapters: [] }; }
+  const files = imageNames(entries);
+  const subFolders = [];
+  if (!files.length) {
+    for (const sub of subDirNames(entries)) {
+      let subEntries;
+      try { subEntries = fs.readdirSync(path.join(dir, sub), { withFileTypes: true }); } catch (_) { continue; }
+      const imgs = imageNames(subEntries);
+      if (imgs.length) subFolders.push({ name: sub, imgs });
+    }
+  }
+  return buildPages(dir, files, subFolders);
+}
+
+/** collectPages 的异步版本：规则完全一致（同层图片→正篇，否则子目录按自然序分章节），
+ *  只把逐层 readdir 换成 fs.promises，避免大文件夹搬运后同步走盘卡住主进程。 */
+async function collectPagesAsync(dir) {
+  let entries;
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
+  catch (_) { return { pages: [], chapters: [] }; }
+  const files = imageNames(entries);
+  const subFolders = [];
+  if (!files.length) {
+    for (const sub of subDirNames(entries)) {
+      let subEntries;
+      try { subEntries = await fs.promises.readdir(path.join(dir, sub), { withFileTypes: true }); } catch (_) { continue; }
+      const imgs = imageNames(subEntries);
+      if (imgs.length) subFolders.push({ name: sub, imgs });
+    }
+  }
+  return buildPages(dir, files, subFolders);
 }
 
 /**
@@ -606,4 +641,4 @@ function repairTitle(title, folderName) {
   return out;
 }
 
-module.exports = { parseFolderName, pickTitleFromName, repairTitle, stripLeadingIndexNumber, collectPages, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, splitNameSegments, isNoiseSegment };
+module.exports = { parseFolderName, pickTitleFromName, repairTitle, stripLeadingIndexNumber, collectPages, collectPagesAsync, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, splitNameSegments, isNoiseSegment };

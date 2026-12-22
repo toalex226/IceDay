@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const { pathBytes } = require('./util');
 
 const ROOT = path.join(__dirname, '..');
 const PLUGINS_DIR = path.join(ROOT, 'plugins');
@@ -572,16 +573,22 @@ function uninstall(key = PLUGIN_ID) {
   }
   const before = { ...entryStatus(manifest) };
   const name = manifest.name;
+  // 先统计要删掉的目录与同名 zip，删除后只把确实已消失的部分算作释放体积。
+  const dirBytes = pathBytes(manifest._dir);
   try { fs.rmSync(manifest._dir, { recursive: true, force: true }); } catch (_) {}
+  let freedBytes = fs.existsSync(manifest._dir) ? 0 : dirBytes;
   // 同时清理同名的本地压缩包，避免删除后残留旧包误导重新安装。
   for (const file of new Set([`${manifest.id}.zip`, `${manifest.folder}.zip`])) {
-    try { fs.unlinkSync(path.join(PLUGINS_DIR, file)); } catch (_) {}
+    const zipPath = path.join(PLUGINS_DIR, file);
+    const bytes = pathBytes(zipPath);
+    try { fs.unlinkSync(zipPath); } catch (_) {}
+    if (!fs.existsSync(zipPath)) freedBytes += bytes;
   }
   const state = { ...readState() };
   delete state[manifest.id];
   writeState(state);
   invalidate(manifest.id);
-  return { ...before, installed: false, enabled: false, changed: true, message: `已删除 ${name}，相关功能已停用` };
+  return { ...before, installed: false, enabled: false, changed: true, freedBytes, message: `已删除 ${name}，相关功能已停用` };
 }
 
 module.exports = {

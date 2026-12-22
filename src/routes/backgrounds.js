@@ -32,8 +32,11 @@ module.exports = async function handleBackgrounds(req, res, u, body, rawBgUpload
   const method = req.method.toUpperCase();
 
 
-  /* ---------- 分区背景图片：内容区 / 左侧导航 / 顶栏，各自上传 / 读取 / 清除 ---------- */
+  /* ---------- 分区背景图片：内容区 / 左侧导航，各自上传 / 读取 / 清除 ---------- */
+  // 区域参数必须命中白名单（空值沿用旧行为按内容区处理）；已移除的顶部栏与乱填值一律拒绝，避免误改内容区。
+  const badArea = value => { const a = String(value ?? ''); return !!a && !Object.hasOwn(BG_AREAS, a); };
   if (p === '/api/settings/bg-image' && method === 'POST') {
+    if (badArea(u.searchParams.get('area'))) return sendJson(res, 400, { error: '未知的背景区域' });
     const area = bgAreaName(u.searchParams.get('area'));
     const cfg = BG_AREAS[area];
     let ext = '';
@@ -80,6 +83,7 @@ module.exports = async function handleBackgrounds(req, res, u, body, rawBgUpload
     return sendJson(res, 200, { canceled: false, area, image: item.id, settings: publicSettings(), history: bgHistoryPayload() });
   }
   if (p === '/api/settings/bg-image' && method === 'GET') {
+    if (badArea(u.searchParams.get('area'))) return sendJson(res, 400, { error: '未知的背景区域' });
     const fp = bgImagePath(u.searchParams.get('area'));
     if (!fp || !fs.existsSync(fp)) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, {
@@ -89,6 +93,7 @@ module.exports = async function handleBackgrounds(req, res, u, body, rawBgUpload
     return fs.createReadStream(fp).pipe(res);
   }
   if (p === '/api/settings/bg-image' && method === 'DELETE') {
+    if (badArea(u.searchParams.get('area'))) return sendJson(res, 400, { error: '未知的背景区域' });
     const area = bgAreaName(u.searchParams.get('area'));
     const cfg = BG_AREAS[area];
     // 只解除应用，不删缓存文件：历史记录保留，之后仍可重新应用。
@@ -114,6 +119,7 @@ module.exports = async function handleBackgrounds(req, res, u, body, rawBgUpload
     return fs.createReadStream(fp).pipe(res);
   }
   if (p === '/api/settings/bg-history/scope' && method === 'POST') {
+    if (badArea(body.area)) return sendJson(res, 400, { error: '未知的背景区域' });
     const area = bgAreaName(body.area), cfg = BG_AREAS[area];
     const item = bgHistoryFind(body.id);
     const fp = item ? bgHistoryFile(item) : '';

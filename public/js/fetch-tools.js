@@ -402,25 +402,23 @@ async function startBatchFetch() {
     const st = $('#batchStatus');
     if (st) st.innerHTML = '<span style="color:#b26a00">正在启动批量抓取…（登录态在后台准备，登不上也会照常匿名抓取）</span>';
     if (scope === 'all') {
-      // 重抓全库耗时较长、且会用站点数据覆盖现有标签，先说清楚再开跑。
+      // 全库重抓只改本地文件夹名与界面显示标题，不覆写任何标签/作者等元数据。
       const nAll = ($('#batchAll')?.textContent || '').trim();
-      const manual = ($('#batchManual')?.textContent || '').trim();
-      const extra = state.batchIncludeManual ? '' : `其中你自己标注过的 <b>${manual || '若干'}</b> 部默认跳过（勾选上面的选项可以一起覆写）。`;
       const yes = await askConfirm('重抓全部作品',
-        `<div style="font-size:13px;color:#666;line-height:1.9">将按禁漫号重抓全库 <b>${nAll || '全部'}</b> 部作品的标签、作者、人物、原作与简介，用来补齐「以前抓少了」的字段。<br>`
-        + `· <b>抓完会把本地文件夹改名为「作品名_禁漫号」</b>（已经是这个名的不动；拿不准作品名时保持原名，不会硬改）；<br>`
-        + `· <b>合集里的成员各自单独抓</b>，合集只是合并显示：不会解散、成员仍在合集里，成员各自的文件夹同样按抓取结果改名；<br>`
-        + `· 抓回来的标签若在<b>无效标签库</b>里，会被当场删掉，以后也不会再写回；<br>`
+        `<div style="font-size:13px;color:#666;line-height:1.9">将按禁漫号重抓全库 <b>${nAll || '全部'}</b> 部作品，<b>只做两件事</b>：<br>`
+        + `· 把本地文件夹改名为「完整原标题_禁漫号」（原标题里的社团/作者/汉化组等括号段原样保留）；<br>`
+        + `· 把界面前端显示的作品名更新为降噪后的作品名（手工标注过的标题保留不动）；<br>`
+        + `· <b>不会改动</b>标签、作者、人物、原作、简介等任何现有数据；<br>`
+        + `· 合集里的成员各自单独处理，合集不会被解散；<br>`
         + `· 这次没抓到的作品<b>保留原有数据，不会进失败库</b>；<br>`
-        + `· 已抓取过的也会重新抓，作品多的库会比较久，可随时点「取消抓取」。${extra ? '<br>' + extra : ''}</div>`,
+        + `· 作品多的库会比较久，可随时点「取消抓取」。</div>`,
         '开始重抓');
       if (!yes) { refreshBatchStatus(); return; }
     }
     const body = { scope };
-    if (scope === 'all') body.includeManual = !!state.batchIncludeManual;
     const r = await api('/api/metadata/batch-fetch', { method: 'POST', body });
     toast(r.started
-      ? `开始抓取 ${r.total} 部${scope === 'failed' ? '（失败库重抓，成功即移出失败栏）' : scope === 'all' ? '（重抓全库，合集成员逐个抓）' : ''}${r.loginNote ? '；未登录，按匿名抓取' : ''}`
+      ? `开始抓取 ${r.total} 部${scope === 'failed' ? '（失败库重抓，成功即移出失败栏）' : scope === 'all' ? '（全库重抓：只重命名文件夹与更新显示标题）' : ''}${r.loginNote ? '；未登录，按匿名抓取' : ''}`
       : r.message);
     if (r.started) {
       paintBatchStatus({ running: true, total: r.total, done: 0, updated: 0, failed: 0, pending: r.total, errors: [], current: '', recent: [], speed: 0, etaSec: 0, scope });

@@ -371,6 +371,99 @@ async function deleteDupItem(id) {
     if (r.failed?.length) toast(`${r.failed.length} 部失败：` + r.failed.map(f => f.error).join('；'));
   } catch (e) { toast(e.message); }
 }
+/* ---------------- 重复检视库列表视图与批量操作 ----------------
+ * 检视库自己的卡片、专用选择栏、批量移出 / 批量删除都在本模块维护，
+ * 其它脚本（views-home / selection / render / ui-events）只负责分发调用，不重复实现。 */
+
+/** 当前是否停在重复检视库（书库视图，且 folderPath 指向标记为 isDuplicates 的书库）。 */
+function isDupFolder() {
+  return state.view === 'folder' && !!(state.boot?.folders || []).find(f => f.isDuplicates && f.path === state.folderPath);
+}
+
+/** 检视库卡片：显示重复理由与正主，提供并排对比与移回原书库。 */
+function dupCard(c) {
+  const cover = c.coverUrl ? `<img loading="lazy" src="${c.coverUrl}" alt="">` : '<div class="ph">无封面</div>';
+  const keeper = state.dupInfo?.get?.(c.id);
+  // 正主已失联/不存在：这份是唯一实体，不是待判重的重复，去掉「对比」按钮。
+  const keeperGone = !keeper || keeper.exists === false;
+  const compareBtn = keeperGone ? '' : `<button class="card-detail" data-dupcompare="${c.id}">对比</button>`;
+  // 同名但其实是「第一部/第二部」不同分册：把这份与正主合成合集（需在比对弹窗确认）
+  const bundleBtn = keeperGone ? '' : `<button class="card-bundle" data-dupbundle="${c.id}" title="与正主做成合集（不同分册）">合</button>`;
+  const sub = keeperGone
+    ? '<span class="dup-only">正主已失联 · 唯一实体，可移回或删除</span>'
+    : `${c.duplicateReason ? '判重：' + esc(c.duplicateReason) : ''}${keeper?.title ? ' · 正主：' + esc(keeper.title) : ''}`;
+  // 顶部「选择」在检视库走专用 dup 选择模式：卡片进入勾选态，批量操作走 /api/duplicates/restore 与 delete。
+  const sel = state.selectMode && state.selectKind === 'dup';
+  const controls = sel
+    ? `<span class="select-dot ${state.selected.has(c.id) ? 'on' : ''}"></span>`
+    : `${compareBtn}${bundleBtn}
+      <button class="dup-del" data-dupdelete="${c.id}" title="删除这份（有实体移入回收站可还原，无实体只清记录）">×</button>
+      <button class="card-del" data-duprestore="${c.id}" title="移回原书库">↩</button>`;
+  return `<div class="card dup-card ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''}" ${sel ? `data-sel="${esc(c.id)}"` : ''}>
+    <div class="card-cover">${cover}${controls}</div>
+    <div class="card-title" title="${esc(c.title)}">${esc(c.title)}</div>
+    <div class="card-sub" title="${esc(keeper?.title || '')}">${sub}</div>
+  </div>`;
+}
+
+/** 重复检视库选择模式：批量移出（移回各自原书库）或删除；这里不需要「移动 / 压缩转发 / 做成合集」。 */
+function dupSelectBar() {
+  const n = state.selected.size;
+  return `<div class="delete-bar dup-select-bar"><b>选择模式</b><span class="db-hint">框选或点圆圈选择检视库里的作品；可批量移回原书库或删除，移回只搬文件夹，原书库里的正主不受影响</span>
+    <span class="spacer"></span><span class="sel-count">已选 <b id="selCount">${n}</b> 部</span>
+    <button class="btn small" id="selAll">全选本页</button>
+    <button class="btn small primary" id="dupRestoreSel" ${n ? '' : 'disabled'}>移出所选</button>
+    <button class="btn small danger-solid" id="delSelected" ${n ? '' : 'disabled'}>删除所选</button>
+    <button class="btn small" id="exitSelect">退出</button></div>`;
+}
+
+/** 选择数量变化时更新检视库选择栏按钮（由 selection.js#updateSelectionUI 调用）。 */
+function updateDupSelectionUI(n) {
+  const dr = $('#dupRestoreSel');
+  if (dr) { dr.disabled = !n; dr.textContent = n ? `移出所选 (${n})` : '移出所选'; }
+}
+
+/** 检视库选择模式：把所选作品批量移回各自原本所属的书库（误判纠正），正主不受影响。 */
+async function restoreSelectedDuplicates() {
+  const ids = [...state.selected];
+  if (!ids.length) return toast('请先选择要移出的作品');
+  const yes = await askConfirm('移出重复检视库',
+    `<div style="font-size:13px;color:#666;line-height:1.9">把已勾选的 <b>${ids.length}</b> 部作品移回各自原本所属的书库（原位置还在就放回原位置，不在了就放到那个书库根目录），并从重复检视库移除。<br><b>原书库里的正主不受影响</b>，书评与阅读进度都会保留。</div>`, '移出所选');
+  if (!yes) return;
+  try {
+    const r = await withBusy((async () => {
+      const out = await api('/api/duplicates/restore', { method: 'POST', body: { ids } });
+      state.selectMode = false; state.selected.clear();
+      await bootstrap(); await render();
+      return out;
+    })(), '正在移回原书库…', true);
+    const failed = r.failed || [];
+    toast(`已移出重复检视库 ${(r.restored || []).length} 部` + (failed.length ? `，${failed.length} 部失败：${failed.map(f => f.error).join('；')}` : ''));
+  } catch (e) { toast(e.message); }
+}
+
+/** 检视库选择模式：批量删除所选（有实体移入回收站可还原，无实体的纯影子记录只清记录）。 */
+async function deleteSelectedDuplicates() {
+  const ids = [...state.selected];
+  if (!ids.length) return;
+  const names = ids.map(id => knownComic(id)?.title || id);
+  const yes = await askConfirm('删除检视库作品',
+    `<div style="font-size:13px;color:#666;line-height:1.9">已勾选 <b>${ids.length}</b> 部：${esc(names.slice(0, 5).join('、'))}${names.length > 5 ? ' 等' : ''}<br>
+    有实体文件夹的移入<b>回收站</b>（可还原或彻底删除），没有实体的纯影子记录只移除软件内记录；<b>原书库里的正主不受影响</b>。</div>`,
+    '确认删除');
+  if (!yes) return;
+  try {
+    const r = await withBusy((async () => {
+      const out = await api('/api/duplicates/delete', { method: 'POST', body: { ids } });
+      state.selectMode = false; state.selected.clear();
+      await bootstrap(); await render();
+      return out;
+    })(), '正在移入回收站…', true);
+    const n = (r.deleted?.length || 0) + (r.removed?.length || 0);
+    toast(`已删除 ${n} 部${r.removed?.length ? `（其中 ${r.removed.length} 部无实体，仅清记录）` : ''}${r.failed?.length ? `，${r.failed.length} 部失败` : ''}`);
+  } catch (e) { toast(e.message); }
+}
+
 function viewRecycle() {
   const r = state.recycle, cap = pageCapacity();
   const items = r.items.slice((state.page - 1) * cap, state.page * cap);

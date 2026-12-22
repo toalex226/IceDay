@@ -6,6 +6,7 @@
  * 共用的底层能力（元数据写回、文件夹改名等）来自主程序，批量编排与状态留在插件内。
  */
 const path = require('path');
+const fs = require('fs');
 const store = require('../../src/store');
 const { sendJson, nowISO, isAppDir, isUnder, APP_ROOT } = require('../../src/util');
 const { fetchOnline } = require('../../src/metadata');
@@ -20,10 +21,32 @@ function isReservedAppPath(p) {
   return isAppDir(p) && !isUnder(p, DUP_DIR) && !isUnder(p, DEL_DIR) && !isUnder(p, FAILED_DIR);
 }
 
+// 全库重抓（scope=all）断点：每处理完一部就记下作品 id；站点中断/手动取消后再次开始只补没处理过的。
+// 只在 scope=all 使用；正常跑完会清掉，下次全库重抓重新从头发起。文件在 data/ 下，已被 .gitignore 忽略。
+const ALL_PROGRESS_FILE = path.join(APP_ROOT, 'data', 'batch-all-progress.json');
+function readAllProgress() {
+  try {
+    const j = JSON.parse(fs.readFileSync(ALL_PROGRESS_FILE, 'utf8'));
+    if (j && j.scope === 'all' && Array.isArray(j.attempted)) return j;
+  } catch (_) { /* 没有断点或文件损坏：当作新任务 */ }
+  return null;
+}
+function saveAllProgress(attempted, startedAt) {
+  try {
+    fs.writeFileSync(ALL_PROGRESS_FILE, JSON.stringify({
+      scope: 'all', startedAt: startedAt || nowISO(), updatedAt: nowISO(), attempted
+    }), 'utf8');
+  } catch (e) { console.error('保存全库重抓断点失败', e.message); }
+}
+function clearAllProgress() {
+  try { fs.unlinkSync(ALL_PROGRESS_FILE); } catch (_) { /* 本来就没有 */ }
+}
+
 const batchFetch = {
   running: false, total: 0, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0,
   bundled: 0, ignoredStripped: 0, refreshMissed: 0, renamed: 0, errors: [], startedAt: '', startedMs: 0,
-  aborted: '', canceled: false, cancelRequested: false, scope: 'pending', current: '', recent: [], prevFailed: [], loginNote: ''
+  aborted: '', canceled: false, cancelRequested: false, scope: 'pending', current: '', recent: [], prevFailed: [], loginNote: '',
+  attempted: null
 };
 
 function manualTagged() {
@@ -66,7 +89,9 @@ function batchStatus() {
     allPending: batchAllTargets(false).length, allPendingWithManual: batchAllTargets(true).length,
     ignoredStripped: batchFetch.ignoredStripped || 0, refreshMissed: batchFetch.refreshMissed || 0,
     manualSkipped: manualTagged().length,
-    failedCount: store.comics.filter(c => c.inFailed).length
+    failedCount: store.comics.filter(c => c.inFailed).length,
+    // 全库重抓断点：已记录处理过的作品数（0 = 没有未完成的可续抓任务）
+    checkpointCount: batchFetch.running ? (batchFetch.attempted || []).length : ((readAllProgress() || {}).attempted || []).length
   };
 }
 
@@ -89,7 +114,8 @@ function startBatch(targets, scope = 'pending', extra = {}) {
     ignoredStripped: 0, refreshMissed: 0, renamed: 0, purged: 0, errors: [], startedAt: nowISO(), startedMs: Date.now(),
     aborted: '', canceled: false, cancelRequested: false, scope, current: '', recent: [],
     loginNote: String(extra.loginNote || ''),
-    prevFailed: Array.isArray(extra.prevFailed) ? extra.prevFailed : []
+    prevFailed: Array.isArray(extra.prevFailed) ? extra.prevFailed : [],
+    attempted: Array.isArray(extra.attempted) ? extra.attempted.map(String) : null
   });
   runBatchFetch(targets).catch(e => {
     batchFetch.running = false;
@@ -108,6 +134,11 @@ function startFailedRetry(ids, loginNote = '') {
 }
 
 async function runBatchFetch(targets) {
+  // 全库重抓（scope=all）只做两件事：按「完整原标题_禁漫号」重命名本地文件夹 + 更新降噪后的界面显示标题。
+  // 不写回标签/作者/人物/原作/简介/封面色/来源/抓取时间等任何现有元数据（用户要求，避免站点数据覆盖本地整理结果）。
+  const renameOnly = batchFetch.scope === 'all';
+  const attempted = renameOnly ? new Set((batchFetch.attempted || []).map(String)) : null;
+  const markAttempted = id => { if (attempted) attempted.add(String(id)); };
   let consecutiveNotFound = 0, consecutiveError = 0, nextProbeAt = 5;
   let unverifiedMarked = [], siteConfirmed = false;
   const succeeded = new Set();
@@ -124,7 +155,10 @@ async function runBatchFetch(targets) {
   };
   let lastSaveAt = Date.now();
   const flush = force => {
-    if (force || Date.now() - lastSaveAt >= 1500) { store.save(); lastSaveAt = Date.now(); }
+    if (force || Date.now() - lastSaveAt >= 1500) {
+      store.save(); lastSaveAt = Date.now();
+      if (renameOnly && attempted) saveAllProgress([...attempted], batchFetch.startedAt);
+    }
   };
   const dropUnverified = () => {
     if (!unverifiedMarked.length) return 0;
@@ -148,11 +182,13 @@ async function runBatchFetch(targets) {
     batchFetch.returnedToFailed = back;
     return back;
   };
-  const finish = () => {
+  const finish = completed => {
     batchFetch.current = ''; batchFetch.running = false;
-    const p = store.purgeIgnoredAll ? store.purgeIgnoredAll() : { removed: 0 };
+    const p = renameOnly ? { removed: 0 } : (store.purgeIgnoredAll ? store.purgeIgnoredAll() : { removed: 0 });
     batchFetch.purged = p.removed || 0;
     flush(true);
+    // 全库重抓正常跑完（没有中断/取消）才清掉断点；中断保留，下次开始时跳过已处理的作品。
+    if (renameOnly && completed) clearAllProgress();
     try { writeFailureList(); } catch (e) { console.error('重写失败名单出错', e.message); }
     try { require('../../src/fetch-window').close(); } catch (_) {}
     try { require('../../src/browser-cdp').releaseWorker(); } catch (_) {}
@@ -169,12 +205,15 @@ async function runBatchFetch(targets) {
       const remote = await fetchOnline(c.code, store.settings, { strict: true, force: true, batch: true });
       if (!remote) throw new Error('未解析到作品信息');
       const wasManual = c.metaSource === 'manual';
-      applyFetchedForBatch(c, remote, 'online', { replaceLists: true });
-      c.metaFetchedAt = nowISO();
-      if (remote.publishDate) c.publishDate = remote.publishDate;
-      if (remote.code) c.code = remote.code;
-      // 所有抓取范围（待抓取 / 失败库 / 全库重抓）成功后都按统一规则改名：本地目录 =「作品名_禁漫号」。
-      // 失败只记日志、不影响已抓到的元数据；已经是目标名时 helper 内部跳过，不会重复改名。
+      // 全库重抓只改文件夹名与显示标题，不碰其它元数据；待抓取/失败库重抓才写回完整抓取结果。
+      if (!renameOnly) {
+        applyFetchedForBatch(c, remote, 'online', { replaceLists: true });
+        c.metaFetchedAt = nowISO();
+        if (remote.publishDate) c.publishDate = remote.publishDate;
+        if (remote.code) c.code = remote.code;
+      }
+      // 所有抓取范围（待抓取 / 失败库 / 全库重抓）成功后都按统一规则改名：本地目录 =「完整原标题_禁漫号」。
+      // 失败只记日志、不影响其它数据；已经是目标名时 helper 内部跳过，不会重复改名。
       let renamedNow = false;
       try {
         const rename = renameComicFolderForFetched(c, remote);
@@ -188,6 +227,7 @@ async function runBatchFetch(targets) {
       } catch (renameErr) { console.error('批量抓取后重命名文件夹失败（元数据已保留）', c.id, renameErr && renameErr.message); }
       batchFetch.updated++;
       succeeded.add(String(c.id));
+      markAttempted(c.id);
       consecutiveNotFound = 0; consecutiveError = 0;
       const reNote = remote.redirectedFrom && remote.albumId ? `（站点已改号：${remote.redirectedFrom} → ${remote.albumId}）` : '';
       const renameDone = renamedNow ? `；已重命名：${c.folderName}` : '';
@@ -228,6 +268,7 @@ async function runBatchFetch(targets) {
       }
       if (batchFetch.scope === 'all') {
         batchFetch.refreshMissed = (batchFetch.refreshMissed || 0) + 1;
+        markAttempted(c.id);
       } else {
         try {
           const r = markFailed([c.id], err, { deferred: true });
@@ -240,7 +281,7 @@ async function runBatchFetch(targets) {
     if (batchFetch.recent.length > 12) batchFetch.recent = batchFetch.recent.slice(-12);
     flush();
   }
-  finish();
+  finish(true);
 }
 
 async function handle(req, res, u, body) {
@@ -255,15 +296,22 @@ async function handle(req, res, u, body) {
     const loginNote = '';
     if (body.scope === 'failed') { sendJson(res, 200, startFailedRetry(body.ids, loginNote)); return true; }
     if (body.scope === 'all') {
-      const targets = batchAllTargets(!!body.includeManual);
+      // 全库重抓只改名 + 更新显示标题，不改任何标签/作者等元数据，所以手动标注作品也一并处理。
+      // 有上次中断留下的断点就跳过已处理过的作品（续抓）；没有断点则从全库开始。
+      const prog = readAllProgress();
+      const attempted = prog ? prog.attempted.map(String) : [];
+      const doneIds = new Set(attempted);
+      const targets = batchAllTargets(true).filter(c => !doneIds.has(String(c.id)));
       if (!targets.length) {
+        if (prog) clearAllProgress();
         sendJson(res, 200, {
           started: false, total: 0, scope: 'all',
-          message: '没有可重抓的作品（没有禁漫号、失联、失败库里的作品都跳过；手动标注的默认也跳过）'
+          message: prog ? '全库重抓已全部处理完（已清理上次中断的断点记录）' : '没有可重抓的作品（没有禁漫号、失联、失败库里的作品都跳过）'
         });
         return true;
       }
-      sendJson(res, 200, startBatch(targets, 'all', { loginNote })); return true;
+      sendJson(res, 200, { ...startBatch(targets, 'all', { loginNote, attempted }), resumed: attempted.length });
+      return true;
     }
     const targets = batchPending();
     if (!targets.length) {

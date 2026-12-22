@@ -20,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const { nowISO, idFrom } = require('./util');
+const { attachByIds } = require('./bundles');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const WORK_META_FILE = path.join(DATA_DIR, 'works-meta.json');
@@ -161,7 +162,7 @@ function applyBundles(store, bundles, idx, res) {
     };
     store.data.comics.push(bundle);
     // 合集内视作一部作品：成员不再参与重复判重（与手动/自动合集一致）。
-    for (const id of ids) { const m = store.comic(id); if (m) { m.inBundleId = bundle.id; m.duplicateHandled = true; } }
+    attachByIds(store, ids, bundle.id);
     // 标签/作者/登场人物/原作快照：成员并集（含自动「合集」标签）+ 包内快照，过滤无效标签。
     const merged = store.withBundleTags(bundle);
     for (const k of LIST_FIELDS) {

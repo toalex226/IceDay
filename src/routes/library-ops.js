@@ -9,13 +9,12 @@ const {
   fs,
   isAppDir,
   isUnder,
-  moveFolderOnDisk,
   normalizePath,
   path,
   sendJson,
-  store,
-  uniqueFolderDest
+  store
 } = require('../api-shared');
+const { uniqueDest, moveFolderSync } = require('../fsmove');
 
 module.exports = async function handleLibraryOps(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -35,16 +34,16 @@ module.exports = async function handleLibraryOps(req, res, u, body, rawBgUpload)
     if (isUnder(parent, src)) return sendJson(res, 400, { error: '不能移动到书库自身内部' });
     if (isAppDir(parent)) return sendJson(res, 400, { error: '不能移动到程序目录内' });
     if (!fs.existsSync(src)) return sendJson(res, 400, { error: '原书库文件夹已不存在' });
-    const dest = uniqueFolderDest(path.join(parent, path.basename(src)));
+    const dest = uniqueDest(path.join(parent, path.basename(src)));
     if (dest.toLowerCase() === src.toLowerCase()) return sendJson(res, 200, { ok: true, path: src, moved: 0 });
     try {
-      moveFolderOnDisk(src, dest);
+      moveFolderSync(src, dest);
       try {
         const r = store.relocateFolder(src, dest);
         return sendJson(res, 200, { ok: true, path: dest, moved: r.comics });
       } catch (e) {
         // 数据更新失败时把文件夹搬回去，避免只剩一半状态
-        try { moveFolderOnDisk(dest, src); } catch (_) { /* 尽力回滚 */ }
+        try { moveFolderSync(dest, src); } catch (_) { /* 尽力回滚 */ }
         throw e;
       }
     } catch (e) { return sendJson(res, 400, { error: '移动失败：' + (e.message || '') }); }
