@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "name": "IceDay 插件商店",
+  "updatedAt": "2026-12-22T04:06:26.480Z",
+  "plugins": [
+    {
+      "id": "JMComic-Tag-Skill",
+      "name": "JMComic-Tag-Skill",
+      "version": "1.1.0",
+      "description": "禁漫号抓取与批量抓取。",
+      "file": "JMComic-Tag-Skill.zip",
+      "size": 11451,
+      "sha256": "1fe0881d7d7aeca1f065b484501966babc7f2ce5a996fc9106d3558f3f4508fd"
+    },
+    {
+      "id": "Ehentai-Tag",
+      "name": "Ehentai-Tag",
+      "version": "1.0.0",
+      "description": "按作品名匹配 E-Hentai，写入标签与日文标题。",
+      "file": "Ehentai-Tag.zip",
+      "size": 675847,
+      "sha256": "398c93967cc75dcbb807ceebf0536aa73bbb9e73671e886ff36b57ef7e29b20e"
+    },
+    {
+      "id": "harmony-mode",
+      "name": "和谐模式",
+      "version": "1.0.0",
+      "description": "和谐模式开关、密码与豁免标签。",
+      "file": "harmony-mode.zip",
+      "size": 7357,
+      "sha256": "ec48c245b7b5e97171dcf0261b9e4ce7e0dddcc693b9df39f23760963639d0fd"
+    },
+    {
+      "id": "screen-lock",
+      "name": "锁屏",
+      "version": "1.0.0",
+      "description": "立即锁屏、密码解锁与自动锁屏。",
+      "file": "screen-lock.zip",
+      "size": 8394,
+      "sha256": "0304db366b2bbf90c2f49b09ed2dac5d5f27df4b49f1dbc679a21131498ecec8"
+    }
+  ]
+}
