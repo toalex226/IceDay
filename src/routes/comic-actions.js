@@ -65,7 +65,10 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
         const v = canonical(raw);
         if (!v) return sendJson(res, 400, { error: label + '不能为空' });
         if (v.length > 60) return sendJson(res, 400, { error: label + '过长（最多 60 字）' });
-        if (store.isIgnoredTag(field, v)) return sendJson(res, 400, { error: `「${raw}」已设为无效标签，不能添加` });
+        if (store.isIgnoredTag(field, v)) {
+          const hit = store.findIgnoredTag(field, v);
+          return sendJson(res, 400, { error: `「${raw}」已设为无效标签${hit && hit.name !== raw ? `（命中无效标签库中的「${hit.name}」）` : ''}，不能添加` });
+        }
         for (const m of members) {
           const arr = Array.isArray(m[field]) ? m[field] : [];
           if (arr.some(x => key(x) === key(v))) continue;
@@ -83,7 +86,10 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
         const from = canonical(body.from), to = canonical(body.to);
         if (!from || !to) return sendJson(res, 400, { error: '原名称和新名称都不能为空' });
         if (to.length > 60) return sendJson(res, 400, { error: label + '过长（最多 60 字）' });
-        if (store.isIgnoredTag(field, to)) return sendJson(res, 400, { error: `「${to}」已设为无效标签，不能改名成它` });
+        if (store.isIgnoredTag(field, to)) {
+          const hit = store.findIgnoredTag(field, to);
+          return sendJson(res, 400, { error: `「${to}」已设为无效标签${hit && hit.name !== to ? `（命中无效标签库中的「${hit.name}」）` : ''}，不能改名成它` });
+        }
         if (key(from) === key(to)) return sendJson(res, 400, { error: '新旧名称相同，无需修改' });
         for (const m of members) {
           const arr = Array.isArray(m[field]) ? m[field] : [];
@@ -223,8 +229,8 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
         c.title = t || c.title;
         if (body.renameFolder && t && !c.isBundle) {
           renamedFolder = renameComicFolderToTitle(c, t);
-          // 显示只用作品名；「作品名_禁漫号」只作为磁盘文件夹名。
-          if (renamedFolder) c.title = displayTitleOf(t, c.code) || t;
+          // 显示只用作品名；「作品名_禁漫号」只作为磁盘文件夹名。手填标题不做括号解析，保留用户原意。
+          if (renamedFolder) c.title = displayTitleOf(t, c.code, null, { manual: true }) || t;
         }
       }
       if (c.excludedMeta && !Object.keys(c.excludedMeta).length) delete c.excludedMeta;

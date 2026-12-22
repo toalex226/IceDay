@@ -27,6 +27,7 @@ const {
 } = require('../api-shared');
 const { applyWorksMeta } = require('../works-meta');
 const { syncAutoBundles, cleanupStaleAutoBundles } = require('../auto-bundles');
+const { markUnfetched } = require('../failed');
 const { createSession, getSession, cancelSession, releaseSession, runPipeline } = require('../import-pipeline');
 
 module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
@@ -89,8 +90,10 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     const ctx = getSession(body.sessionId) || createSession(root, {});
     ctx.root = root;
     ctx.settings = { ...store.settings };
-    // 在线抓取默认关闭，且必须 JMComic-Tag-Skill 插件显式启用；迁移 user.json 不会自动开启。
-    ctx.onlineAllowed = !!(ctx.settings.onlineMetadata && pluginManager.isEnabled('JMComic-Tag-Skill'));
+    // 在线抓取默认关闭；禁漫或 Ehentai-Tag 任一显式启用即可开启本次抓取。
+    // 迁移 user.json 不会自动开启插件（插件状态只看 plugin-state.json）。
+    ctx.onlineAllowed = !!(ctx.settings.onlineMetadata
+      && (pluginManager.isEnabled('JMComic-Tag-Skill') || pluginManager.isEnabled('Ehentai-Tag')));
     ctx.html = body.html || '';
     ctx.extractArchives = body.extractArchives !== false;
     const result = await runPipeline(ctx);
@@ -101,7 +104,13 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
   /** 刷新书库：重新扫描已添加的根目录，发现新作品并同步已有作品的磁盘派生信息。 */
   if (p === '/api/library/refresh' && method === 'POST') {
     const settings = { ...store.settings };
-    const result = { scanned: 0, added: 0, updated: 0, restored: 0, lost: 0, skipped: 0, unchanged: 0, archives: null, errors: [] };
+    // 刷新与添加同判定：在线开关 + 禁漫/Ehentai 任一插件启用；一次失控熔断本次剩余联网。
+    const onlineAllowed = !!(settings.onlineMetadata
+      && (pluginManager.isEnabled('JMComic-Tag-Skill') || pluginManager.isEnabled('Ehentai-Tag')));
+    let onlineDisabled = false;
+    let blockReason = '';
+    const onBlocked = reason => { onlineDisabled = true; blockReason = String(reason || ''); };
+    const result = { scanned: 0, added: 0, updated: 0, restored: 0, lost: 0, skipped: 0, unchanged: 0, unfetched: 0, archives: null, errors: [] };
     let changed = false;
 
     // 把「添加书库」里的压缩包解压流程合并进来：刷新即自动解压新丢进书库的压缩包，
@@ -112,8 +121,12 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       if (!store.isFolderEnabled(f)) continue; // 停用的书库不扫描、不解压，作品记录原样保留
       const list = archive.listArchives(f.path);
       for (const a of list) {
-        try { archiveRuns.push(await importArchive(a, f.path, settings, true)); }
-        catch (e) { archiveRuns.push({ name: a.name, ok: false, status: 'error', reason: e.message || '解压失败' }); }
+        try {
+          archiveRuns.push(await importArchive(a, f.path, settings, true, {
+            onlineDisabled: !onlineAllowed || onlineDisabled,
+            onBlocked
+          }));
+        } catch (e) { archiveRuns.push({ name: a.name, ok: false, status: 'error', reason: e.message || '解压失败' }); }
       }
     }
     if (archiveRuns.length) {
@@ -259,8 +272,21 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
         if (findByWork(e)) { result.skipped++; continue; }
 
         const comic = comicFromEntry(e);
-        await enrich(comic, { settings });
+        if (onlineAllowed && !onlineDisabled) {
+          const beforePath = comic.path;
+          await enrich(comic, { settings, onBlocked, deferSave: true });
+          // 禁漫抓取成功会把目录改名为「作品名_禁漫号」：同步扫描条目，后续重复/失联检测与返回值都用新路径。
+          if (comic.path && comic.path !== beforePath) {
+            e.path = comic.path; e.folderPath = comic.path;
+            if (comic.folderName) e.folderName = comic.folderName;
+            if (comic.cover) e.cover = comic.cover;
+            if (Number.isFinite(comic.pageCount)) e.pageCount = comic.pageCount;
+            if (Array.isArray(comic.chapters)) e.chapters = comic.chapters;
+          }
+        }
         store.stripIgnoredFrom(comic);
+        const unfetchedReason = markUnfetched(comic, { onlineAllowed, onlineDisabled });
+        if (unfetchedReason) result.unfetched++;
         comic.folderRoot = root;
         store.comics.push(comic); indexComic(comic);
         addedEntries.push(e); result.added++; changed = true;
@@ -291,7 +317,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
     // 刷新时一并自愈检视库：修裂图封面、把失去正主的孤儿转正、清理已消失的失联记录。
     try {
-      const heal = healDuplicates();
+      const heal = await healDuplicates();
       result.healedCovers = heal.repairedCovers;
       result.promoted = heal.promoted;
       result.droppedLost = heal.droppedLost;
@@ -302,7 +328,9 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     const purged = store.purgeIgnoredAll();
     if (purged.removed) { changed = true; result.purged = purged.removed; }
     if (indexChanged) changed = true;
+    if (onlineDisabled) { result.onlineDisabled = true; result.blockReason = blockReason; }
     result.cached = result.unchanged; // 命中签名缓存、跳过逐页读取的作品数
+    if (result.unfetched) { try { require('../failed').writeFailureList(); } catch (_) {} }
     if (changed) store.save(); // 整批只写一次盘
     // 刷新扫描出新作品（或首次放入作品数据包）后，再按 data/works-meta.json 补一次元数据与合集。
     result.worksMeta = applyWorksMeta(store);

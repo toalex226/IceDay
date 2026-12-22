@@ -9,6 +9,8 @@
  *  - 语义差异（如「扶他」/「扶她」）无法自动判断，由别名表人工合并，这里只负责找出疑似重复供人确认。
  */
 
+const { toSimplified } = require('./zh-convert');
+
 const META_FIELDS = ['tags', 'authors', 'characters', 'works'];
 
 /**
@@ -19,7 +21,8 @@ const META_FIELDS = ['tags', 'authors', 'characters', 'works'];
  * 纯符号标签（如 ♥ / ★）去符号后为空，退化为原文小写，绝不能都变成空串而互相合并。
  */
 function tagKey(raw) {
-  const s = String(raw == null ? '' : raw).normalize('NFKC').trim();
+  // 繁简归一放在 NFKC 之后、去标点之前：只影响匹配键，「後宮」与「后宫」同键；展示名保持原文。
+  const s = toSimplified(String(raw == null ? '' : raw).normalize('NFKC').trim());
   if (!s) return '';
   const stripped = s.toLowerCase().replace(/[\p{P}\p{S}]/gu, '').replace(/[\s\u3000]+/g, '');
   if (stripped) return stripped;
@@ -46,6 +49,18 @@ function editDistance(a, b, limit = 99) {
     prev = cur;
   }
   return prev[n];
+}
+
+/**
+ * 无效标签（黑名单）专用匹配键：严格 1:1 同名匹配。
+ *
+ * 只去除首尾空白（输入/存储时不可见的脏空格），其余逐字符完全一致：
+ * 不做全半角、繁简、大小写、标点、内部空白任何归一，也不做包含 / 前后缀 / 模糊匹配。
+ * 「ntr?」只匹配「ntr?」，绝不会碰「NTR」「ntr」「ntr？」；「神作！！！」不会碰「神作」。
+ * 无效标签的功能就是「匹配一模一样的标签，并从全库全部删除」。
+ */
+function ignoredKey(raw) {
+  return String(raw == null ? '' : raw).trim();
 }
 
 /**
@@ -130,4 +145,4 @@ function findSimilarGroups(items, opts = {}) {
     .slice(0, maxGroups);
 }
 
-module.exports = { META_FIELDS, tagKey, editDistance, similarity, findSimilarGroups };
+module.exports = { META_FIELDS, tagKey, ignoredKey, editDistance, similarity, findSimilarGroups };

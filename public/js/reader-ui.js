@@ -13,19 +13,9 @@ function buildReaderStage() {
   const st = $('#rStage');
   if (!st) return;
   cancelScrollAnim(); stopKeyHold();
-  finishBookFlip(); // 作废正在进行中的翻页动画
   flipWheelState.last = 0; flipWheelState.accum = 0; flipWheelState.pages = 0;
-  const bookOn = bookModeOn();
-  st.classList.toggle('down', vert && !bookOn);
-  st.classList.toggle('book-mode', bookOn);
-  const fit = $('#rFit'); if (fit) fit.style.display = bookOn ? 'none' : ''; // 书页模式按书本尺寸，适应宽度无意义
-  if (bookOn) {
-    renderBookStage();
-    const hint = $('#rFootHint'); if (hint) hint.textContent = habitDirHint(h.direction) + ' · 真实书页' + seekDirHint() + ' · Ctrl+滚轮缩放 · Esc 退出';
-    return;
-  }
-  st.classList.remove('book-mode');
-  if (vert && !bookOn) {
+  st.classList.toggle('down', vert);
+  if (vert) {
     const urls = reader.comic.pageUrls, step = h.pages, groups = [];
     for (let g = 0; g * step < urls.length; g++) {
       const pages = [];
@@ -105,11 +95,13 @@ async function openReader(id, page = null, opts = {}) {
   // 阅读器请求带上 read=1：超大页由后端降采样缓存，避免每页下载/解码几十 MB 原图。
   c.pageUrls = c.pageUrls.map(u => u + (u.includes('?') ? '&' : '?') + 'read=1');
   reader = { comic: c, index: 0 };
+  readTrackStart(); // 阅读统计：本次阅读会话开始计时
+  readTrack.lastPage = -1; // 换部作品时重置翻页基准：切书不算翻页
   scr.group = 0; scr.tops = []; lastProgressPage = -1; progressAt = 0;
   wheelState.last = 0; wheelState.accum = 0; wheelState.steps = 0;
   const r = $('#reader'); r.hidden = false;
   r.innerHTML = `<div class="reader-bar"><button id="rBack">‹ 返回</button><span class="rtitle">${esc(c.title)}</span>
-    <span class="rspacer"></span><span id="rCount"></span><button id="rZoomInfo" class="rzoom-info" hidden title="按住 Ctrl + 滚轮缩放漫画；放大后可拖动平移。点击复位到 100%">100%</button><button id="rBookmark" title="为当前页添加书签">书签</button><button id="rHabit">习惯</button><button id="rAuto" title="${esc(currentHotkey() ? '自动阅读快捷键：' + hotkeyLabel(currentHotkey()) : '可在设置里配置自动阅读快捷键')}">自动阅读</button><button id="rBg">背景</button><button id="rBook" class="${bookModeOn() ? 'active' : ''}" title="真实书页：把画面变成桌面上一本摊开的书，翻页带 3D 动画（仅左右翻页可用）">书页</button><button id="rHq" class="${hqOn() ? 'active' : ''}" title="高清化：锐化画面、提升对比度，让线条和文字更清晰（可随时开关）">高清</button><button id="rFit">适应宽度</button></div>
+    <span class="rspacer"></span><span id="rCount"></span><button id="rZoomInfo" class="rzoom-info" hidden title="按住 Ctrl + 滚轮缩放漫画；放大后可拖动平移。点击复位到 100%">100%</button><button id="rBookmark" title="为当前页添加书签">书签</button><button id="rHabit">习惯</button><button id="rAuto" title="${esc(currentHotkey() ? '自动阅读快捷键：' + hotkeyLabel(currentHotkey()) : '可在设置里配置自动阅读快捷键')}">自动阅读</button><button id="rBg">背景</button><button id="rHq" class="${hqOn() ? 'active' : ''}" title="高清化：锐化画面、提升对比度，让线条和文字更清晰（可随时开关）">高清</button><button id="rFit">适应宽度</button></div>
     <div class="reader-stage" id="rStage"></div>
     <div class="reader-seek" id="rSeek" title="拖动进度条翻页；点击任意位置可直接跳转">
       <div class="rseek-track" id="rSeekTrack"><div class="rseek-fill" id="rSeekFill"></div><div class="rseek-thumb" id="rSeekThumb"></div></div>
@@ -162,9 +154,7 @@ function openReaderHabitMenu(btn, force = false) {
     <div class="habit-grid">${HABIT_PAGES.map(([id, , name]) => `<button data-habitpages="${id}" class="${String(h.pages) === id ? 'active' : ''}">${name}</button>`).join('')}</div>
     <div class="menu-label">阅读方向</div>
     <div class="habit-grid three">${HABIT_DIRS.map(([id, name]) => `<button data-habitdir="${id}" class="${h.direction === id ? 'active' : ''}">${name}</button>`).join('')}</div>
-    <div class="menu-label">真实书页模式</div>
-    <div class="habit-grid"><button data-bookmode="1" class="${bookModeOn() ? 'active' : ''}">开启（摊开的书）</button><button data-bookmode="0" class="${!bookModeOn() ? 'active' : ''}">关闭</button></div>
-    <div class="menu-hint">当前：${esc(h.name)}（${custom ? '本部单独设置' : '跟随默认'}）<br>书页模式固定双页摊开，仅支持从左到右 / 从右到左；切到「向下阅读」时自动退回普通模式。</div>
+    <div class="menu-hint">当前：${esc(h.name)}（${custom ? '本部单独设置' : '跟随默认'}）</div>
     <button id="rHabitReset" ${custom ? '' : 'disabled style="color:#777"'}>恢复默认习惯</button>`;
   return m;
   }, force);
@@ -185,22 +175,6 @@ async function setHq(on) {
   applyHq();
   toast(next ? '高清化已开启' : '高清化已关闭');
 }
-/** 切换真实书页模式：持久化到设置，重建舞台；向下阅读时给出提示并拒绝开启。 */
-async function setBookMode(on) {
-  if (on && habit().direction === 'down') return toast('真实书页模式仅支持左右翻页，请先把阅读方向改成「从左到右」或「从右到左」');
-  try {
-    const r = await api('/api/settings', { method: 'POST', body: { bookMode: !!on } });
-    state.boot.settings.bookMode = !!r.settings.bookMode;
-  } catch (_) { state.boot.settings.bookMode = !!on; }
-  const b = $('#rBook'); if (b) b.classList.toggle('active', !!on);
-  finishBookFlip();
-  buildReaderStage();
-  if (reader) show(reader.index, false, true);
-  applyReaderBg();
-  // 只有习惯菜单本来就开着才刷新它，避免从工具栏点「书页」时凭空弹出菜单
-  if (document.querySelector('.habit-menu')) openReaderHabitMenu($('#rHabit'), true);
-  toast(on ? '已开启真实书页模式：双页摊开，翻页带 3D 动画' : '已关闭真实书页模式');
-}
 async function applyComicHabit(id) {
   if (!reader) return;
   const comicId = reader.comic.id;
@@ -210,7 +184,6 @@ async function applyComicHabit(id) {
     if (!reader || reader.comic.id !== comicId) return;
     reader.comic.habitId = r.habitId || '';
     buildReaderStage();
-    const bm = $('#rBook'); if (bm) bm.classList.toggle('active', bookModeOn());
     show(reader.index, false, true);
     openReaderHabitMenu($('#rHabit'), true);
     toast(id ? `本部已设为「${habit().name}」` : '已恢复默认习惯');
@@ -315,22 +288,7 @@ function show(i, fromAuto = false, instant = false) {
     return;
   }
   const urls = reader.comic.pageUrls, h = habit(), step = habitStep();
-  const prev = reader.index;
   reader.index = groupStart(i);
-  if (bookModeOn()) {
-    // 书页模式：静态摊开；非即时翻页时播放 3D 掀页动画
-    const target = reader.index;
-    // 跳页（页码输入 / Home / End / 书签）跨过不止一摊，掀页动画的纸面对不上，直接切换
-    if (instant || target === prev || Math.abs(target - prev) > habitStep()) paintBookSpread(bookSpread(target));
-    else animateBookFlip(prev, target, target > prev ? 1 : -1,
-      () => { if (reader && bookModeOn()) paintBookSpread(bookSpread(target)); });
-    $('#rStage').scrollTop = 0;
-    updatePageInfo(reader.index); flushProgress();
-    for (let k = reader.index + step; k < Math.min(urls.length, reader.index + step * 2); k++) { const x = new Image(); x.src = urls[k]; }
-    for (let k = Math.max(0, reader.index - step); k < reader.index; k++) { const x = new Image(); x.src = urls[k]; }
-    if (!fromAuto) interruptAutoRead();
-    return;
-  }
   const pages = step === 1 ? [reader.index] : [reader.index, reader.index + 1].filter(k => k < urls.length);
   // 从右到左时第一页在右边，因此双页的 DOM 顺序反转
   const order = h.direction === 'rtl' && step === 2 ? [...pages].reverse() : pages;
@@ -350,6 +308,7 @@ function flip(d) {
 }
 function closeReader() {
   if (!reader) return;
+  readTrackStop(); // 阅读统计：结束本次计时并落盘
   // 推荐阅读：退出前记下刚才读的是哪本、读到第几页，随后落到它的详情页
   const recJust = state.recReading;
   const recInfo = recJust ? { comicId: recJust.comicId, title: reader.comic?.title || '', page: reader.index || 0 } : null;
@@ -360,8 +319,7 @@ function closeReader() {
   readerFull = false; clearTimeout(fullBarTimer);
   $('#reader').classList.remove('full', 'show-top', 'show-bottom'); // 元素会复用，class 必须清干净
   resetZoom(); // 缩放只在本次阅读会话内有效，下次打开回到 100%
-  reader = null; // 先置空，翻页动画的收尾回调就不会再画已不存在的书页
-  finishBookFlip();
+  reader = null;
   $('#reader').hidden = true; $('#reader').innerHTML = '';
   if (recJust) {
     state.recReading = null;
@@ -416,13 +374,41 @@ function seqAtEdge(d) {
   const last = Math.floor((n - 1) / step) * step;
   return d > 0 ? reader.index >= last : reader.index <= 0;
 }
-/** 开始顺序播放：按合集的编纂顺序从第 1 部读起。 */
-async function startBundlePlay(bundle) {
+/** 开始顺序播放：按合集的编纂顺序从第 startIndex 部（0-based，默认 0）读起。 */
+async function startBundlePlay(bundle, startIndex = 0) {
   const items = (bundle?.bundleItems || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   if (items.length < 2) return toast('合集至少要 2 部作品才能顺序播放');
-  seqMode = { bundleId: bundle.id, items: items.map(m => ({ id: m.id, title: m.title, order: m.order })), idx: -1 };
+  const at = Math.max(0, Math.min(items.length - 1, Number(startIndex) || 0));
+  seqMode = { bundleId: bundle.id, items: items.map(m => ({ id: m.id, title: m.title, order: m.order })), idx: at - 1 };
   const ok = await seqGo(1, true);
   if (!ok && seqMode) { seqMode = null; toast('合集里没有可阅读的作品'); }
+}
+
+/** 选集播放：弹窗列出合集全部作品，点一部即从那部开始按编纂顺序接着读。 */
+function openBundleEpisodePicker(bundle) {
+  const items = (bundle?.bundleItems || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
+  if (!items.length) return toast('合集里还没有作品');
+  const rows = items.map((m, i) => {
+    const lost = !!m.lost;
+    const prog = Math.max(0, Number(m.progress) || 0);
+    const pages = Number(m.pages) || 0;
+    const read = pages && prog >= pages - 1 ? '已读完' : prog > 0 ? `读到第 ${prog + 1} 页` : '未读';
+    return `<button type="button" class="ep-pick ${lost ? 'disabled' : ''}" data-eppick="${i}" ${lost ? 'disabled' : ''} title="${esc(m.title)}">
+      <span class="ep-no">${esc(m.order ?? i + 1)}</span>
+      <span class="ep-name">${esc(m.title)}${m.code ? `<small>禁漫号 ${esc(m.code)}</small>` : ''}</span>
+      <span class="ep-meta">${lost ? '已失联' : `${pages || '?'} 页 · ${read}`}</span>
+    </button>`;
+  }).join('');
+  modal('选集播放', `<div class="hint" style="margin:0 0 10px">从选中的那部开始阅读，读到底会按合集编纂顺序自动接下一部（共 ${items.length} 部）。</div>
+    <div class="ep-pick-list">${rows}</div>`,
+    `<span class="spacer"></span><button class="btn" data-close>取消</button>`);
+  document.querySelectorAll('[data-eppick]').forEach(el => {
+    el.onclick = () => {
+      const i = Number(el.dataset.eppick);
+      closeModal();
+      startBundlePlay(bundle, i);
+    };
+  });
 }
 /** 顺序播放切到下一部（dir=1）或上一部（dir=-1）；跳过失联作品。 */
 async function seqGo(dir, first = false) {

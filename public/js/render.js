@@ -40,11 +40,15 @@ async function render() {
   if (v !== 'detail' && state.detailEditing) {
     state.detailEditing = false; state.detailEditId = null; state.detailDraft = null; state.detailPicked = null;
   }
+  // 离开个人中心时丢弃「编辑个人资料」草稿：只有点「保存」才提交。
+  if (v !== 'profile' && state.profileEdit) state.profileEdit = null;
   if (v !== 'settings' && hotkeyCapture) hotkeyCapture = null; // 离开设置页取消录入
   if (v !== 'reader') closeReader();
   if (['recycle', 'bookmarks', 'detail'].includes(v) && state.selectMode) { state.selectMode = false; state.selected.clear(); }
   // 失败库的选择只对失败库有效：离开这一栏就退出，避免把别的列表也画成可勾选、并弹出失败库操作栏。
   if (state.selectMode && state.selectKind === 'failed' && v !== 'failed') { state.selectMode = false; state.selected.clear(); }
+  // 检视库同理：只有仍在这个重复检视库文件夹视图里才保留 dup 选择模式。
+  if (state.selectMode && state.selectKind === 'dup' && !isDupFolder()) { state.selectMode = false; state.selected.clear(); }
   try {
     if (v === 'home') { await loadHome(); if (!fresh()) return; content.innerHTML = viewHome(); }
     else if (v === 'recycle') { state.recycle = await api('/api/recycle'); if (!fresh()) return; setListPage(state.recycle?.items?.length || 0); content.innerHTML = viewRecycle(); }
@@ -111,14 +115,19 @@ async function render() {
       state.profile = await api('/api/profile'); if (!fresh()) return;
       content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
       if (v === 'settings') {
-      paintColorPicker(); refreshBatchStatus(); refreshDupStatus(); refreshProxyStatus(); refreshBrowserStatus();
-      refreshExportsCard(); refreshReaderCache(); refreshSimilarCard();
+      // 先等批量抓取状态取回再挂插件卡片：否则它的异步回包会晚到，把重抓失败写进
+      // #batchStatus 的提示盖回旧状态（如「待抓取 N 部」）。
+      paintColorPicker(); refreshLostStatus(); refreshProxyStatus(); refreshBrowserStatus();
+      refreshExportsCard(); refreshReaderCache(); await refreshTagCards();
+      await refreshBatchStatus();
       paintPluginCard(); await mountExtraPlugin();
       // 禁漫账号密码框由抓取插件 mountExtraPlugin() 插入 DOM，必须在它之后回填，
       // 否则 fillJmAccount 找不到 #setJmPass 直接返回，用户会以为密码没保存。
       fillJmAccount();
       window.IceDayHarmony?.mountSettings?.();
       window.IceDayScreenLock?.mountSettings?.();
+      applySetCards();
+      setupAboutPage(); // 「关于 IceDay」深色版本信息页事件绑定
     }
     }
     else {
@@ -157,15 +166,21 @@ async function render() {
   playViewEnter(v, prevView); // 仅切换视图时播放整页滑入；同视图重绘不重放，避免闪烁
   $('#content').classList.toggle('select-mode', state.selectMode);
   const selectBtn = $('#selectBtn');
-  if (selectBtn) selectBtn.classList.toggle('active-mode', state.selectMode);
+  if (selectBtn) {
+    selectBtn.classList.toggle('active-mode', state.selectMode);
+    selectBtn.title = isFailedFolder() ? '选择作品：可批量重抓或移出失败栏'
+      : isDupFolder() ? '选择作品：可批量移出重复检视库或删除'
+      : '选择作品：可批量删除、移动、压缩转发';
+  }
   if (state.selectMode) content.insertAdjacentHTML('afterbegin',
-    state.selectKind === 'failed' ? failedSelectBar() : selectBar());
+    state.selectKind === 'failed' ? failedSelectBar() : state.selectKind === 'dup' ? dupSelectBar() : selectBar());
   if (v === 'settings') applySettingsCategory(prevView !== 'settings');
   setupCoverLoading();
   setupRecommendCarousel();
   setupBundleCarousel();
   adaptWideCover();
   setupDetailEdit();
+  if (v === 'profile') setupProfileEdit(); // 编辑态的事件绑定（非编辑态直接返回）
   syncKbFocus(); // 键盘选择模式：重绘后按语义 id 恢复选中高亮；当前页没有该项则退出模式
   // 顶部一行：询问是否回到上次翻到的那一页（用户主动点左侧导航进来时才出现）
   const pr = state.pendingResume;

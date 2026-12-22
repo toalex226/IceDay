@@ -10,7 +10,7 @@ const path = require('path');
 const store = require('./store');
 const { scanRoot, collectPages, parseFolderName } = require('./scanner');
 const { comicFromEntry } = require('./metadata');
-const { nowISO, idFrom, naturalCompare, isAppDir, isUnder } = require('./util');
+const { nowISO, idFrom, naturalCompare, isImage, isAppDir, isUnder } = require('./util');
 
 const DUPLICATES_DIR = path.join(__dirname, '..', 'duplicates');
 const DEL_DIR = path.join(__dirname, '..', 'delete');
@@ -38,14 +38,59 @@ function uniqueDest(base) {
   return dest;
 }
 
-function moveFolder(src, dest) {
+/** 路径归一：反斜杠/正斜杠、大小写、尾斜杠统一，用来匹配自动合集容器路径。 */
+function normPathKey(p) {
+  return String(p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * 移动文件夹（异步版）：同盘 rename，跨盘（如 E: 书库 → 项目 duplicates/）走 fs.promises.cp。
+ * HTTP 服务跑在 Electron 主进程里，同步的 cpSync 会把窗口一起卡死；异步 fs 走 libuv 线程池，
+ * 复制期间主进程照常处理事件与渲染加载遮罩。cp 失败要清掉半成品目标目录，不留残留。
+ */
+async function moveFolderAsync(src, dest) {
   try {
-    fs.renameSync(src, dest);
+    await fs.promises.rename(src, dest);
   } catch (e) {
     if (!['EXDEV', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-    fs.cpSync(src, dest, { recursive: true });
-    fs.rmSync(src, { recursive: true, force: true });
+    try {
+      await fs.promises.cp(src, dest, { recursive: true, force: true });
+    } catch (err) {
+      try { await fs.promises.rm(dest, { recursive: true, force: true }); } catch (_) {}
+      throw err;
+    }
+    await fs.promises.rm(src, { recursive: true, force: true });
   }
+}
+
+/** collectPages 的异步版本：规则完全一致（同层图片→正篇，否则子目录按自然序分章节），
+ *  只是把逐层 readdir 换成 fs.promises，避免大文件夹搬运后同步走盘卡住主进程。 */
+async function collectPagesAsync(dir) {
+  let entries;
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
+  catch (_) { return { pages: [], chapters: [] }; }
+  const files = entries.filter(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))
+    .map(e => e.name).sort(naturalCompare);
+  if (files.length) {
+    return {
+      pages: files.map(f => path.join(dir, f)),
+      chapters: [{ name: '正篇', start: 0, count: files.length }]
+    };
+  }
+  const pages = [], chapters = [];
+  const subs = entries.filter(e => e.isDirectory() && !e.name.startsWith('.'))
+    .map(e => e.name).sort(naturalCompare);
+  for (const sub of subs) {
+    const p = path.join(dir, sub);
+    let subEntries;
+    try { subEntries = await fs.promises.readdir(p, { withFileTypes: true }); } catch (_) { continue; }
+    const imgs = subEntries.filter(e => e.isFile() && isImage(e.name) && !e.name.startsWith('.'))
+      .map(e => e.name).sort(naturalCompare);
+    if (!imgs.length) continue;
+    chapters.push({ name: sub, start: pages.length, count: imgs.length });
+    for (const f of imgs) pages.push(path.join(p, f));
+  }
+  return { pages, chapters };
 }
 
 /** p 属于哪个已添加书库（取最深的那个，兼容书库互为子目录的情况）。 */
@@ -118,14 +163,18 @@ function isSequelPair(a, b) {
 }
 
 /** 两份条目是否重复：名称相同或禁漫号相同（禁漫号须非空）。
- *  例外：标题呈明确分册关系（同前缀 + 1/2 或 一/二 等不同序号）时不算重复，
- *  它们属于同一部合集的不同分册。前缀相同但后缀不清晰的情况仍判重，留给用户比对。 */
+ *  例外：同合集的不同分集（albumId 相同、分集号不同）不算重复；
+ *  标题呈明确分册关系（同前缀 + 1/2 或 一/二 等不同序号）也不算重复。
+ *  前缀相同但后缀不清晰的情况仍判重，留给用户比对。 */
 function sameWork(a, b) {
+  // 同一合集的不同分集（albumId 相同、分集禁漫号不同）明确不算重复，即便标题一样。
+  const aa = String(a.albumId || '').trim(), ab = String(b.albumId || '').trim();
+  const ca = normCode(a.code), cb = normCode(b.code);
+  if (aa && ab && aa === ab && ca && cb && ca !== cb) return '';
   if (isSequelPair(a.title, b.title)) return '';
   const ta = normTitle(a.title), tb = normTitle(b.title);
-  const ca = normCode(a.code);
   const titleSame = !!ta && ta === tb;
-  const codeSame = !!ca && ca === normCode(b.code);
+  const codeSame = !!ca && ca === cb;
   if (!titleSame && !codeSame) return '';
   return titleSame && codeSame ? '名称与禁漫号均相同' : (titleSame ? '名称相同' : '禁漫号相同');
 }
@@ -223,6 +272,12 @@ function findDuplicates() {
   const seenIdx = new Map(); // 本次扫描里视为正主的条目，按标题/禁漫号索引，避免两两比较
   const byPath = new Map();
   const keeperIdx = buildKeeperIndex();
+  // 自动合集的大文件夹（容器）本身就是一个合集，里面的小文件夹已是合集成员，
+  // 容器目录不当作单部作品参与判重，否则合集会被反复当成重复项弹出来。
+  const bundleContainers = new Set();
+  for (const b of store.comics) {
+    if (b && b.isBundle && b.autoBundleSource) bundleContainers.add(normPathKey(b.autoBundleSource));
+  }
   // 注意：这里必须保留 duplicateHandled 的记录——下面靠 own.duplicateHandled
   // 把「比对过、已移回书库」的那份跳过。若在此排除，own 会是 undefined，那句
   // 判断就永远失效，用户会被反复要求判定同一批作品。
@@ -252,9 +307,12 @@ function findDuplicates() {
     const entries = scanFolderNames(root);
     for (const e of entries) {
       if (!e.path || inDuplicatesDir(e.path)) continue;
+      // 自动合集容器目录：视为一部合集作品（不是单部待判重文件夹）。
+      if (bundleContainers.has(normPathKey(e.path))) continue;
       const own = byPath.get(e.path.toLowerCase());
-      // 已经处理过的那份即使还在书库里，也不再列出来让用户重复处理。
-      if (own && own.duplicateHandled) continue;
+      // 用户已经判定的非重复（移回书库 / 确认重复 / 改用它）与已归入合集的作品
+      // （合集内视作一部作品）不再反复列出来让用户重判。
+      if (own && (own.duplicateHandled || own.inBundleId)) continue;
       const keeper = findKeeper(e, null, keeperIdx);
       let match = null, reason = '';
       if (keeper) {
@@ -324,14 +382,17 @@ function adoptOrphans() {
   return added;
 }
 
-/** 把勾选的重复文件夹移入检视库并保留记录。 */
-function moveDuplicates(ids) {
+/** 把勾选的重复文件夹移入检视库并保留记录。
+ *  异步搬运（跨盘复制不改原图、只复制图片本体）并合并写盘一次：服务跑在 Electron 主进程，
+ *  同步 cpSync + 逐部 save() 会把窗口冻住，这里全程 await fs.promises，循环结束统一落盘。 */
+async function moveDuplicates(ids) {
   ensureFolder();
   fs.mkdirSync(DUPLICATES_DIR, { recursive: true });
   const wanted = new Set((ids || []).map(String));
   const available = findDuplicates().items.filter(x => wanted.has(String(x.id)));
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed).map(f => f.path);
   const moved = [], failed = [];
+  let changed = false;
   for (const it of available) {
     try {
       if (!fs.existsSync(it.path) || !fs.statSync(it.path).isDirectory()) throw new Error('文件夹不存在');
@@ -339,9 +400,9 @@ function moveDuplicates(ids) {
       if (inDuplicatesDir(it.path)) throw new Error('已在检视库内');
       const dest = uniqueDest(path.join(DUPLICATES_DIR, path.basename(it.path)));
       const keeper = store.comic(it.keeperId) || findKeeper(it);
-      moveFolder(it.path, dest);
+      await moveFolderAsync(it.path, dest);
       // 必须在移动之后重新扫描：移动前算出的 cover 指向旧路径，会导致检视库里全是裂图。
-      const { pages, chapters } = collectPages(dest);
+      const { pages, chapters } = await collectPagesAsync(dest);
       let rec = it.hasRecord ? store.comic(it.recordId) : null;
       if (!rec) rec = comicFromEntry({ id: it.id, path: dest, folderName: path.basename(dest), title: it.title, code: it.code, pageCount: pages.length, cover: pages[0], chapters });
       rec.path = dest; rec.folderPath = dest; rec.folderName = path.basename(dest);
@@ -354,12 +415,14 @@ function moveDuplicates(ids) {
       rec.originalPath = it.path;
       // 记住它原本属于哪个书库：子目录以后被删掉也能回到同一个库，而不是落进第一个库。
       rec.originalRoot = rootOfPath(it.path, roots) || path.dirname(it.path);
-      store.upsertComic(rec);
+      store.upsertComic(rec, { deferred: true });
+      changed = true;
       moved.push({ id: rec.id, title: rec.title, from: it.path, to: dest, keeperId: rec.duplicateOf });
     } catch (e) {
       failed.push({ id: it.id, title: it.title, error: e.message });
     }
   }
+  if (changed) store.save();
   return { moved, failed, duplicatesDir: DUPLICATES_DIR };
 }
 
@@ -422,14 +485,14 @@ function compareDuplicate(id) {
  *  - 正主已失联或记录不存在 → 它已不再是"重复作品"，转正为普通作品并移回书库。
  * 只动数据与检视库内的文件夹，绝不删除任何文件。
  */
-function healDuplicates() {
+async function healDuplicates() {
   const result = { repairedCovers: 0, promoted: 0, promotedIds: [], droppedLost: 0 };
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed && !isReservedAppPath(f.path) && fs.existsSync(f.path)).map(f => f.path);
   for (const c of store.comics.filter(x => x.inDuplicates)) {
     const keeper = store.comic(c.duplicateOf);
     const keeperGone = !keeper || keeper.lost || !keeper.path || !fs.existsSync(keeper.path);
     if (c.path && fs.existsSync(c.path)) {
-      const { pages, chapters } = collectPages(c.path);
+      const { pages, chapters } = await collectPagesAsync(c.path);
       if (pages.length && (!c.cover || !fs.existsSync(c.cover))) {
         c.cover = pages[0]; c.pageCount = pages.length; c.chapters = chapters;
         result.repairedCovers++;
@@ -441,8 +504,8 @@ function healDuplicates() {
           const parent = restoreParentFor(c, roots);
           if (!parent) throw new Error('没有可用书库');
           const dest = uniqueDest(path.join(parent, path.basename(c.originalPath || c.path)));
-          moveFolder(c.path, dest);
-          const fresh = collectPages(dest);
+          await moveFolderAsync(c.path, dest);
+          const fresh = await collectPagesAsync(dest);
           c.path = dest; c.folderPath = dest; c.folderName = path.basename(dest); c.folderRoot = parent;
           if (fresh.pages.length) { c.cover = fresh.pages[0]; c.pageCount = fresh.pages.length; c.chapters = fresh.chapters; }
           delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt;
@@ -491,8 +554,8 @@ function listDuplicates() {
   return { items, count: items.length, duplicatesDir: DUPLICATES_DIR };
 }
 
-/** 误判纠正：把重复件文件夹移回原书库路径，清除检视标记。 */
-function restoreDuplicates(ids) {
+/** 误判纠正：把重复件文件夹移回原书库路径，清除检视标记（异步搬运，循环结束统一落盘）。 */
+async function restoreDuplicates(ids) {
   const wanted = new Set((ids || []).map(String));
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed && !isReservedAppPath(f.path)).map(f => f.path);
   const restored = [], failed = [];
@@ -504,19 +567,20 @@ function restoreDuplicates(ids) {
       const parent = restoreParentFor(c, roots);
       if (!parent) throw new Error('原书库已不存在，请先重新添加书库');
       const dest = uniqueDest(path.join(parent, path.basename(c.originalPath || src)));
-      moveFolder(src, dest);
-      const { pages, chapters } = collectPages(dest);
+      await moveFolderAsync(src, dest);
+      const { pages, chapters } = await collectPagesAsync(dest);
       c.path = dest; c.folderPath = dest; c.folderName = path.basename(dest); c.folderRoot = parent;
       if (pages.length) { c.cover = pages[0]; c.pageCount = pages.length; c.chapters = chapters; }
       delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt;
       delete c.originalPath; delete c.originalRoot;
-      c.duplicateHandled = true; // 已处理，下次检测不再提示
-      store.upsertComic(c);
+      c.duplicateHandled = true; // 已处理，下次检测不再提示（改名 / 入合集后也绝不抹掉）
+      store.upsertComic(c, { deferred: true });
       restored.push({ id: c.id, title: c.title, path: dest, root: parent });
     } catch (e) {
       failed.push({ id: c.id, title: c.title, error: e.message });
     }
   }
+  if (restored.length) store.save();
   return { restored, failed };
 }
 
@@ -525,7 +589,7 @@ function restoreDuplicates(ids) {
  * 用户数据（评分 / 书评 / 收藏 / 进度 / 书签）随内容一起迁移到留下来的这份，
  * 避免「换了个更好的文件，记录全丢」。
  */
-function replaceKeeper(id) {
+async function replaceKeeper(id) {
   const c = store.comic(String(id));
   if (!c || !c.inDuplicates) { const err = new Error('该作品不在检视库中'); err.status = 404; throw err; }
   const src = c.path;
@@ -552,19 +616,19 @@ function replaceKeeper(id) {
   if (keeperDir) {
     fs.mkdirSync(DEL_DIR, { recursive: true });
     recycled = uniqueDest(path.join(DEL_DIR, path.basename(keeperDir)));
-    moveFolder(keeperDir, recycled);
+    await moveFolderAsync(keeperDir, recycled);
   }
 
   // 2) 移出件接管位置；失败则把正主挪回原处，保证不会两边都没了。
   const finalDest = uniqueDest(dest);
   try {
-    moveFolder(src, finalDest);
+    await moveFolderAsync(src, finalDest);
   } catch (e) {
-    if (recycled && keeperDir) { try { moveFolder(recycled, keeperDir); } catch (_) {} }
+    if (recycled && keeperDir) { try { await moveFolderAsync(recycled, keeperDir); } catch (_) {} }
     throw new Error('还原失败（正主已放回原处）：' + (e.message || '移动文件夹失败'));
   }
 
-  const { pages, chapters } = collectPages(finalDest);
+  const { pages, chapters } = await collectPagesAsync(finalDest);
   c.path = finalDest; c.folderPath = finalDest; c.folderName = path.basename(finalDest);
   c.folderRoot = roots.find(r => inRoot(finalDest, r)) || path.dirname(finalDest);
   if (pages.length) { c.cover = pages[0]; c.pageCount = pages.length; c.chapters = chapters; }
@@ -599,7 +663,7 @@ function replaceKeeper(id) {
     keeper.favorite = false;
     delete keeper.collectionId; delete keeper.shelfTags; delete keeper.habitId;
     delete keeper.inDuplicates; delete keeper.duplicateOf; delete keeper.duplicateReason; delete keeper.duplicateAt;
-    store.upsertComic(keeper);
+    store.upsertComic(keeper, { deferred: true });
   }
   store.upsertComic(c);
   return {
@@ -609,12 +673,13 @@ function replaceKeeper(id) {
 }
 
 /** 确认重复：把重复件文件夹移入回收站（delete/），清除检视库标记；正主不受影响。 */
-function deleteDuplicates(ids) {
+async function deleteDuplicates(ids) {
   const wanted = new Set((ids || []).map(String));
   const deleteDir = path.join(__dirname, '..', 'delete');
   fs.mkdirSync(deleteDir, { recursive: true });
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed && !isReservedAppPath(f.path)).map(f => f.path);
   const deleted = [], removed = [], failed = [];
+  let changed = false;
   for (const c of store.comics.filter(x => x.inDuplicates && wanted.has(String(x.id)))) {
     try {
       const src = c.path;
@@ -626,7 +691,7 @@ function deleteDuplicates(ids) {
         continue;
       }
       const dest = uniqueDest(path.join(deleteDir, path.basename(src)));
-      moveFolder(src, dest);
+      await moveFolderAsync(src, dest);
       // 记录路径还原成它原本所属书库的位置，回收站里还原时即可放回原处（同样不能落到第一个书库）
       const backParent = restoreParentFor(c, roots);
       const backPath = backParent ? path.join(backParent, path.basename(c.originalPath || src)) : c.originalPath;
@@ -643,12 +708,14 @@ function deleteDuplicates(ids) {
       delete c.collectionId;
       // 清掉检视库专属标记（保留 originalPath 供回收站展示原位置）
       delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt;
-      store.upsertComic(c);
+      store.upsertComic(c, { deferred: true });
+      changed = true;
       deleted.push({ id: c.id, title: c.title, path: dest });
     } catch (e) {
       failed.push({ id: c.id, title: c.title, error: e.message });
     }
   }
+  if (changed) store.save();
   return { deleted, removed, failed, deleteDir };
 }
 

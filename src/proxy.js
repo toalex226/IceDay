@@ -46,7 +46,7 @@ function detectSystemProxy() {
  * 兜底：直接探测常见本地 HTTP 代理端口能否转发（不依赖 reg.exe）。
  * 白鲸 / Clash / V2Ray 默认常用这些端口；并发探测，命中即返回。
  */
-const COMMON_PORTS = [10810, 7890, 7891, 10809, 1080, 1087, 8888, 8080, 33210, 2080, 2081, 2082];
+const COMMON_PORTS = [7897, 10810, 7890, 7891, 10809, 1080, 1087, 8888, 8080, 33210, 2080, 2081, 2082];
 function probeOnePort(port) {
   return new Promise(resolve => {
     let done = false;

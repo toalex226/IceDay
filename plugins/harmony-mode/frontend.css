@@ -33,4 +33,24 @@ body.harmony-mode .profile-review-card:not(.harmony-exempt) .profile-review-titl
 body.harmony-mode .profile-review-card:not(.harmony-exempt) .profile-review-text{filter:blur(6px);user-select:none;pointer-events:none}
 body.harmony-mode .profile-fav:not(.harmony-exempt) .profile-fav-cover img{filter:blur(12px);transform:scale(1.12)}
 body.harmony-mode .profile-fav:not(.harmony-exempt) b{filter:blur(5px);user-select:none}
+/* 个人中心「精选」：封面与标题同样受和谐模式保护；豁免作品不打码。 */
+body.harmony-mode .profile-featured:not(.harmony-exempt) .profile-featured-cover img{filter:blur(12px);transform:scale(1.12)}
+body.harmony-mode .profile-featured:not(.harmony-exempt) b{filter:blur(5px);user-select:none}
+/* 个人中心右栏「最近书评」：与「我的书评」一致模糊标题与正文。 */
+body.harmony-mode .aside-review b,
+body.harmony-mode .aside-review-text{filter:blur(5px);user-select:none}
+/* 个人中心编辑面板：精选候选封面、收藏缩略图与候选标题。 */
+body.harmony-mode .fp-result-cover img,
+body.harmony-mode .pr-item-cover img{filter:blur(12px);transform:scale(1.12)}
+body.harmony-mode .fp-result b{filter:blur(4px);user-select:none}
+/* 书签页：卡片墙封面、列表缩略图、标题与书签原因一律模糊。 */
+body.harmony-mode .bm-cover img,
+body.harmony-mode .bm-thumb img{filter:blur(14px);transform:scale(1.08)}
+body.harmony-mode .bm-card-title,
+body.harmony-mode .bm-quote,
+body.harmony-mode .bm-title,
+body.harmony-mode .bm-reason{filter:blur(5px);user-select:none}
+/* 其他封面展示：重复对比封面、Ehentai 候选缩略图。 */
+body.harmony-mode .cmp-cover img,
+body.harmony-mode .eh-thumb img{filter:blur(12px);transform:scale(1.1)}
 body.harmony-mode .recap-cover:not(.harmony-exempt) img{filter:blur(8px);transform:scale(1.12)}

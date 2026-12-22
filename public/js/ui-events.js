@@ -46,11 +46,13 @@ document.addEventListener('click', async e => {
   }
   if (suppressClick) { suppressClick = false; return; }
   if (t.closest('.reader-menu') && !t.closest('button')) return;
-  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-bmlayout],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag],[data-exportreveal],[data-exportdel],[data-simmerge],[data-simaliasdel]');
+  const btn = t.closest('button,[data-read],[data-recread],[data-sel],[data-tag],[data-unpin],[data-dir],[data-sort],[data-del],[data-detail],[data-searchtag],[data-deltag],[data-bundledel],[data-bundleedit],[data-chapter],[data-delreview],[data-addfield],[data-rmfolder],[data-back],[data-delcomic],[data-restore],[data-purge],[data-folder],[data-collection],[data-expand],[data-addcollection],[data-delcollection],[data-applytheme],[data-deltheme],[data-preset],[data-readerpreset],[data-readertheme],[data-bmread],[data-bmedit],[data-bmdel],[data-bmlayout],[data-gotopage],[data-dupcompare],[data-duprestore],[data-dupdelete],[data-failedrestore],[data-basepreset],[data-bundlepart],[data-bundlegoto],[data-bmove],[data-bremove],[data-badd],[data-igndel],[data-coverrotate],[data-covermirror],[data-picktag],[data-exportreveal],[data-exportdel]');
   if (!btn) { closeMenus(); return; }
   const d = btn.dataset;
   if (btn.id === 'harmonyToggle') return toggleHarmony();
   if (d.settingscat) {
+    const prevCat = state.harmonySettingCat;
+    if (d.settingscat === 'about' && prevCat !== 'about' && typeof noteAboutEnter === 'function') noteAboutEnter(prevCat);
     state.harmonySettingCat = d.settingscat;
     applySettingsCategory(true);
     return;
@@ -82,7 +84,7 @@ document.addEventListener('click', async e => {
   if (d.picktag) return toggleDetailPick(d.pickfield, d.picktag);
   if (btn.id === 'detailEditCancel') return cancelDetailEdit();
   if ('close' in d || btn.classList.contains('modal-close')) return closeModal();
-  if (btn.id === 'editProfile') return openProfileEditor();
+  if (btn.id === 'editProfile') return startProfileEdit();
   if (btn.dataset.view === 'home') return navHome();
   if (btn.dataset.view) {
     const v = btn.dataset.view;
@@ -133,6 +135,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'failedRetryAll') return retryFailedItems();
   if (btn.id === 'failedRestoreSel') return restoreFailedItems([...state.selected]);
   if (btn.id === 'failedRetrySel') return retryFailedItems([...state.selected]);
+  if (btn.id === 'dupRestoreSel') return restoreSelectedDuplicates();
   if (btn.id === 'failedListBtn') return openFailedList();
   if (btn.id === 'failedOpenBtn') return openFailedLocation();
   if (d.recread) { markRecNav(d.recread); return openRecommended(d.recread); }
@@ -186,8 +189,6 @@ document.addEventListener('click', async e => {
   if (btn.id === 'rZoomInfo') return resetZoom();
   if (btn.id === 'rBookmark') return openBookmarkModal();
   if (btn.id === 'rHabit') return openReaderHabitMenu(btn);
-  if (btn.id === 'rBook') return setBookMode(!bookModeOn());
-  if ('bookmode' in d) return setBookMode(d.bookmode === '1');
   if (d.habitpages) return applyComicHabit(habitIdFrom(d.habitpages, habit().direction));
   if (d.habitdir) return applyComicHabit(habitIdFrom(String(habit().pages), d.habitdir));
   if (btn.id === 'rHabitReset') return applyComicHabit('');
@@ -215,8 +216,8 @@ document.addEventListener('click', async e => {
   if (d.sel) return toggleSelect(d.sel);
   if (btn.id === 'selectBtn') {
     if (state.selectMode) return exitSelectMode();
-    // 右上角「选择」按当前页面决定选择模式：失败库带「移出/重抓」，其余（含检视库）走通用模式
-    return enterSelectMode(isFailedFolder() ? 'failed' : 'delete');
+    // 右上角「选择」按当前页面决定选择模式：失败库带「重抓/移出」，检视库带「移出重复检视库/删除」，其余走通用模式
+    return enterSelectMode(isFailedFolder() ? 'failed' : isDupFolder() ? 'dup' : 'delete');
   }
   if (btn.id === 'exitSelect') return exitSelectMode();
   if (btn.id === 'selAll') {
@@ -231,6 +232,7 @@ document.addEventListener('click', async e => {
   if (d.fwddel) return deleteForwardItem(d.fwddel);
   if (btn.id === 'bundleSelected') return bundleFromSelection();
   if (btn.id === 'bundlePick') return startBundlePlay(state.detail);
+  if (btn.id === 'bundleSelect') return openBundleEpisodePicker(state.detail);
   if (btn.id === 'bundleEdit') return openBundleEditor(state.detail?.id);
   if (btn.id === 'bundleDissolve') return dissolveCurrentBundle();
   if (btn.id === 'makeBundle') return openBundleEditor('', state.detail?.id);
@@ -263,6 +265,9 @@ document.addEventListener('click', async e => {
     const dr = state.bundleDraft;
     if (!dr) return;
     dr.ids.splice(Number(d.bremove), 1);
+    // 编辑合集时移到只剩 1 部（或全部移出）：合集已不成立，自动按「完成」解散，
+    // 不再拦着让用户「至少保留两部」。新建合集仍可继续挑选作品。
+    if (dr.editId && dr.ids.length < 2) return saveBundle();
     paintBundleChosen(); paintBundleCandidates();
     return;
   }
@@ -337,17 +342,34 @@ document.addEventListener('click', async e => {
     return;
   }
   if (btn.id === 'addTagBtn') return openTagPicker();
-  /* 额外设置：插件包安装 / 删除 / 重新检测 */
+  /* 插件包：刷新商店 / 下载安装 / 删除 */
   if (btn.id === 'extraPluginRefresh') {
-    try { await refreshPluginStatus(); toast('已重新检测插件包'); }
-    catch (e) { toast('检测失败：' + e.message); }
+    const msg = $('#extraPluginMsg');
+    btn.disabled = true;
+    if (msg) msg.textContent = '正在刷新插件商店…';
+    try {
+      await refreshPluginState();
+      const r = await fetchPluginStore(true);
+      paintPluginCard(); applySetCards();
+      if (r.error) {
+        if (msg) msg.innerHTML = `<span style="color:#c0392b">刷新失败：${esc(r.error)}</span>`;
+        toast('刷新失败：' + r.error);
+      } else {
+        const n = storeItemsWithLocal().length;
+        if (msg) msg.textContent = `已从 GitHub 更新，共 ${n} 个插件`;
+        toast(`插件商店已刷新，共 ${n} 个插件`);
+      }
+    } catch (e) {
+      if (msg) msg.innerHTML = `<span style="color:#c0392b">刷新失败：${esc(e.message)}</span>`;
+      toast('刷新失败：' + e.message);
+    } finally { const b = $('#extraPluginRefresh'); if (b) b.disabled = false; }
     return;
   }
   if (d.plugininstall) {
     const id = d.plugininstall;
     const msg = $('#extraPluginMsg');
     btn.disabled = true;
-    if (msg) msg.innerHTML = '正在下载并安装插件包…（网络不通会在这里报错）';
+    if (msg) msg.textContent = '正在下载插件包…';
     try {
       const r = await api('/api/plugins/' + encodeURIComponent(id) + '/install', { method: 'POST', body: {} });
       toast(r.message || '插件安装成功');
@@ -362,10 +384,7 @@ document.addEventListener('click', async e => {
   if (d.plugindelete) {
     const p = pluginById(d.plugindelete);
     if (!p || !p.installed) return toast('插件包未安装');
-    const extraNote = ['JMComic-Tag-Skill', 'harmony-mode'].includes(p.id)
-      ? '以后想恢复，可在「可在线安装」里重新下载安装。'
-      : '删除后相关设置与功能会一起消失，如需恢复需把插件包重新放回 plugins 目录。';
-    const yes = await askConfirm('删除插件包', `<div style="font-size:13px;color:#666;line-height:1.9">将删除「${esc(p.name)}」插件包及其全部文件，<b>删除后无法还原</b>。${esc(extraNote)}<br>确定要删除吗？</div>`, '确认删除');
+    const yes = await askConfirm('删除插件包', `<div style="font-size:13px;color:#666;line-height:1.9">将删除「${esc(p.name)}」插件包及其全部文件。以后可在「插件商店」重新下载。<br>确定要删除吗？</div>`, '确认删除');
     if (!yes) return;
     btn.disabled = true;
     try {
@@ -409,43 +428,125 @@ document.addEventListener('click', async e => {
     finally { btn.disabled = false; }
     return;
   }
-  // 相似标签库：人工确认后把一组疑似重复/同义标签统一为同一个写法（合并会改写全库并登记别名）。
-  if (d.simmerge !== undefined) {
-    const field = $('#simField')?.value || 'tags';
+  // 标签库设置 · 无效标签：切换类型页签只重绘本页清单（不重拉全库数据）。
+  if (d.ignfieldtab) {
+    const u = tagUi();
+    if (u.ign !== d.ignfieldtab) { u.ign = d.ignfieldtab; paintIgnoredCard(); }
+    return;
+  }
+  // 标签库设置 · 合并标签：切换类型页签（清空副标签选择，主标签按字段各自保留）。
+  if (d.mergefieldtab) {
+    const u = tagUi();
+    if (u.merge === d.mergefieldtab) return;
+    u.merge = d.mergefieldtab;
+    u.mergeSubs.clear();
+    u.mergeCand = null;
+    paintMergeBoard();
+    loadMergeCandidates();
+    return;
+  }
+  // 合并标签：点候选 / 已选副标签切换勾选。
+  if (d.mergesub !== undefined) {
+    const u = tagUi();
+    const name = d.mergesub;
+    if (!name) return;
+    if (u.mergeSubs.has(name)) u.mergeSubs.delete(name); else u.mergeSubs.add(name);
+    paintMergeBoard();
+    return;
+  }
+  // 合并标签：选择主标签（复用标签库弹窗单选框；作者不在可选范围内）。
+  if (btn.id === 'mergePickMain') {
+    const u = tagUi();
+    if (u.merge === 'authors') return toast('作者标签不支持合并');
+    openTagPicker({
+      single: true,
+      fields: IGN_FIELDS.map(([v]) => v).filter(v => v !== 'authors'),
+      field: u.merge,
+      title: '选择主标签（保留）',
+      onPick: (field, name) => {
+        const cur = tagUi();
+        cur.merge = field;
+        cur.mergeMain[field] = name;
+        cur.mergeSubs.clear();
+        cur.mergeCand = null;
+        paintMergeBoard();
+        loadMergeCandidates();
+      }
+    });
+    return;
+  }
+  // 合并标签：相似候选没覆盖到的标签，可从标签库手动加为副标签（锁定当前类型，避免跨字段合并）。
+  if (btn.id === 'mergeAddOther') {
+    const u = tagUi();
+    const field = u.merge;
+    if (field === 'authors') return toast('作者标签不支持合并');
+    const main = String(u.mergeMain[field] || '').trim();
+    if (!main) return toast('请先选择主标签');
+    openTagPicker({
+      single: true,
+      fields: [field],
+      field,
+      title: '选择要合并的副标签',
+      onPick: (_field, name) => {
+        const cur = tagUi();
+        if (name === String(cur.mergeMain[field] || '').trim()) return toast('主标签本身不需要加入副标签');
+        cur.mergeSubs.add(name);
+        paintMergeBoard();
+      }
+    });
+    return;
+  }
+  // 合并标签：确认后把选中的副标签全部合并进主标签（改写全库并登记别名）。
+  if (btn.id === 'mergeDo') {
+    const u = tagUi();
+    const field = u.merge;
+    if (field === 'authors') return toast('作者标签不支持合并');
+    const to = String(u.mergeMain[field] || '').trim();
+    if (!to) return toast('请先选择主标签');
+    const from = [...u.mergeSubs].filter(n => n && n !== to);
+    if (!from.length) return toast('请至少选择一个要合并的副标签');
     const label = ignFieldLabel(field);
-    let from = [], to = '';
-    if (btn.id === 'simMergeBtn' || d.simmerge === 'manual') {
-      const fromOne = ($('#simFromSel')?.value || '').trim();
-      to = ($('#simToSel')?.value || '').trim();
-      if (!fromOne || !to) return toast('请先选择要合并的两个标签');
-      if (fromOne === to) return toast('来源与目标相同，无需合并');
-      from = [fromOne];
-    } else {
-      const gi = Number(d.simmerge);
-      const g = (state.simGroups || [])[gi];
-      if (!g) return toast('疑似重复列表已过期，请重新切换标签类型检测');
-      to = (document.querySelector(`[data-simtarget="${gi}"]`)?.value || '').trim();
-      if (!to) return toast('请先选择统一后的写法');
-      from = (g.items || []).map(it => it.name).filter(n => n !== to);
-      if (!from.length) return toast('这一组只有一种写法，无需合并');
-    }
-    const ok = await askConfirm('合并标签', `<div style="font-size:13px;color:#666;line-height:1.9">将「${esc(label)}」下的 ${from.length} 个写法合并为 <b style="color:#333">${esc(to)}</b>：<br><b>${from.map(esc).join('</b>、<b>')}</b> → <b style="color:#333">${esc(to)}</b><br>会改写全库作品里的这些标签、去重并登记别名（之后搜索旧写法也会关联到统一标签）；此操作不删除作品，但会直接改动标签数据。</div>`, '确认合并');
+    const ok = await askConfirm('合并标签', `<div style="font-size:13px;color:#666;line-height:1.9">将「${esc(label)}」下的 ${from.length} 个副标签合并到主标签 <b style="color:#333">${esc(to)}</b>：<br><b>${from.map(esc).join('</b>、<b>')}</b> → <b style="color:#333">${esc(to)}</b><br>会改写全库作品里的这些标签、去重并登记别名（之后搜索旧写法也会关联到主标签）；此操作不删除作品，但会直接改动标签数据。</div>`, '确认合并');
     if (!ok) return;
     btn.disabled = true;
     try {
       const r = await api('/api/tags/merge', { method: 'POST', body: { field, from, to } });
+      u.mergeSubs.clear();
+      u.mergeCand = null;
       await bootstrap(true);
       toast(`已统一为「${r.to || to}」：改写 ${r.comics} 部作品、合并重复写法 ${r.deduped || 0} 处、登记别名 ${r.aliases || 0} 条`);
     } catch (e) { toast('合并失败：' + e.message); btn.disabled = false; }
     return;
   }
-  if (d.simaliasdel !== undefined) {
-    const field = d.simaliasfield || 'tags', alias = d.simaliasdel;
-    if (!confirm(`解除别名「${alias}」？\n\n解除后：搜索「${alias}」不再关联到统一标签，之后抓取/导入带回这个写法也不再自动转换；已合并进作品的数据不会回退。`)) return;
+  // 合并标签：解除某条已合并别名（已改写的数据不回退）。
+  if (d.mergealiasdel !== undefined) {
+    const field = d.field || 'tags', alias = d.mergealiasdel;
+    if (!confirm(`解除「${ignFieldLabel(field)}」的合并别名「${alias}」？\n\n解除后，搜索「${alias}」不再关联到统一标签，之后抓取/导入带回这个写法也不再自动转换；已合并进作品的数据不会回退。`)) return;
     try {
-      const r = await api('/api/tags/aliases?field=' + encodeURIComponent(field) + '&alias=' + encodeURIComponent(alias), { method: 'DELETE' });
-      await bootstrap(true);
-      toast(r.removed ? '已解除别名：' + alias : '别名不存在或已解除');
+      await api('/api/tags/aliases?field=' + encodeURIComponent(field) + '&alias=' + encodeURIComponent(alias), { method: 'DELETE' });
+      await bootstrap();
+      toast('已解除别名：' + alias);
+    } catch (e) { toast('解除失败：' + e.message); }
+    return;
+  }
+  // 相似标签：切换类型页签。
+  if (d.simfieldtab) {
+    const u = tagUi();
+    if (u.sim === d.simfieldtab) return;
+    u.sim = d.simfieldtab;
+    u.simQ = '';
+    const search = $('#simSearch'); if (search) search.value = '';
+    paintSimilarCard();
+    return;
+  }
+  // 相似标签：解除等效关系（只删关系，不回退已补进作品的标签）。
+  if (d.simdel !== undefined) {
+    const field = d.field || 'authors', name = d.simdel;
+    if (!confirm(`解除「${ignFieldLabel(field)}」的等效标签「${name}」？\n\n解除后，搜索这个名字不再关联同组其它名字；已补进作品的标签不会回退。`)) return;
+    try {
+      await api('/api/tags/equivalents?field=' + encodeURIComponent(field) + '&name=' + encodeURIComponent(name), { method: 'DELETE' });
+      await bootstrap();
+      toast('已解除等效标签：' + name);
     } catch (e) { toast('解除失败：' + e.message); }
     return;
   }
@@ -474,7 +575,7 @@ document.addEventListener('click', async e => {
         if (a.error) bits.push(`解压失败 ${a.error}`);
         notes.push(`压缩包 ${bits.join('、') || `${a.total} 个未处理`}`);
       }
-      if (r.added) notes.push(`新增 ${r.added} 部`);
+      if (r.added) notes.push(`新增 ${r.added} 部${r.unfetched ? `（其中 ${r.unfetched} 部未抓取已入失败库）` : ''}`);
       if (r.autoBundles && (r.autoBundles.created || r.autoBundles.migrated || r.autoBundles.updated)) {
         notes.push(`自动合集 ${r.autoBundles.created + r.autoBundles.migrated + r.autoBundles.updated} 个`);
       }
@@ -532,8 +633,6 @@ document.addEventListener('click', async e => {
   if (hkSet) { hotkeyCapture = hkSet; return renderHotkeyPanel(); }
   if (hkDef) { hotkeyCapture = null; const a = HOTKEY_ACTIONS.find(x => x.key === hkDef); return saveHotkey(hkDef, a ? a.def : ''); }
   if (hkClr) { hotkeyCapture = null; return saveHotkey(hkClr, ''); }
-  if (btn.id === 'clipImportBtn') return importMetaFromClipboard();
-  if (btn.id === 'clipHelpBtn') return showClipHelp();
   /* 软件背景：内容区 / 左栏 / 顶栏各自设置默认、纯色、图片 */
   const bgSplit = v => { const i = String(v || '').indexOf(':'); return [String(v || '').slice(0, i), String(v || '').slice(i + 1)]; };
   if (d.bgmode) {
@@ -593,7 +692,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'saveSettings') {
     const proxyVal = $('#setProxy')?.value.trim() || '';
     const browserFetch = $('#setBrowserFetch') ? $('#setBrowserFetch').checked : true;
-    const historyLimit = clampHistoryLimit($('#setHistoryLimit')?.value);
+    const historyPages = clampHistoryPages($('#setHistoryPages')?.value);
     const jmUser = $('#setJmUser') ? $('#setJmUser').value.trim() : '';
     const jmPass = $('#setJmPass') ? $('#setJmPass').value : '';
     // 和谐模式设置来自可选插件：插件未加载时字段不存在，不提交也不改动已保存的值。
@@ -607,7 +706,7 @@ document.addEventListener('click', async e => {
       metadataBaseUrl: $('#setBase') ? $('#setBase').value.trim() : (state.boot.settings.metadataBaseUrl || ''),
       metadataSearchPath: $('#setPath') ? $('#setPath').value.trim() : (state.boot.settings.metadataSearchPath || ''),
       proxy: proxyVal,
-      browserFetch, historyLimit, jmUser, jmPass
+      browserFetch, historyPages, jmUser, jmPass
     };
     if (hasHarmonyUi) { body.harmonyDefaultOn = harmonyDefaultOn; body.harmonyExemptTags = harmonyExemptTags; }
     // 压缩密码：留空表示不改动已保存的密码（后端不会下发原密码，无法回填输入框）
@@ -671,15 +770,6 @@ document.addEventListener('click', async e => {
   if (btn.id === 'browserCloseBtn') return closeBrowserWindow();
   if (btn.id === 'batchFetchBtn') return startBatchFetch();
   if (btn.id === 'batchCancelBtn') return cancelBatchFetch();
-  if (btn.id === 'dupScanBtn') {
-    toast('正在扫描书库中的重复作品…');
-    await offerDuplicateCleanup(); await bootstrap(); renderNav(); return refreshDupStatus();
-  }
-  if (btn.id === 'dupOpenBtn') {
-    try { await api('/api/duplicates/open', { method: 'POST', body: {} }); }
-    catch (e) { toast(e.message); }
-    return;
-  }
   if (btn.id === 'exportsOpenDir') return openExportsDir();
   if (d.exportreveal) return openExportsDir(d.exportreveal);
   if (d.exportdel) return deleteExportFile(d.exportdel);
@@ -690,7 +780,7 @@ document.addEventListener('click', async e => {
     if (!ok) return;
     try {
       const r = await api('/api/comics/purge-lost', { method: 'POST', body: { all: true } });
-      await bootstrap(); renderNav(); refreshDupStatus();
+      await bootstrap(); renderNav(); refreshLostStatus();
       toast(`已清理 ${r.removed} 部失联记录`);
     } catch (e) { toast(e.message); }
     return;

@@ -68,18 +68,18 @@ function openPackageMenu() {
   modal('打包数据', `<div class="pkg-options">
     <button type="button" class="pkg-option" id="pkgWorks">
       <b>作品数据</b>
-      <span>作品标签、作者、简介等元数据，以及制作的合集；可分享给他人，对方解压到项目根目录后自动生效，无需重新抓取。</span>
+      <span>分享作品标签、合集等元数据。</span>
     </button>
     <button type="button" class="pkg-option" id="pkgUser">
       <b>用户数据</b>
-      <span>个人中心资料与精选、快捷标签、收藏、书签、阅读进度、全部设置与账号凭据。仅限本机备份，<b class="pkg-warn">请勿分享给他人</b>。</span>
+      <span>本机备份资料、设置与账号凭据，<b class="pkg-warn">勿分享</b>。</span>
     </button>
   </div>`, `<span class="spacer"></span><button class="btn" data-close>取消</button>`, true);
   $('#pkgWorks').onclick = async () => { closeModal(); await runPackaging('works'); };
   $('#pkgUser').onclick = async () => {
     closeModal();
     const ok = await askConfirm('打包用户数据',
-      `<div style="font-size:13px;color:#666;line-height:1.9">用户数据包包含你的个人资料、收藏、书签、设置与<b style="color:#d9534f">禁漫 / 和谐 / 压缩等账号凭据</b>，仅用于本机备份。<br>请勿发送给他人或上传公开位置。</div>`,
+      `<div style="font-size:13px;color:#666;line-height:1.9">包含个人资料、设置与<b style="color:#d9534f">账号凭据</b>，仅限本机备份，请勿分享。</div>`,
       '继续打包');
     if (ok) await runPackaging('user');
   };

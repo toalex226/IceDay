@@ -1,17 +1,10 @@
 /* IceDay 前端 · settings-events.js
- * 设置页/全局输入事件：重复状态刷新、输入与变更监听。
+ * 设置页/全局输入事件：失联状态刷新、输入与变更监听。
  * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
 'use strict';
 
-async function refreshDupStatus() {
-  try {
-    // 纯内存计数；全盘扫描只在用户点「检测并处理重复」时执行，进设置页不再卡。
-    const r = await api('/api/duplicates/status');
-    const p = $('#dupPendingCount'), m = $('#dupMovedCount');
-    if (p) p.textContent = r.scanned ? r.pendingCount : '点击检测';
-    if (m) m.textContent = r.count;
-  } catch (_) { /* 设置页状态非关键 */ }
+async function refreshLostStatus() {
   const lc = $('#lostCount');
   if (lc) lc.textContent = state.boot?.stats?.lost ?? 0;
 }
@@ -31,6 +24,8 @@ async function refreshReaderCache() {
 document.addEventListener('input', e => {
   const t = e.target;
   if (t?.id === 'setCropTolerance') { const v = $('#cropTolVal'); if (v) v.textContent = t.value; return; }
+  // 标签库设置 · 相似标签：按名字筛选等效关系。
+  if (t?.id === 'simSearch') { const u = tagUi(); u.simQ = t.value; paintSimilarList(); return; }
   if (!t.matches?.('input[data-bgedgeblur]')) return;
   const area = t.dataset.bgedgeblur, cfg = BG_AREAS_UI[area];
   if (!cfg) return;
@@ -70,8 +65,6 @@ document.addEventListener('change', async e => {
     } catch (err) { toast(err.message); refreshReaderCache(); }
     return;
   }
-  // 相似标签库：切换字段后重新检测疑似重复分组并刷新手动合并下拉与别名清单。
-  if (e.target?.id === 'simField') { refreshSimilarCard(); return; }
   // 个性化设置「自动裁剪白边」：即时生效 + 自动保存（滑杆松开才提交，拖动中只更新数值标签）。
   if (e.target?.id === 'setAutoCrop') return saveCropSettings({ autoCrop: e.target.checked });
   if (e.target?.id === 'setCropSmartBg') return saveCropSettings({ cropSmartBg: e.target.checked });

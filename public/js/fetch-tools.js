@@ -347,9 +347,10 @@ function paintBatchStatus(s) {
           : (s.done
             ? (s.scope === 'all'
               ? `上次重抓全库：共 ${s.total} 部，成功 ${s.updated}，本次没抓到 ${s.failed} 部（<b>保留原有数据，没有进失败库</b>）`
+                + `${s.renamed ? `；本地文件夹改名 <b>${s.renamed}</b> 部` : ''}`
                 + `${s.ignoredStripped ? `；顺手删掉无效标签 <b>${s.ignoredStripped}</b> 条` : ''}`
                 + `；待抓取 ${s.pending} 部${s.failed && s.errors?.length ? '；没抓到的：' + s.errors.map(x => x.title || x.code).join('、') : ''}`
-              : `上次完成：共 ${s.total} 部，成功 ${s.updated}，失败 ${s.failed}${s.markedFailed ? `（${s.markedFailed} 部已归入「抓取失败库」，文件仍在原书库）` : ''}${s.ignoredStripped ? `；顺手删掉无效标签 ${s.ignoredStripped} 条` : ''}；待抓取 ${s.pending} 部${s.failed && s.errors?.length ? '；失败：' + s.errors.map(x => x.title || x.code).join('、') : ''}`)
+              : `上次完成：共 ${s.total} 部，成功 ${s.updated}，失败 ${s.failed}${s.markedFailed ? `（${s.markedFailed} 部已归入「抓取失败库」，文件仍在原书库）` : ''}${s.renamed ? `；本地文件夹改名 ${s.renamed} 部` : ''}${s.ignoredStripped ? `；顺手删掉无效标签 ${s.ignoredStripped} 条` : ''}；待抓取 ${s.pending} 部${s.failed && s.errors?.length ? '；失败：' + s.errors.map(x => x.title || x.code).join('、') : ''}`)
             : `待抓取 ${s.pending} 部`));
   }
   const scopeNow = $('#batchScope')?.value || 'pending';
@@ -388,8 +389,8 @@ async function pollBatchFetch() {
     // 抓取会写入新标签/作者；标签库候选来自启动快照，跑完必须立刻同步。
     await refreshBootMeta();
     toast(s.canceled
-      ? `批量抓取已取消：完成 ${s.done} 部，成功 ${s.updated} 部`
-      : `批量抓取完成：成功 ${s.updated} 部，失败 ${s.failed} 部`);
+      ? `批量抓取已取消：完成 ${s.done} 部，成功 ${s.updated} 部${s.renamed ? `，改名 ${s.renamed} 部` : ''}`
+      : `批量抓取完成：成功 ${s.updated} 部，失败 ${s.failed} 部${s.renamed ? `，改名 ${s.renamed} 部` : ''}`);
   }
 }
 async function startBatchFetch() {
@@ -407,7 +408,8 @@ async function startBatchFetch() {
       const extra = state.batchIncludeManual ? '' : `其中你自己标注过的 <b>${manual || '若干'}</b> 部默认跳过（勾选上面的选项可以一起覆写）。`;
       const yes = await askConfirm('重抓全部作品',
         `<div style="font-size:13px;color:#666;line-height:1.9">将按禁漫号重抓全库 <b>${nAll || '全部'}</b> 部作品的标签、作者、人物、原作与简介，用来补齐「以前抓少了」的字段。<br>`
-        + `· <b>合集里的成员各自单独抓</b>，合集只是合并显示：不会解散、不会改文件夹、成员仍在合集里；<br>`
+        + `· <b>抓完会把本地文件夹改名为「作品名_禁漫号」</b>（已经是这个名的不动；拿不准作品名时保持原名，不会硬改）；<br>`
+        + `· <b>合集里的成员各自单独抓</b>，合集只是合并显示：不会解散、成员仍在合集里，成员各自的文件夹同样按抓取结果改名；<br>`
         + `· 抓回来的标签若在<b>无效标签库</b>里，会被当场删掉，以后也不会再写回；<br>`
         + `· 这次没抓到的作品<b>保留原有数据，不会进失败库</b>；<br>`
         + `· 已抓取过的也会重新抓，作品多的库会比较久，可随时点「取消抓取」。${extra ? '<br>' + extra : ''}</div>`,

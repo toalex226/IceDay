@@ -6,13 +6,13 @@
  */
 const store = require('../../src/store');
 const batch = require('./batch');
+const { restoreFailed } = require('../../src/failed');
 const {
   applyFetched,
-  displayTitleOf,
   fetchOnline,
   nowISO,
   publicComic,
-  renameComicFolderToTitle,
+  renameComicFolderForFetched,
   sendJson
 } = require('../../src/api-shared');
 
@@ -48,19 +48,24 @@ async function handleSingle(req, res, u, body) {
   }
   // 一键抓取作品名并改名：界面只显示作品名（不带禁漫号），本地文件夹用「作品名_禁漫号」。
   // 抓到的标题始终覆盖旧值（包括之前误带编号的展示名）；用户手动改过的名字也按这次抓取结果纠正。
+  // 改名走统一入口 renameComicFolderForFetched，与批量抓取/自动抓取保持同一命名规则。
   {
-    const name = displayTitleOf(remote.title || c.title, c.code);
-    if (name) {
-      c.title = name;
-      if (!c.isBundle && renameComicFolderToTitle(c, name)) {
-        renamedFolder = true;
-        renameNote = `已重命名为「${c.folderName}」`;
-      }
+    const rename = renameComicFolderForFetched(c, remote);
+    if (rename.name) c.title = rename.name;
+    if (rename.renamed) {
+      renamedFolder = true;
+      renameNote = `已重命名为「${c.folderName}」`;
     }
   }
 
+  // 之前在失败库里的作品抓取成功即移出（与批量重抓一致；只是清标记，不动文件）。
+  const clearedFailed = !!c.inFailed;
+  if (clearedFailed) {
+    try { restoreFailed([c.id]); } catch (e) { console.error('单部抓取移出失败库失败', e.message); }
+  }
   store.upsertComic(c);
   const out = publicComic(c, true);
+  if (clearedFailed) out.clearedFailed = true;
   if (codeNote) out.codeNote = codeNote;
   if (renamedFolder) out.renamedFolder = true;
   if (renameNote) out.renameNote = renameNote;

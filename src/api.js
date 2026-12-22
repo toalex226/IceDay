@@ -51,6 +51,7 @@ module.exports = {
   helpers: {
     applyFetched: shared.applyFetched,
     renameComicFolderToTitle: shared.renameComicFolderToTitle,
+    renameComicFolderForFetched: shared.renameComicFolderForFetched,
     displayTitleOf: shared.displayTitleOf,
     testJmLogin: shared.testJmLogin,
     fetchOnline: shared.fetchOnline

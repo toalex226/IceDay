@@ -7,7 +7,7 @@
 /* ---------- 批量抓取失败件 ---------- */
 async function restoreFailedItems(ids) {
   if (!ids?.length) return toast('没有需要放回的作品');
-  const yes = await askConfirm('移出失败栏', `<div style="font-size:13px;color:#666;line-height:1.9">把 <b>${ids.length}</b> 部作品从「抓取失败库」里移出，<b>文件本来就在原书库，不会被移动</b>；书评与进度都保留，失败原因会从名单里移除。</div>`, '移出失败栏');
+  const yes = await askConfirm('移出失败栏', `<div style="font-size:13px;color:#666;line-height:1.9">把 <b>${ids.length}</b> 部作品从「抓取失败库」里移出，<b>文件本来就在原书库，不会被移动</b>；书评与进度都保留，失败原因会从名单里移除。移出后不会再被自动归入失败库（手动重抓成功则恢复普通作品）。</div>`, '移出失败栏');
   if (!yes) return;
   try {
     const r = await api('/api/failed/restore', { method: 'POST', body: { ids } });
@@ -27,13 +27,15 @@ async function retryFailedItems(ids) {
     state.selectMode = false; state.selected.clear();
     toast(`已移出失败栏 ${r.restored || 0} 部，开始重抓 ${r.total} 部`);
     await bootstrap();
-    await go('settings');
+    // 直接落到「设置 → 额外设置 → 批量抓取元数据 JMComic」二级页，用户不用自己翻分类找进度。
+    await gotoSettingsCard('setBatch', 'extra');
     const sc = $('#batchScope'); if (sc) sc.value = 'failed';
+    refreshBatchStatus(); // 卡片刚挂载，先把当前进度/状态栏画出来，别等第一次轮询
     stopBatchPoll();
     batchPollTimer = setInterval(pollBatchFetch, 1200);
   } catch (e) {
-    // 登录预检失败要看得见：跳到设置页把原因写在批量抓取状态栏，而不是 toast 一闪而过。
-    try { await go('settings'); } catch (_) {}
+    // 登录预检失败要看得见：跳到批量抓取元数据页把原因写在状态栏，而不是 toast 一闪而过。
+    try { await gotoSettingsCard('setBatch', 'extra'); } catch (_) {}
     const st = $('#batchStatus');
     if (st) st.innerHTML = '<span style="color:#c0392b">重抓失败作品无法开始：' + esc(e.message || '未知错误')
       + '<br>网络/VPN 恢复后重试；或清空禁漫账号走匿名抓取。</span>';

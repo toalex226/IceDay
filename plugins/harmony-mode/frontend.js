@@ -108,7 +108,7 @@ function askHarmonyClearAuth() {
     const secRows = canSecurity ? `<div class="hint" style="margin-top:10px">或者回答任意一道密保问题：</div>` + qs.map((q, i) =>
       `<div class="form-row"><label>${esc(q)}</label><input type="text" id="harmonyClearSec${i}" autocomplete="off" placeholder="答对任意一题即可"></div>`).join('') : '';
     const body = `<div class="form-row"><label>当前密码</label><input type="password" inputmode="numeric" id="harmonyClearPin" maxlength="12" autocomplete="off" placeholder="输入 4–12 位数字"></div>
-      ${secRows}<div class="hint">输入正确密码，或答对任意一道密保问题，二者满足其一即可。</div>`;
+      ${secRows}<div class="hint">密码或任一密保问题，答对其一即可。</div>`;
     modal('清除和谐模式密码', body, `<span class="spacer"></span><button class="btn" data-close id="harmonyClearCancel">取消</button><button class="btn primary" id="harmonyClearOk">验证并清除</button>`, true);
     const done = v => { pendingConfirm = null; closeModal(); resolve(v); };
     pendingConfirm = () => done(false);
@@ -194,22 +194,22 @@ function harmonySettingsHtml() {
   const s = state.boot?.settings || {};
   return `  <section class="set-card" id="setHarmony" data-setcat="security"><h2>和谐模式</h2>
     <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setHarmonyDefault" ${s.harmonyDefaultOn ? 'checked' : ''}>启动时默认开启和谐模式</label>
-    <div class="hint" style="margin:0 0 12px">开启后所有封面、作品名与标签都会模糊；<b>右上角开关的状态会被记住</b>，下次启动仍是上次的开/关。进入和谐模式无需密码；设置密码后，退出时需要校验。带豁免标签的作品不打码。</div>
-    <div class="hint" style="margin:0 0 12px">快捷键：可在「通用设置 → 快捷键」中修改「切换和谐模式」的组合键。</div>
+    <div class="hint" style="margin:0 0 12px">封面、标题与标签模糊；退出需密码。</div>
+    <div class="hint" style="margin:0 0 12px">快捷键可改。</div>
     <div class="form-row"><label>和谐模式密码</label>
       <button class="btn small primary" id="harmonySetPass">设置 / 修改密码</button>
       <button class="btn small danger" id="harmonyClearPass" ${s.harmonyPassSet ? '' : 'disabled'}>清除密码</button>
       <span class="hint" style="margin:0">${s.harmonyPassSet ? '已设置密码' : '未设置密码'}</span></div>
     <div class="security-qa" id="harmonyQa">
       <div class="security-qa-title">自定义密保问题</div>
-      <div class="hint" style="margin:0 0 12px">默认只有一道问题，点「+ 增加问题」最多加到 ${HARMONY_QA_MAX} 道，点「移除」可减回一道；问题文本可自己填写，留空则按序号使用内置预设题。保存时各题都要填答案；清除密码时可用密保答案作为验证方式。</div>
+      <div class="hint" style="margin:0 0 12px">最多 ${HARMONY_QA_MAX} 道，答案可用于清除密码验证。</div>
       <div id="harmonyQaRows">${harmonyQuestions().map((q, i) => harmonyQaRowHtml(i, q)).join('')}</div>
       <div class="form-row"><label>&nbsp;</label><button class="btn small" id="harmonyQaAdd">+ 增加问题</button>
         <button class="btn small primary" id="harmonySaveQa">保存密保问题与答案</button>
         <span class="hint" style="margin:0" id="harmonyQaCount"></span></div>
     </div>
     <div class="form-row" style="margin-top:14px"><label>豁免标签</label><input type="text" id="harmonyExempt" value="${esc((s.harmonyExemptTags || []).join(', '))}" placeholder="逗号分隔，如：全年龄, 已打码"></div>
-    <div class="hint" style="margin:0">预留接口：命中这些标签（分类 / 作者 / 人物 / 原作任一字段）的作品不会被和谐模糊；合集按成员标签并集判断。</div>
+    <div class="hint" style="margin:0">命中这些标签的作品不模糊。</div>
   </section>`;
 }
 function mountHarmonySettings() {

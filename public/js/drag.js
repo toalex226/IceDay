@@ -224,14 +224,16 @@ document.addEventListener('mouseup', () => {
   if (d.over) applyNavDrag(d);
 });
 
-/* ---------- 详情页标签 → 左栏快捷入口（长按拖动） ---------- */
+/* ---------- 详情页标签 → 左栏快捷入口 / 其它标签字段（长按拖动） ---------- */
+// 四个可互相拖放的标签字段（详情页 .field[data-tagfield]）；禁漫号等非标签字段不参与。
+const TAG_FIELD_FULL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
 function startTagPinDrag(d) {
   d.active = true;
   suppressClick = true;
   const kind = PIN_FIELD_LABEL[d.field] || '标签';
   const ghost = document.createElement('div');
   ghost.className = 'drag-ghost nav-drag-ghost tag-pin-ghost';
-  ghost.innerHTML = `<em>${kind}</em><span>${esc(d.tag)}</span><small>拖到左栏「我的标签」建立快捷入口</small>`;
+  ghost.innerHTML = `<em>${kind}</em><span>${esc(d.tag)}</span><small>拖到左栏「我的标签」或其它标签字段</small>`;
   document.body.appendChild(ghost);
   d.ghost = ghost;
   document.body.classList.add('tag-pin-dragging');
@@ -241,6 +243,7 @@ function endTagPinDragVisuals(d) {
   d.ghost?.remove();
   document.body.classList.remove('tag-pin-dragging');
   $('#tagSection')?.classList.remove('tag-pin-target');
+  document.querySelectorAll('.field.tag-field-target').forEach(x => x.classList.remove('tag-field-target'));
 }
 function cancelTagPinDrag() {
   const d = tagPinDrag;
@@ -262,9 +265,44 @@ document.addEventListener('mousemove', e => {
   Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
   const under = document.elementFromPoint(e.clientX, e.clientY);
   d.over = !!(under && under.closest('#tagSection'));
+  // 其它标签字段落点：只能拖到「不同于来源字段」的那三个字段行上。
+  const fieldEl = under ? under.closest('.field[data-tagfield]') : null;
+  const target = fieldEl && fieldEl.dataset.tagfield !== d.field ? fieldEl.dataset.tagfield : '';
+  d.overField = target;
+  document.querySelectorAll('.field.tag-field-target').forEach(x => { if (!target || x !== fieldEl) x.classList.remove('tag-field-target'); });
+  if (target && fieldEl) fieldEl.classList.add('tag-field-target');
   $('#tagSection')?.classList.toggle('tag-pin-target', d.over);
-  if (d.ghost?.querySelector('small')) d.ghost.querySelector('small').textContent = d.over ? '松手即建立快捷入口' : '拖到左栏「我的标签」建立快捷入口';
+  const small = d.ghost?.querySelector('small');
+  if (small) small.textContent = target ? `松手添加到「${TAG_FIELD_FULL[target] || target}」`
+    : d.over ? '松手即建立快捷入口' : '拖到左栏「我的标签」或其它标签字段';
 });
+/** 把标签从来源字段添加到另一个标签字段（保留原字段，可在原字段点 × 删除）。
+ *  普通作品走 /meta 整字段保存；合集走 /bundleMeta 的 add，同步到所有分册。 */
+async function addTagToField(toField, tag) {
+  const label = TAG_FIELD_FULL[toField] || toField;
+  const c = state.detail;
+  if (!c || state.view !== 'detail') return;
+  const key = x => String(x).trim().toLowerCase();
+  const cur = Array.isArray(c[toField]) ? c[toField] : [];
+  if (cur.some(x => key(x) === key(tag))) { toast(`这部作品已经有这个${label}了：${tag}`); return; }
+  try {
+    if (c.isBundle) {
+      const r = await api(`/api/comics/${encodeURIComponent(c.id)}/bundleMeta`, { method: 'POST', body: { op: 'add', field: toField, value: tag } });
+      if (!r.changed) { toast(`这个合集已经有这个${label}了：${tag}`); return; }
+      await refreshDetail();
+      toast(`已把「${tag}」添加到合集 ${r.changed} 部分册的${label}`);
+    } else {
+      const done = await api(`/api/comics/${encodeURIComponent(c.id)}/meta`, { method: 'POST', body: { [toField]: [...cur, tag] } });
+      // 新值被无效标签库拦截时，后端会放进 ignoredDropped 并丢弃，不能假装添加成功。
+      if (Array.isArray(done?.ignoredDropped) && done.ignoredDropped.length) {
+        toast(`「${tag}」已设为无效标签，不能添加`);
+        return;
+      }
+      await refreshDetail();
+      toast(`已把「${tag}」添加为${label}`);
+    }
+  } catch (e) { toast('添加失败：' + (e.message || '未知错误')); }
+}
 document.addEventListener('mouseup', async () => {
   const d = tagPinDrag;
   if (!d) return;
@@ -273,6 +311,7 @@ document.addEventListener('mouseup', async () => {
   endTagPinDragVisuals(d);
   if (!d.moved) { suppressClick = false; return; } // 长按后原地松手：仍按普通点击
   setTimeout(() => { suppressClick = false; }, 90);
+  if (d.overField) { await addTagToField(d.overField, d.tag); return; }
   if (!d.over) return;
   try {
     const r = await api('/api/pin-tags', { method: 'POST', body: { tag: d.tag, field: d.field } });

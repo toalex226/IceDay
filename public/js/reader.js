@@ -1,5 +1,5 @@
 /* IceDay 前端 · reader.js
- * 阅读器状态与核心：习惯/自动阅读、缩放、滚动对齐、进度条、书页翻转。
+ * 阅读器状态与核心：习惯/自动阅读、缩放、滚动对齐、进度条。
  * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
 'use strict';
@@ -16,11 +16,7 @@ function habitById(id) { return habitList().find(h => h.id === id) || habitList(
 /** 作品单独设置优先，否则跟随设置页的默认习惯。 */
 function currentHabitId() { return reader?.comic.habitId || state.boot?.settings?.defaultHabitId || '1-ltr'; }
 function habit() { return habitById(currentHabitId()); }
-/** 真实书页模式：只在左右翻页下生效，且固定双页摊开（一本摊开的书）。 */
-function bookModeOn() {
-  return !!state.boot?.settings?.bookMode && habit().direction !== 'down';
-}
-function habitStep() { return bookModeOn() ? 2 : (habit().pages || 1); }
+function habitStep() { return habit().pages || 1; }
 function groupStart(i) {
   const step = habitStep(), last = Math.floor((reader.comic.pageUrls.length - 1) / step) * step;
   return Math.max(0, Math.min(Math.floor(i / step) * step, last));
@@ -201,6 +197,57 @@ function bindZoomDrag() {
 const hold = { dir: 0, raf: 0, start: 0, last: 0 };
 let progressAt = 0, lastProgressPage = -1, topRefreshRaf = 0;
 
+/* ---- 阅读统计：阅读时长（秒）与翻页数 ----
+ * 开阅读器开始计时，页面隐藏时暂停，关阅读器/定时把增量上报后端累加。
+ * 只上报「本次新增」的增量，后端统一累加，避免多标签页互相覆盖。 */
+const readTrack = { active: false, lastTick: 0, seconds: 0, pages: 0, lastPage: -1, timer: 0, flushing: false };
+const READ_FLUSH_MS = 15000; // 每 15 秒落盘一次，异常退出最多丢 15 秒
+function readTrackFlush() {
+  if (!readTrack.active || readTrack.flushing) return Promise.resolve();
+  if (!readTrack.seconds && !readTrack.pages) return Promise.resolve();
+  const seconds = readTrack.seconds, pages = readTrack.pages;
+  readTrack.seconds = 0; readTrack.pages = 0; // 先清零：失败时下面再滚回去，下个周期重试
+  readTrack.flushing = true;
+  return api('/api/read-stats', { method: 'POST', body: { seconds, pages } })
+    .catch(() => { readTrack.seconds += seconds; readTrack.pages += pages; })
+    .finally(() => { readTrack.flushing = false; });
+}
+function readTrackStart() {
+  if (readTrack.active) return;
+  readTrack.active = true;
+  readTrack.lastTick = Date.now();
+  readTrack.seconds = 0; readTrack.pages = 0;
+  readTrack.lastPage = -1;
+  clearInterval(readTrack.timer);
+  readTrack.timer = setInterval(() => {
+    if (!readTrack.active) return;
+    const now = Date.now(), delta = now - readTrack.lastTick;
+    readTrack.lastTick = now;
+    // 页面隐藏（切标签/最小化）时不计阅读时长，但 lastTick 已推进，不会回来后一次补算。
+    if (!document.hidden && delta > 0 && delta < 60000) readTrack.seconds += Math.floor(delta / 1000);
+    readTrackFlush();
+  }, READ_FLUSH_MS);
+}
+function readTrackPage(index) {
+  if (!readTrack.active) return;
+  if (readTrack.lastPage === -1) { readTrack.lastPage = index; return; } // 首次进入不按「翻页」计
+  if (index === readTrack.lastPage) return;
+  readTrack.pages += Math.abs(index - readTrack.lastPage); // 按实际跨越的页数计，来回翻也如实累计
+  readTrack.lastPage = index;
+}
+function readTrackStop() {
+  if (!readTrack.active) return;
+  readTrack.active = false;
+  clearInterval(readTrack.timer); readTrack.timer = 0;
+  // 关阅读器前把最后这段时长（距上次 tick 不足一个周期的零头）也补上。
+  const now = Date.now(), delta = now - readTrack.lastTick;
+  if (!document.hidden && delta > 0 && delta < 60000) readTrack.seconds += Math.floor(delta / 1000);
+  readTrackFlush();
+}
+// 页面隐藏/关闭时立即落盘，尽量不丢已读时长。
+document.addEventListener('visibilitychange', () => { if (document.hidden) readTrackFlush(); });
+window.addEventListener('beforeunload', () => { readTrackFlush(); });
+
 function scrollEl() { return $('#rScroll'); }
 function groupCount() { return reader ? Math.ceil(reader.comic.pageUrls.length / habitStep()) : 0; }
 function clampGroup(g) { return Math.max(0, Math.min(groupCount() - 1, Math.round(g))); }
@@ -293,7 +340,7 @@ function seekTo(g) {
   g = clampGroup(g);
   if (g === seekDrag.group) return;
   seekDrag.group = g;
-  // fromAuto=true 避免实时换页时反复弹「自动阅读已停止」；instant=true 跳过掀页/滚动动画。
+  // fromAuto=true 避免实时换页时反复弹「自动阅读已停止」；instant=true 跳过滚动动画。
   show(g * habitStep(), true, true);
 }
 function bindSeek() {
@@ -308,7 +355,6 @@ function bindSeek() {
     e.preventDefault(); // 阻止兼容性的 mousedown，避免后续事件被当成普通点击
     // 拖动进度条时自动阅读不推进（与轮播进度条一致的要求）
     if (autoRead.on) stopAutoRead('已进行其他操作，自动阅读已停止');
-    finishBookFlip(); // 书页模式：取消进行中的 3D 掀页，别让动画把画面画回去
     seekDrag.on = true; seekDrag.group = -1;
     try { seek.setPointerCapture(e.pointerId); } catch (_) {}
     const g = seekGroupFromX(e.clientX), x = xInTrack(e.clientX);
@@ -346,7 +392,7 @@ function bindSeek() {
 function flushProgress() { return (reader && !seekDrag.on) ? maybeProgress(reader.index, true) : Promise.resolve(); }
 /** 底部提示里标明进度条方向，避免从右到左阅读时误以为往右拖才是前进。 */
 function seekDirHint() { return seekRtl() ? ' · 进度条向左拖前进' : ''; }
-/** 每次重建阅读舞台（含切换阅读习惯 / 开关书页模式）都同步进度条方向并立即重画。 */
+/** 每次重建阅读舞台（如切换阅读习惯）都同步进度条方向并立即重画。 */
 function syncSeekDirection() {
   const seek = $('#rSeek'); if (!seek) return;
   const rtl = seekRtl();
@@ -358,6 +404,7 @@ function syncSeekDirection() {
 }
 /** 信息栏、页码输入、进度与书签按钮跟随当前显示的一组。 */
 function updatePageInfo(index) {
+  readTrackPage(index);
   const urls = reader.comic.pageUrls, b = Math.min(index + habitStep() - 1, urls.length - 1);
   $('#rCount').textContent = b > index ? `${index + 1}-${b + 1} / ${urls.length}` : `${index + 1} / ${urls.length}`;
   $('#rTotal').textContent = `/ ${urls.length}`;
@@ -460,126 +507,4 @@ function stopKeyHold() {
   hold.dir = 0;
   if (hold.raf) { cancelAnimationFrame(hold.raf); hold.raf = 0; }
   if (reader && habit().direction === 'down' && scrollEl()) { if (!scr.raf) scr.group = visibleGroup(); flushProgress(); }
-}
-/* ---- 真实书页模式：摊开的书 + 3D 掀页 ---- */
-/** 取一"摊"的左右页索引；书页模式固定双页，rtl 时第一页在右。单页/末页时另一侧留白。 */
-function bookSpread(index) {
-  const urls = reader.comic.pageUrls, step = habitStep();
-  const a = index, b = index + 1 < urls.length ? index + 1 : -1;
-  if (step === 1) return { left: -1, right: a };
-  return habit().direction === 'rtl' ? { left: b, right: a } : { left: a, right: b };
-}
-function bookLeafHtml(k) {
-  if (k < 0 || !reader) return '<div class="bk-paper"><div class="bk-blank">· · ·</div></div>';
-  return `<div class="bk-paper"><img src="${esc(reader.comic.pageUrls[k])}" alt="" data-page="${k}"></div>`;
-}
-/** 把某一摊渲染到静态书页上（可选只渲染一侧，供翻页动画预置底页）。 */
-function paintBookSpread(sp, side) {
-  const l = $('#bkLeft'), r = $('#bkRight');
-  if (l && side !== 'right') l.innerHTML = bookLeafHtml(sp.left);
-  if (r && side !== 'left') r.innerHTML = bookLeafHtml(sp.right);
-}
-function bookFaceHtml(k) { return bookLeafHtml(k); }
-/** 书页模式的翻页动画：掀起的纸正面是当前页、背面是下一摊的那一页。 */
-let bookFlipCtl = null;
-function finishBookFlip() { if (bookFlipCtl) { const f = bookFlipCtl; bookFlipCtl = null; f(); } }
-/* 让纸页翻卷更像真实书页：分段缓动（慢起翻→快掠中缝→慢落页+轻回弹），
-   translateZ 让纸页翻起时向外鼓起、落下时贴回，明暗/反光/书脊暗影随角度呼吸。
-   连续快速翻页时缩短时长，避免动画层层堆叠、跟手更利落。 */
-const BK_FLIP_DUR = 760, BK_FLIP_FAST = 420;
-let lastBookFlipAt = 0;
-function animateBookFlip(fromIndex, toIndex, dir, done) {
-  finishBookFlip(); // 连续快速翻页：先把上一次动画收尾，再开始新的
-  const book = $('#bkBook');
-  if (!book || !reader) return done();
-  const cur = bookSpread(fromIndex), nxt = bookSpread(toIndex);
-  // 从右往左读时，下一页在左边，掀左页；上一页掀右页。
-  const rtl = habit().direction === 'rtl';
-  const forward = dir > 0;
-  const flipLeft = rtl ? forward : !forward;
-  const cls = flipLeft ? 'on-left' : 'on-right';
-  const deg = flipLeft ? 180 : -180;
-  const sign = flipLeft ? 1 : -1; // 落页轻回弹时的方向
-  // 正面 = 当前被掀起的那一侧；背面 = 目标摊在同一物理侧（镜像后朝上）
-  const front = flipLeft ? cur.left : cur.right;
-  const back = flipLeft ? nxt.right : nxt.left;
-  // 掀右页时右半边露出目标摊的右页；掀左页时左半边露出目标摊的左页。
-  // paintBookSpread 的 side 表示「只画这一侧」，另一侧保持当前画面直到动画收尾。
-  paintBookSpread(nxt, flipLeft ? 'left' : 'right');
-  const el = document.createElement('div');
-  el.className = 'bk-flip ' + cls;
-  el.innerHTML = `<div class="bk-face front">${bookFaceHtml(front)}<div class="bk-tone"></div><div class="bk-sheen"></div></div>` +
-    `<div class="bk-face back">${bookFaceHtml(back)}<div class="bk-tone"></div></div>`;
-  book.appendChild(el);
-  const tone = el.querySelectorAll('.bk-tone'), sheen = el.querySelector('.bk-sheen');
-  const gutter = $('#bkGutter');
-  const now = Date.now(), fast = now - lastBookFlipAt < 260;
-  const dur = fast ? BK_FLIP_FAST : BK_FLIP_DUR;
-  lastBookFlipAt = now;
-  let finished = false, anims = [];
-  const finish = () => {
-    if (finished) return; finished = true;
-    // 先把底页刷成完整目标摊：翻转层移除后露出的必须已是新画面。
-    // 若先 remove 再 done，会短暂露出动画开始时保留的旧页 → 闪过上一页的频闪。
-    done();
-    el.remove();
-    anims.forEach(a => { try { a.cancel(); } catch (_) {} });
-    if (gutter) gutter.style.opacity = '';
-    if (bookFlipCtl === finish) bookFlipCtl = null;
-  };
-  bookFlipCtl = finish;
-  try {
-    // 关键帧：起翻慢、掠中缝快、落页慢，末段轻微过冲再回正 —— 纸页「翻过去残留」的手感
-    const frames = [
-      { offset: 0,    transform: 'translateZ(0px) rotateY(0deg)',            easing: 'cubic-bezier(.32,.04,.66,.98)' },
-      { offset: 0.26, transform: `translateZ(18px) rotateY(${sign * 58}deg)`, easing: 'cubic-bezier(.2,.55,.32,1)' },
-      { offset: 0.62, transform: `translateZ(26px) rotateY(${sign * 126}deg)`, easing: 'cubic-bezier(.25,.6,.4,1)' },
-      { offset: 0.88, transform: `translateZ(10px) rotateY(${sign * 176}deg)`, easing: 'cubic-bezier(.34,.06,.6,1)' },
-      // 末段保持正向 Z 偏移，翻页背面始终浮在底页之上；归零会与底下旧页共面 z-fighting → 闪上一页
-      { offset: 0.95, transform: `translateZ(7px) rotateY(${sign * 183}deg)` },
-      { offset: 1,    transform: `translateZ(7px) rotateY(${deg}deg)` }
-    ];
-    const anim = el.animate(frames, { duration: dur, fill: 'forwards' });
-    anim.onfinish = finish;
-    anim.oncancel = finish;
-    anims.push(anim);
-    // 纸面明暗：翻起时沉入书脊阴影、过中缝后受光，正面/背面同步呼吸
-    if (tone.length) anims.push(tone[0].animate([
-      { offset: 0, opacity: 0.02, easing: 'ease-in' },
-      { offset: 0.4, opacity: 0.9 },
-      { offset: 0.72, opacity: 0.45 },
-      { offset: 1, opacity: 0 }
-    ], { duration: dur, fill: 'forwards' }));
-    if (tone.length > 1) anims.push(tone[1].animate([
-      { offset: 0, opacity: 0 },
-      { offset: 0.6, opacity: 0.5 },
-      { offset: 1, opacity: 0.06 }
-    ], { duration: dur, fill: 'forwards' }));
-    // 一道反光扫过正面纸面，模拟纸张掠过光源
-    if (sheen) anims.push(sheen.animate([
-      { offset: 0, opacity: 0 }, { offset: 0.3, opacity: 0 },
-      { offset: 0.5, opacity: 0.75 }, { offset: 0.72, opacity: 0 }, { offset: 1, opacity: 0 }
-    ], { duration: dur, fill: 'forwards' }));
-    // 书脊内侧暗影随翻页掠过而加深、再退去
-    if (gutter) anims.push(gutter.animate([
-      { offset: 0, opacity: 0 }, { offset: 0.5, opacity: 0.95 }, { offset: 1, opacity: 0 }
-    ], { duration: dur, fill: 'forwards' }));
-    setTimeout(finish, dur + 260); // 兜底：动画异常也别把书卡住
-  } catch (_) { finish(); }
-}
-function renderBookStage() {
-  const st = $('#rStage'); if (!st) return;
-  const h = habit();
-  const hits = `<div class="reader-hit left" data-flip="${h.direction === 'rtl' ? 1 : -1}"></div><div class="reader-hit right" data-flip="${h.direction === 'rtl' ? -1 : 1}"></div>`;
-  st.classList.remove('down', 'fit');
-  st.classList.add('book-mode');
-  st.innerHTML = `<div class="rzoom-layer" id="rZoomLayer"><div class="bk-desk"><div class="bk-book" id="bkBook">
-      <div class="bk-board left"></div><div class="bk-board right"></div>
-      <div class="bk-stack left"></div><div class="bk-stack right"></div>
-      <div class="bk-leaf left" id="bkLeft"></div><div class="bk-leaf right" id="bkRight"></div>
-      <div class="bk-gutter" id="bkGutter"></div>
-      <div class="bk-spine"></div>
-    </div></div></div>${hits}`;
-  scr.tops = [];
-  applyZoom();
 }

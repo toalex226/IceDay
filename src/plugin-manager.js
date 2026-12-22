@@ -9,6 +9,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { execFile } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
@@ -17,33 +18,56 @@ const STATE_FILE = path.join(ROOT, 'data', 'plugin-state.json');
 const PLUGIN_ID = 'JMComic-Tag-Skill';
 const HARMONY_ID = 'harmony-mode';
 const SCREEN_LOCK_ID = 'screen-lock';
+const EHENTAI_ID = 'Ehentai-Tag';
 const PLUGIN_DIR = path.join(PLUGINS_DIR, PLUGIN_ID);
-const DOWNLOAD_BASE = 'https://raw.githubusercontent.com/toalex226/IceDay/main/plugins/';
-const DOWNLOAD_URL = DOWNLOAD_BASE + PLUGIN_ID + '.zip';
+// 插件商店数据放在专用分支 plugin-store：index.json + 每个插件一个平铺 zip。
+const STORE_BRANCH = 'plugin-store';
+const STORE_RAW_BASE = `https://raw.githubusercontent.com/toalex226/IceDay/${STORE_BRANCH}/`;
+const STORE_CDN_BASE = `https://cdn.jsdelivr.net/gh/toalex226/IceDay@${STORE_BRANCH}/`;
+const STORE_INDEX_URLS = [STORE_RAW_BASE + 'index.json', STORE_CDN_BASE + 'index.json'];
+const STORE_TIMEOUT = 6000;
+const STORE_TTL = 5 * 60 * 1000;
+const DOWNLOAD_URL = STORE_RAW_BASE + PLUGIN_ID + '.zip';
 const DOWNLOAD_TIMEOUT = 30000;
 const MAX_ZIP = 20 * 1024 * 1024;
+const PLUGIN_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+const ZIP_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$/;
 
 const KNOWN = {
   [PLUGIN_ID]: {
     name: 'JMComic-Tag-Skill',
-    description: '禁漫号单部抓取，以及批量抓取、自动抓取设置、抓取窗口与失败库重抓。',
-    downloadUrl: DOWNLOAD_URL
+    description: '禁漫号抓取与批量抓取。',
+    downloadUrl: STORE_RAW_BASE + PLUGIN_ID + '.zip',
+    fallbackUrl: STORE_CDN_BASE + PLUGIN_ID + '.zip'
   },
   [HARMONY_ID]: {
     name: '和谐模式',
-    description: '可选插件：和谐模式开关、数字密码与密保问答、豁免标签、封面与标题模糊。',
-    downloadUrl: DOWNLOAD_BASE + HARMONY_ID + '.zip'
+    description: '和谐模式开关、密码与豁免标签。',
+    downloadUrl: STORE_RAW_BASE + HARMONY_ID + '.zip',
+    fallbackUrl: STORE_CDN_BASE + HARMONY_ID + '.zip'
   },
   [SCREEN_LOCK_ID]: {
     name: '锁屏',
-    description: '可选插件：顶栏立即锁屏、4–12 位数字密码解锁、启动时自动锁屏与无操作自动锁屏。',
-    downloadUrl: DOWNLOAD_BASE + SCREEN_LOCK_ID + '.zip'
+    description: '立即锁屏、可选密码解锁与自动锁屏。',
+    downloadUrl: STORE_RAW_BASE + SCREEN_LOCK_ID + '.zip',
+    fallbackUrl: STORE_CDN_BASE + SCREEN_LOCK_ID + '.zip'
+  },
+  [EHENTAI_ID]: {
+    name: 'Ehentai-Tag',
+    description: '按作品名匹配 E-Hentai，写入标签与日文标题。',
+    downloadUrl: STORE_RAW_BASE + EHENTAI_ID + '.zip',
+    fallbackUrl: STORE_CDN_BASE + EHENTAI_ID + '.zip'
   }
 };
 
 let ctx = null;
 let stateCache = null;
 const handlerCache = new Map();
+/** 插件商店目录缓存：{ items, source, fetchedAt, fetchedAtMs, error }。 */
+let storeCache = null;
+let storePromise = null;
+/** 插件注册的在线抓取回退：pluginId -> fn(comic, ctx)（如 Ehentai-Tag）。 */
+const enrichFallbacks = new Map();
 
 function getFetch() {
   try {
@@ -119,9 +143,9 @@ function writeState(state) {
 
 function enabledFor(manifest) {
   const state = readState();
-  // 新用户默认不加载禁漫抓取插件：没有显式 true 就视为关闭。
+  // 新用户默认不加载联网抓取插件（禁漫 / Ehentai）：没有显式 true 就视为关闭。
   // 迁移 user.json 不会自动开启它（插件状态只看 plugin-state.json）。
-  if (manifest && manifest.id === PLUGIN_ID) return state[manifest.id] === true;
+  if (manifest && (manifest.id === PLUGIN_ID || manifest.id === EHENTAI_ID)) return state[manifest.id] === true;
   return state[manifest.id] !== false;
 }
 
@@ -184,6 +208,175 @@ function list() {
   return scanInstalled().map(entryStatus);
 }
 
+function catalogFromKnown() {
+  return Object.keys(KNOWN).map(id => {
+    const k = KNOWN[id];
+    return {
+      id,
+      name: k.name,
+      version: '',
+      description: k.description,
+      file: `${id}.zip`,
+      size: 0,
+      sha256: '',
+      downloadUrl: k.downloadUrl,
+      fallbackUrl: k.fallbackUrl || ''
+    };
+  });
+}
+
+function knownEntry(id) {
+  const key = knownId(id);
+  if (!key) return null;
+  return catalogFromKnown().find(x => x.id === key) || null;
+}
+
+/** 校验并归一化商店 index.json；忽略非法 id / 文件名并去重，防止路径穿越。 */
+function normalizeStoreItems(json) {
+  const raw = Array.isArray(json) ? json : (json && Array.isArray(json.plugins) ? json.plugins : []);
+  const seen = new Set();
+  const out = [];
+  for (const p of raw) {
+    if (!p || typeof p !== 'object') continue;
+    const id = String(p.id || '').trim();
+    if (!PLUGIN_KEY_RE.test(id) || seen.has(id)) continue;
+    const file = String(p.file || `${id}.zip`).trim();
+    if (!ZIP_FILE_RE.test(file)) continue;
+    const sha = /^[a-f0-9]{64}$/i.test(String(p.sha256 || '').trim()) ? String(p.sha256).trim().toLowerCase() : '';
+    seen.add(id);
+    out.push({
+      id,
+      name: String(p.name || id).slice(0, 80),
+      version: String(p.version || '').slice(0, 40),
+      description: String(p.description || '').slice(0, 300),
+      file,
+      size: Number(p.size) || 0,
+      sha256: sha,
+      downloadUrl: STORE_RAW_BASE + encodeURIComponent(file),
+      fallbackUrl: STORE_CDN_BASE + encodeURIComponent(file)
+    });
+  }
+  return out;
+}
+
+async function fetchStoreJson(url) {
+  const fn = getFetch();
+  if (!fn) throw new Error('当前环境不支持网络获取插件商店');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), STORE_TIMEOUT);
+  try {
+    const res = await fn(url, {
+      signal: ctrl.signal, redirect: 'follow',
+      headers: { 'Accept': 'application/json', 'Cache-Control': 'no-cache' }
+    });
+    if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : '无响应'}`);
+    return await res.json();
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error(`超时（${STORE_TIMEOUT / 1000} 秒）`);
+    throw new Error(e.message || '网络不可达');
+  } finally { clearTimeout(timer); }
+}
+
+/** 并发请求 GitHub raw 与 jsDelivr，优先采用 raw 的新鲜列表。 */
+async function loadStoreFromNetwork() {
+  const results = await Promise.allSettled(STORE_INDEX_URLS.map(async (url, i) => {
+    const json = await fetchStoreJson(url);
+    const items = normalizeStoreItems(json);
+    if (!items.length) throw new Error('插件商店列表为空');
+    return { items, source: i === 0 ? 'github' : 'jsdelivr' };
+  }));
+  for (const r of results) {
+    if (r.status === 'fulfilled') return r.value;
+  }
+  const msg = results.map(r => (r.reason && r.reason.message) || '').find(Boolean);
+  throw new Error(msg || '网络不可达');
+}
+
+/** 取商店目录：force=true 强制联网；失败时保留上次缓存，无缓存回退内置清单。 */
+async function getStore(force = false) {
+  if (!force && storeCache && storeCache.items && storeCache.items.length
+    && storeCache.source !== 'builtin'
+    && Date.now() - (storeCache.fetchedAtMs || 0) < STORE_TTL) {
+    return storeCache;
+  }
+  if (storePromise) return storePromise;
+  storePromise = (async () => {
+    try {
+      const r = await loadStoreFromNetwork();
+      storeCache = { items: r.items, source: r.source, fetchedAt: new Date().toISOString(), fetchedAtMs: Date.now(), error: '' };
+    } catch (e) {
+      const error = e.message || '网络不可达';
+      if (storeCache && storeCache.items && storeCache.items.length) {
+        storeCache = { ...storeCache, error };
+      } else {
+        storeCache = { items: catalogFromKnown(), source: 'builtin', fetchedAt: '', fetchedAtMs: 0, error };
+      }
+    }
+    return storeCache;
+  })().finally(() => { storePromise = null; });
+  return storePromise;
+}
+
+async function storeSnapshot(force = false) {
+  const store = await getStore(force);
+  const installedList = scanInstalled();
+  const installedMap = new Map(installedList.map(m => [m.id, m]));
+  const items = store.items.map(item => {
+    const m = installedMap.get(item.id);
+    return {
+      ...item,
+      installed: !!m,
+      enabled: m ? enabledFor(m) : false,
+      installedVersion: m ? m.version : ''
+    };
+  });
+  return {
+    items,
+    source: store.source,
+    fetchedAt: store.fetchedAt || '',
+    error: store.error || ''
+  };
+}
+
+/** 解析要安装的插件：优先商店缓存，未命中再联网拉一次，最后用内置清单兜底。 */
+async function resolveStoreEntry(id) {
+  const raw = String(id || '').trim();
+  if (!PLUGIN_KEY_RE.test(raw)) throw new Error('插件 id 不合法');
+  const want = raw.toLowerCase();
+  const findIn = list => (list || []).find(x => x.id.toLowerCase() === want) || null;
+  let entry = storeCache && findIn(storeCache.items);
+  if (!entry) {
+    const store = await getStore(false);
+    entry = findIn(store.items);
+  }
+  if (!entry) entry = knownEntry(raw);
+  if (!entry) throw new Error('插件商店中没有该插件');
+  return entry;
+}
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/** 依次尝试 jsDelivr 与 GitHub raw，校验 zip 头与 index 里的 sha256。 */
+async function downloadEntry(entry) {
+  const urls = [...new Set([entry.fallbackUrl, entry.downloadUrl].filter(Boolean))];
+  if (!urls.length) throw new Error('插件包缺少下载地址');
+  const errors = [];
+  for (const url of urls) {
+    try {
+      const buf = await download(url);
+      if (entry.sha256 && sha256Hex(buf) !== entry.sha256) {
+        throw new Error('校验失败（商店包可能刚更新，请刷新插件商店后重试）');
+      }
+      return buf;
+    } catch (e) {
+      errors.push(e.message || '下载失败');
+    }
+  }
+  throw new Error(`插件包下载失败：${errors.join('；') || '网络不可达'}`);
+}
+
 function available() {
   const installed = new Set(scanInstalled().map(p => p.id));
   return Object.keys(KNOWN).filter(id => !installed.has(id)).map(stubStatus).filter(Boolean);
@@ -214,8 +407,18 @@ function loadHandlerFor(manifest) {
   try {
     const entry = path.join(manifest._dir, manifest.backend || 'backend.js');
     const create = require(entry);
-    const loaded = typeof create === 'function' ? create(ctx || {}) : create;
+    // 插件上下文：在公共 ctx 之外提供「注册在线抓取回退」的入口，插件不直接依赖核心内部实现。
+    const pluginCtx = Object.assign({}, ctx || {}, {
+      pluginId: manifest.id,
+      registerEnrichFallback(fn) {
+        if (typeof fn === 'function') enrichFallbacks.set(manifest.id, fn);
+      }
+    });
+    const loaded = typeof create === 'function' ? create(pluginCtx) : create;
     const value = loaded || null;
+    if (value && typeof value.enrichFallback === 'function' && !enrichFallbacks.has(manifest.id)) {
+      enrichFallbacks.set(manifest.id, value.enrichFallback);
+    }
     handlerCache.set(manifest.id, value);
     return value;
   } catch (e) {
@@ -243,13 +446,37 @@ async function dispatch(req, res, u, body) {
 }
 
 function invalidate(key) {
-  if (key) handlerCache.delete(key);
-  else handlerCache.clear();
+  if (key) { handlerCache.delete(key); enrichFallbacks.delete(key); }
+  else { handlerCache.clear(); enrichFallbacks.clear(); }
 }
 
 function reload() {
   stateCache = null;
   handlerCache.clear();
+  enrichFallbacks.clear();
+}
+
+/**
+ * 依次调用已启用插件注册的在线抓取回退（enrich 在禁漫 fetchOnline 返回空时调用）。
+ * 任一插件返回 truthy 即视为已写入元数据；单个插件异常只记日志，不阻塞宿主流程。
+ */
+async function runEnrichFallbacks(comic, fallbackCtx = {}) {
+  // 插件可能尚未被任何请求加载过：这里先确保已启用插件的后端与注册钩子就位。
+  for (const manifest of scanInstalled()) {
+    if (!enabledFor(manifest)) continue;
+    loadHandlerFor(manifest);
+  }
+  let applied = false;
+  for (const [id, fn] of [...enrichFallbacks.entries()]) {
+    const manifest = findInstalled(id);
+    if (!manifest || !enabledFor(manifest)) continue;
+    try {
+      if (await fn(comic, fallbackCtx)) applied = true;
+    } catch (e) {
+      console.error(`[IceDay] 插件 ${id} 在线抓取回退失败：`, e && e.message);
+    }
+  }
+  return applied;
 }
 
 function setContext(value) {
@@ -285,7 +512,7 @@ async function download(url = DOWNLOAD_URL) {
   const timer = setTimeout(() => ctrl.abort(), DOWNLOAD_TIMEOUT);
   try {
     const res = await fn(url, { signal: ctrl.signal, redirect: 'follow' });
-    if (!res || !res.ok) throw new Error(`下载失败：HTTP ${res ? res.status : '无响应'}`);
+    if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : '无响应'}`);
     const buf = Buffer.from(await res.arrayBuffer());
     if (!buf.length) throw new Error('插件包是空文件');
     if (buf.length > MAX_ZIP) throw new Error('插件包超过 20MB，已拒绝解压');
@@ -293,7 +520,7 @@ async function download(url = DOWNLOAD_URL) {
     return buf;
   } catch (e) {
     if (e && e.name === 'AbortError') throw new Error(`下载超时（${DOWNLOAD_TIMEOUT / 1000} 秒），请检查网络后重试`);
-    throw new Error(`无法从 GitHub 下载插件包：${e.message || '网络不可达'}`);
+    throw new Error(e.message || '网络不可达');
   } finally { clearTimeout(timer); }
 }
 
@@ -308,18 +535,17 @@ async function extract(zip, dest) {
   }
 }
 
-/** 在线安装已知插件包；每个插件下载到自己的目录，删除后可从插件管理重新下载。 */
+/** 从插件商店下载安装；支持商店里的任意合法插件，安装后默认加载，可再手动取消加载。 */
 async function install(id = PLUGIN_ID) {
-  const key = knownId(id);
-  if (!key) throw new Error('该插件包不支持在线下载安装');
-  const known = KNOWN[key];
-  const before = status(key);
-  if (before.installed) return { ...before, changed: false, message: '插件包已安装' };
+  const entry = await resolveStoreEntry(id);
+  const key = entry.id;
+  const installed = findInstalled(key);
+  if (installed) return { ...entryStatus(installed), changed: false, message: '插件包已安装' };
   fs.mkdirSync(PLUGINS_DIR, { recursive: true });
   const dest = path.join(PLUGINS_DIR, key);
   const tmp = path.join(PLUGINS_DIR, `.${key}-${Date.now()}.zip`);
   try {
-    const buf = await download(known.downloadUrl);
+    const buf = await downloadEntry(entry);
     fs.writeFileSync(tmp, buf);
     await extract(tmp, dest);
     const m = readManifestAt(dest);
@@ -360,7 +586,9 @@ function uninstall(key = PLUGIN_ID) {
 
 module.exports = {
   list, available, snapshot: () => ({ plugins: list(), available: available() }),
+  store: storeSnapshot, storeSnapshot,
   status, install, uninstall, asset, handler, dispatch, setEnabled, isEnabled,
-  findInstalled, setContext, invalidate, reload,
-  DOWNLOAD_URL, PLUGIN_DIR, PLUGINS_DIR, STATE_FILE
+  findInstalled, setContext, invalidate, reload, runEnrichFallbacks,
+  DOWNLOAD_URL, PLUGIN_DIR, PLUGINS_DIR, STATE_FILE,
+  STORE_BRANCH, STORE_RAW_BASE, STORE_CDN_BASE, STORE_INDEX_URLS
 };

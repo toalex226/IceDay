@@ -107,16 +107,25 @@ const state = {
   plugin: null, // 主插件包状态（兼容旧引用，指向 JMComic-Tag-Skill）；新代码使用 state.plugins
   plugins: [], // 已安装插件包列表（/api/plugins）
   pluginAvailable: [], // 可在线安装但当前未安装的插件包
+  pluginStore: { items: [], source: '', fetchedAt: '', error: '', loaded: false, loading: false }, // GitHub 插件商店目录
   extraFetchLoaded: false,
   bundleDraft: null // 制作编辑弹窗的暂存选择
 };
 /** 标签搜索可指定的字段；key 与后端 TAG_FIELD_KEYS 一致。 */
 const TAG_FIELDS = ['tags', 'characters', 'works', 'authors', 'shelfTags'];
-/** 已设为无效的标签在任何展示/操作入口都当作不存在：按字段精确匹配，忽略大小写与首尾空格。 */
+/**
+ * 无效标签（黑名单）匹配键：严格 1:1 同名匹配。
+ * 只去除首尾空白，其余逐字符完全一致（不做全半角/繁简/大小写/标点/内部空白归一）。
+ * 与后端 src/tag-normalize.js 的 ignoredKey 一致；优先用 bootstrap 里后端算好的 key。
+ */
+function ignoredKey(v) {
+  return String(v == null ? '' : v).trim();
+}
+/** 已设为无效的标签在任何展示/操作入口都当作不存在：严格同名（仅去首尾空白）才隐藏，绝不误伤别的标签。 */
 function visibleMeta(arr, field) {
   const ignored = new Set((state.boot?.ignoredTags || [])
-    .filter(t => t.field === field).map(t => String(t.name == null ? '' : t.name).trim().toLowerCase()));
-  return (Array.isArray(arr) ? arr : []).filter(v => !ignored.has(String(v == null ? '' : v).trim().toLowerCase()));
+    .filter(t => t.field === field).map(t => t.key || ignoredKey(t.name)));
+  return (Array.isArray(arr) ? arr : []).filter(v => !ignored.has(ignoredKey(v)));
 }
 /** 每部作品可记住封面方向：旋转 0/90/180/270 + 左右镜像。用 CSS 变量统一作用到所有封面。 */
 function coverState(c) {

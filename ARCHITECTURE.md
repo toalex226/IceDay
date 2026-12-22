@@ -1,6 +1,6 @@
 # IceDay 系统架构与接口文档
 
-> 适用版本：v0.40（`0.40.0`）。最后整理：2026-12-21。
+> 适用版本：v0.41（`0.41.0`）。最后整理：2026-12-22。
 >
 > 这份文档面向后续开发者与 AI 协作者：先讲**系统怎么分层**，再讲**数据长什么样**，然后按**业务链路**把功能串起来，最后给出**完整接口清单**与**开发约定**。
 > 不需要先读完全部源码；遇到某个功能时，从「功能链路」找到入口，再回到「接口表」查参数和副作用即可。
@@ -127,9 +127,11 @@ start.bat / npm start
 | `shelfTags` | 作品级自建标签字段 |
 | `lost` / `lostAt` | 磁盘文件夹消失后的失联标记 |
 | `inFailed` / `failedReason` | 抓取失败库标记与原因；文件仍在原书库 |
+| `failedDismissed` / `failedDismissedAt` | 用户手动「移出失败栏」后记下的忽略标记：启动自愈、`markFailed`、批量待抓都不再自动归入失败库；成功抓到元数据（`applyMetadata`）时自动清除 |
+| `albumId` / `chapterSort` / `albumTitle` | 分集（章节）归属：所属合集号、第几话、合集名；仅在确认是分集时由 `applyMetadata` 写入，抓到普通合集/单本时清除。同 `albumId` 不同分集号不算重复 |
 | `inDuplicates` / `duplicateOf` / `duplicateHandled` | 检视库标记、正主 ID、已处理标记 |
 | `isBundle` / `bundleIds[]` / `inBundleId` | 合集标记、成员 ID 列表、成员所属合集 ID |
-| `archiveImported` | 压缩包导入件，失败库重抓成功后据此把文件夹改名为正确作品名 |
+| `archiveImported` | 压缩包导入件标记（扫描/导入据此识别同一目录，避免重复入库；改名不再依赖该字段，抓取成功即统一改名） |
 
 ### 2.3 合集的派生规则
 
@@ -258,7 +260,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `drag.js` | 卡片/导航项/标签拖拽 |
 | `nav.js` | 抓取失败库、书库右键菜单、文件夹导航动作、框选 |
 | `backgrounds.js` | 阅读背景与颜色选择器、历史背景、各区域背景预览 |
-| `settings.js` | 设置页：快捷键、无效标签库、插件包列表（加载/删除）、设置分类 |
+| `settings.js` | 设置页：快捷键、标签库设置（无效/合并/相似三页）、插件包列表（加载/删除）、设置分类与二级页 |
+| `about.js` | 「关于 IceDay → 版本信息」深色页面：版本展示、功能介绍（GitHub Releases）、版本更新检查 |
 | `reader.js` / `reader-crop.js` / `reader-ui.js` | 阅读器核心（习惯/自动阅读/缩放/滚动/翻页）、自动裁剪白边、界面与书签/顺序阅读 |
 | `ui-events.js` | 全局 UI 事件：焦点刷新、滚轮、全局点击事件委托 |
 | `fetch-tools.js` | 剪贴板导入、代理、禁漫账号、抓取窗口、批量抓取状态 |
@@ -327,7 +330,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 1. 顶栏「+ 添加」→ `openAddMenu()` → 原生对话框 `/api/fs/pick-folder|pick-file` → `importPath()`。
 2. `/api/library/preview` 用签名缓存扫一次并创建会话（返回 `sessionId`），不再弹重复询问；`/api/library/add` 交给 `import-pipeline` 的管道-过滤器：`discover → validate → archive → transform → persist → finalize`，阶段只经 `ctx` 通信、独立 try/catch，单阶段失败记入 `stageErrors` 并继续。
    - `discover` 直接复用预览结果，避免第二次全量 `collectPages()`；`archive` 逐包 `extractArchive()` → 抓号 → 抓名 → 重命名 → 入库，失败只记状态、不拖垮其他作品；原包在 `finalize` 落盘成功后才删，避免写盘失败时数据与原包双失。
-   - `transform` 构造 `comicFromEntry()`、可选 `enrich()`（默认关闭，且需 `JMComic-Tag-Skill` 显式启用）；回收站同路径恢复原记录；同名/同号重复一律跳过，留给导入后的检视库清单统一处理（只移动不删除）。
+   - `transform` 构造 `comicFromEntry()`、可选 `enrich()`（默认关闭，且需 `JMComic-Tag-Skill` 显式启用；禁漫抓取成功后目录会改名「作品全名_禁漫号」，这里同步扫描条目 `e` 的路径/封面/章节与 `processedDirs`，预览与断点续跑沿用新路径）；回收站同路径恢复原记录；同名/同号重复一律跳过，留给导入后的检视库清单统一处理（只移动不删除）。
    - `persist` 只改内存（`upsertComic(deferred)`），`finalize` 清无效标签、同步自动合集、应用作品包后**整批只调一次 `store.save()`**；`data/import-checkpoint.json` 原子记录阶段/已处理目录/熔断与取消标志，支持断点续跑。
    - 联网兜底一次失控（403/验证页/超时）即置 `ctx.onlineDisabled`，本次后续作品与压缩包全部跳过联网，降级为纯本地元数据。
 3. `/api/library/refresh`：先对所有书库根 `listArchives()` 并 `importArchive()`（自动解压新丢进来的压缩包、抓取改名、入库/归入失败库，原包按添加时规则删除）；再预建 `byId/byPath/byKey` 索引；认领改名文件夹（`byPath` 防重复记录）；同步页数/封面/章节；磁盘消失的标 `lost`；顺带 `healDuplicates()`；整批只写一次盘。
@@ -336,11 +339,17 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 5.2 元数据抓取与失败库
 
-1. 单部（由 `JMComic-Tag-Skill` 插件后端提供）：`/api/comics/:id/fetch-metadata` → `fetchOnline(code, settings, {strict,force,retry})`。抓取成功后除写标签/作者/人物/简介外，还走一遍重命名：`displayTitleOf()` 把站点标题清洗为「仅作品名」（剥掉末尾禁漫号、站点名不采信）写进 `c.title` 供界面显示，`renameComicFolderToTitle()` 再把本地文件夹改成「作品名_禁漫号」（ID 不变、书签/合集/书评引用不受影响），返回 `renameNote` 供前端提示；合集不改名。批量重抓与详情编辑改名的展示名也统一按此约定（显示仅作品名，文件夹才带编号）。
-2. 批量：`/api/metadata/batch-fetch` 按 `scope` 分三路 → `startBatch(batchPending())`（待抓取）、`startFailedRetry()`（失败库）、`startBatch(batchAllTargets(includeManual), 'all')`（重抓全库，合集成员逐个抓、失败不进失败库、不改文件夹名）；前端轮询 `/api/metadata/batch-status`。`batchPending()` 对 `metaSource=online` 但 `title` 仍是纯禁漫号的压缩包导入件开例外，允许重抓补作品名；`applyMetadata()` 只覆盖「看起来像禁漫号」的标题（不碰用户自定义名），`renameComicFolderToTitle()` 不再因 `inBundleId` 跳过改名。
-3. `src/metadata.js` 的 `fetchOnline()`：
+1. 统一改名规则（2026-12-22 收口）：任何禁漫抓取成功后，本地目录都改成「作品全名_禁漫号」（例：`種付け孤児院_609339`）。实现收口在 `api-shared.js#renameComicFolderForFetched(c, remote)`：标题先经 `displayTitleOf(title, code, authors)` 清洗为仅作品名（剥末尾重复禁漫号、站点名不采信），再交 `renameComicFolderToTitle()` 落地（ID 不变、书签/合集/书评引用不受影响）；没有禁漫号/标题无效/合集本体/失联/应用保留目录自动跳过；目标同名沿用 `uniqueDest` 加 ` (2)`；改名失败只记日志不影响元数据。所有抓取入口（详情页单部、批量待抓取/失败库/全库重抓、添加书库 `enrich()` 自动抓取、压缩包 `importArchive()`）都走这一入口。
+   - **标题段判定（2026-12-22）**：`scanner.js#pickTitleFromName(raw, code, { authors })` 用括号分词器切段——含「汉化/漢化/翻译/翻譯/翻訳/中文」等字样的括号段是汉化组/翻译说明忽略；`(C79)/(C104)` 等批次号、`R18`/`DL版`/`オリジナル`/`同人誌`等分级版本噪音忽略；嵌套括号段（如 `[1787 (マカロニandチーズ)]`）或与抓取到的 `authors` 归一化后匹配的括号段判为作者/社团段排除；括号外主标题优先，没有时取剩余括号段最长者。例：`[古月个人汉化] (C79) [1787 (マカロニandチーズ)] R18 (パンティ&ストッキングwithガーターベルト)【中国翻訳]1196139` → 作者 `マカロニandチーズ`，作品名 `パンティ&ストッキングwithガーターベルト`。纯数字段仅过滤 5~9 位编号形态，标题内「2」「2015」等数字保留；**开头独立的 1~4 位数字视为期数/序号剥掉**（如 `41 母さんは…`、`(41)`、`[88]`、`(IDOL STAR FESTIV@L 13)` 里的数字不得进入标题，`stripLeadingIndexNumber()` 同时用于 `displayTitleOf()` / `cleanFetchedTitle()` / 括号段落兜底；末尾数字如 `ハメられたがり 2`、紧贴文字的数字如 `20年分…` 不受影响）；手工标题（`options.manual`）不做括号解析。
+2. 单部（由 `JMComic-Tag-Skill` 插件后端提供）：`/api/comics/:id/fetch-metadata` → `fetchOnline(code, settings, {strict,force,retry})`。抓取成功后写标签/作者/人物/简介，`renameComicFolderForFetched()` 同时把 `c.title` 写成清洗后的作品名并把目录改成「作品名_禁漫号」，返回 `renameNote` 供前端提示；站点改号时用新编号拼目录名。详情编辑改名的展示名也统一按此约定（显示仅作品名，文件夹才带编号），但手填标题保留原意不做括号解析。
+3. 批量：`/api/metadata/batch-fetch` 按 `scope` 分三路 → `startBatch(batchPending())`（待抓取）、`startFailedRetry()`（失败库）、`startBatch(batchAllTargets(includeManual), 'all')`（重抓全库，合集成员逐个抓、失败不进失败库）；三路抓取成功后都调用 `renameComicFolderForFetched()` 改名——改名与 scope/来源无关，抓到元数据写完就改（不再只限 `archiveImported`，全库重抓、待抓取、添加/刷新自动抓取都改），拿不准作品名时严格模式返回空名、保持原目录不改；批量状态返回 `renamed` 计数、`recent` 附带「已重命名：目录名」，前端完成提示与状态汇总展示改名数。`batchPending()` 只按「还没抓到元数据 / 抓到但标题仍是纯禁漫号」判定，与 `archiveImported` 无关：压缩包导入件在添加/刷新书库时已解压+抓取+改名，失败件直接进失败库由失败库重抓处理；`applyMetadata()` 只覆盖「看起来像禁漫号」的标题（不碰用户自定义名）；抓取成功且非手工标题（`metaSource!=='manual'`）时同步纠正 `title`，手工标题保留用户命名（目录仍按抓取结果改名）。
+3. **命名核心原则（宁可少命名，不要错命名）**：自动改名/写回标题走严格模式（`pickTitleFromName(..., {strict:true})` + `displayTitleOf(..., {strict:true})` + `cleanFetchedTitle()`）——只接受括号外主标题，或「已识别并排除作者段后唯一可信的括号标题」；出现多个不同候选、只有作者/社团块、解析后仍带括号/纯数字/站点名/纯翻译词时，一律放弃命名：不改目录名、不覆盖已有标题（`renameComicFolderForFetched` 返回 `name:''`，`applyMetadata` 跳过写入）。扫描展示仍用宽松模式（`parseFolderName`），仅影响界面显示，不影响磁盘命名。
+4. 添加书库/刷新扫描：`src/metadata.js#enrich()` 在禁漫抓取成功后调用同一改名入口，并把非手工 `comic.title` 同步为新解析的作品名；`applyMetadata()` 的站点标题清洗复用 `cleanFetchedTitle()`（带括号时走 `pickTitleFromName` 并传 `meta.authors`）。
+5. 作者别名等效（2026-12-22）：`src/author-aliases.js` 的 `extractAuthorPairs()` 从完整原标题里提取作者段 `[外层 (内层)]`（跳过汉化/翻译/批次号/纯数字内层/并列多名字）。命中条件：外层或内层名字归一后与本地作者库或本次抓取 `authors` 相等。命中后 `applyPairsToComics()` ① 给作者名下全部作品（非失联/非合集本体、尊重 `excludedMeta.authors`、作者上限 10）补上缺失的另一个名字（优先库中出现最多的干净写法，其次原标题写法）；② 通过 `store.addEquivalentGroup('authors', a, b)` 登记到 `equivalentTags`（存 `user.json`，**仅搜索等同，不参与 `resolveAlias/canonicalizeList` 折叠写入**，两个名字在作者标签里并存）。搜索等效：`store.aliasesOf()` 合并等效组成员 → `searchHay()` 把同组名字加入检索池，搜任一名字可命中只标了另一个名字的作品。**歧义保护（2026-12-22 收紧为严格 1:1 配对）**：等效组只允许两个名字；候选对里任一名字只要出现过 ≥2 个不同配对对象，就整组判为歧义、涉及它的对全部跳过（既拦漫刊合集/多作者社团如 TOHOORIN、角砂糖、TOHOORIN，也拦链式扩组 A↔B + A↔C；一般而言一个作者只有一个别名，超过两个名字基本不是同一作者）。`extractAuthorPairs()` 同时挡掉并列多分隔符 `、,，/／×＋+&＆` 与杂志期号形态（`2013年7月號`、`#62`、`Vol.`）。写入端 `addEquivalentToArray` / `store.addEquivalentGroup` 只接受「两个名字都不属于任何已有组」的新对，相交/扩组一律拒绝（不再合并成三人以上组）。宁可不做不错配。触发：所有抓取入口经 `applyMetadata()` 尾部调用 `applyAfterFetch()`；存量回填由一次性脚本用 `backfillAuthorAliases()` 单轮完成（不做连锁扩散）。设置页 → 标签库设置 → 相似标签页按类型页签 + 搜索列出等效组并逐条解除（`DELETE /api/tags/equivalents?field=&name=`，不回退已补标签）。
+5. `src/metadata.js` 的 `fetchOnline()`：
    - 站点地址多候选，成功过的本次运行内优先；
    - `/album/<code>` 直连 → 失败则站内搜索严格匹配禁漫号 → 再取详情；
+   - **分集（章节）识别**（2026-12-22 实测修正）：禁漫的合集（album）页只显示合集名；章节页（`/photo/<id>`）`h1` 为 `合集名 | 第X話 分集名`，合集页章节列表 `h3.h2_series` 也是每话自己的「第X話 分集名」，而章节页 `<title>` 在部分合集里所有分话都复用首话名（站点自身的坑，不能当章节名）。页面脚本 `var series_id = 合集号;`、`var sort = 第几话;` 给出归属；**独立单本的 `series_id` 为 0**，合集内分集（含首话）`series_id` 非 0。合集首话的禁漫号等于合集号本身（如 1439022 既是合集号又是第 1 话），不能因 `series_id === 自身` 就当单本——`tryOneBase()` 在 `/album/<id>` 返回 album_missing、canonical 与请求号不同（站点把分集号导到所属合集），或 canonical 等于请求号但合集页章节列表有 ≥2 话且包含本号时，都调 `probeChapterPhoto()` 请求 `/photo/<id>` 并按分集返回：保留原禁漫号（不改 code、不写 `redirectedFrom`）、`albumId` 取 `series_id`（首话即自身）、`chapterSort` 取 `sort`、`title` 为 `分集自己的完整名字 - 合集名`：分集名原样保留站点在合集章节列表/h1 里给出的「第X話 分集名」（如 `第2話 Part 2`，不改写、不丢名字；只有名字没话序时用 `sort` 或章节列表顺序补「第N話 」前缀，如 `第2話 后篇`），后面拼 ` - 合集名` 作归属（如 `第2話 Part 2 - 萝莉碧池CG集 美由酱的暑假 前篇`）；标签取章节页 `keywords` 与父合集并集，作者/人物/原作/简介/合集名从父合集页补全并写入 `albumId/chapterSort/albumTitle`；章节页打不开时：canonical 被导走的情况抛业务错误交给登录通道/jmcomic 兜底，首话情况用合集页 + 章节列表兜底拼出分集字段，不退回成合集本体。普通单本（合集页无多话章节列表且 `series_id=0`）仍走原单本路径并由 `applyMetadata` 清掉分集字段。Python 兜底 `jmcomic_fetch.py:fetch_one()` 的旧判定（`series_id` 非 0 且不等于自身才分集）尚未按实测修正（本机未装 jmcomic，待验证后再改），但 `_chapter_result()` 的标题已同步为「分集自己的名字（缺话序补第N話） - 合集名」；
    - 严格校验页面身份：首页冒充详情页、Cloudflare 验证页、站点错误页都不能串名；
    - 403/429 走 `browserHtml()`：优先软件内 `fetch-window`，回退外部 CDP；
    - **直连第一次失败就并行启动本地 jmcomic 兜底**（`startJmcomicFallback()`）：Node 只维护**一个常驻 worker**（`python jmcomic_fetch.py --serve`，stdin/stdout 逐行 JSON 收发），域名探测与登录各做一次，之后每部只发一个 API 请求（1~2 秒）；直连先拿到数据时 `cancel()` 只让 worker 丢弃还没开始的请求（`discard`），不杀进程、不丢登录态。**绝不用 `spawnSync`**——站点被墙时一次调用要几十秒，会把整个 Node 事件循环（含页面请求）堵住。worker 空闲 3 分钟自动退出，账号改了自动重启，同账号登录失败/环境不可用后不再每部都白等一分钟。Python 解释器按 `python → py → python3` 逐个尝试并记住能用的（桌面端 PATH 与终端不同，`python` 可能是 Microsoft Store 空壳）。脚本内部先并发探测 API 域名、按可达和快慢重排、关掉 jmcomic 的自动换域名（换来的列表常含失效地址），并给每个请求加 10 秒硬超时；stdin/stdout 两端都显式 UTF-8（Windows 管道默认 cp936 会让中文标题变乱码）；无 Python/jmcomic 时静默跳过；
@@ -366,10 +375,10 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 1. `sameWork()` 判同名/同号；`sequelInfo()/isSequelPair()` 识别明确分册（第一部/第二部、1/2、第X卷…），分册不判重。
 2. `/api/duplicates` 返回待处理清单与检视库条目；`/api/duplicates/move` 把重复件**移动**到 `duplicates/`（实体文件夹）。
 3. 列表渲染：左栏检视库是真实文件夹，前端走 `view=folder&folder=<duplicates 目录>` + `/api/comics`。`queryComics()` 平时把 `inDuplicates` 排除在书库之外（防影子记录泄漏成「无封面」空卡），但 **`folder` 命中 `store.folders` 里的 `isDuplicates` 文件夹时必须改池为 `comics.filter(c => c.inDuplicates)`**，且该视图不按 `lost`、不走 `inFolder` 过滤——否则会把检视库自己的记录全筛掉，表现为「徽标有数、点进去一部都不显示」。
-3. `/api/duplicates/compare` 给出两侧图片数、体积、修改时间、封面、路径等事实；内嵌预览走阅读器同一套逻辑。
+3. `/api/duplicates/compare` 给出两侧图片数、体积、修改时间、封面、路径等事实；内嵌预览走阅读器同一套逻辑。比对弹窗两侧封面都可点（`data-dupdcover` → 关弹窗后 `go('detail',{comicId})`）直接进入该作品详情，不再只能预览内容。
 4. 处理动作：
-   - `restore` 移回原书库；
-   - `delete` 确认重复 → 进回收站；**无实体（纯影子记录 / 文件夹已不在）时只 `removeComics()` 移除软件内记录并进 `removed` 清单回报，不动磁盘**；返回 `{ deleted, removed, failed }`。前端三个入口都能删：卡片常显 `×`（`data-dupdelete`）、顶部「删除」选择模式（检视库卡片带 `data-sel`，`deleteSelected()` 命中 `isDupFolder()` 时走 `/api/duplicates/delete`）、比对弹窗「确认重复，删除移出件」；正主已失联（`keeperGone`）也允许删，确认文案按「唯一实体 / 无实体」分别说明后果，**绝不自动删除或静默跳过**；
+   - `restore` 移回原书库；右上角「选择」在检视库走专用 `dupSelectBar()`（`selectKind='dup'`：全选本页 / 移出所选 / 删除所选 / 退出，**不提供移动、压缩转发、做成合集**），`restoreSelectedDuplicates()` 把所选批量 POST `/api/duplicates/restore`（全屏遮罩「正在移回原书库…」）；离开检视库视图自动退出 dup 选择模式；
+   - `delete` 确认重复 → 进回收站；**无实体（纯影子记录 / 文件夹已不在）时只 `removeComics()` 移除软件内记录并进 `removed` 清单回报，不动磁盘**；返回 `{ deleted, removed, failed }`。前端三个入口都能删：卡片常显 `×`（`data-dupdelete`）、选择模式「删除所选」（检视库 `deleteSelected()` 命中 `isDupFolder()` 时走 `/api/duplicates/delete`）、比对弹窗「确认重复，删除移出件」；正主已失联（`keeperGone`）也允许删，确认文案按「唯一实体 / 无实体」分别说明后果，**绝不自动删除或静默跳过**；
    - `replace` 反向替换：正主进回收站，移出件接管，用户数据迁移，失败回滚；
    - `to-bundle` 先转正再与正主成集，正主已在合集则追加为下一分册；
    - `edit` 改作品名/禁漫号/文件夹名，同步重命名磁盘目录但保留 ID。
@@ -387,10 +396,10 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | 能力 | 入口 | 实现 |
 | --- | --- | --- |
 | 左栏「我的标签」快速添加 | `openTagPicker()` | `/api/shelf-tags`，5×10 网格、搜索；先按分类标签/作者/登场人物/原作切换类型（facets 四类），再搜索；默认单选，「批量选择」进入多选，「全选」按当前筛选结果全选/取消；大小写变体按原文精确区分 |
-| 详情页标签 → 左栏快捷入口 | 详情 chip 长按 0.4 秒拖到左栏「我的标签」 | `pinTags: [{tag, field}]`（field = tags/authors/characters/works）存顶层、`bootstrap` 下发；`POST/DELETE /api/pin-tags` 增删（按 tag+field 去重，不同字段可同名）；左栏 chip 带字段前缀、点击按对应 `tagField` 筛出所有作品（作者/人物/原作不走 tags），× 移除；拖重用自管 pointer（mousedown 长按 + mousemove 高亮 `#tagSection` + mouseup 落点），未长按需移动就取消以便 chip 正常点开搜索；无效标签登记/全库重清时同步清掉对应字段的 pin，避免死入口 |
+| 详情页标签 → 左栏快捷入口 | 详情 chip 长按 0.4 秒拖到左栏「我的标签」 | `pinTags: [{tag, field}]`（field = tags/authors/characters/works）存顶层、`bootstrap` 下发；`POST/DELETE /api/pin-tags` 增删（按 tag+field 去重，不同字段可同名）；左栏 chip 带字段前缀、点击按对应 `tagField` 筛出所有作品（作者/人物/原作不走 tags），× 移除；拖重用自管 pointer（mousedown 长按 + mousemove 高亮 `#tagSection` 或详情页其它标签字段 `.field[data-tagfield]` + mouseup 落点），未长按需移动就取消以便 chip 正常点开搜索；拖到其它标签字段（原作/登场人物/分类标签/作者，不能拖回同字段）时保留原字段并调用 `/api/comics/:id/meta`（合集走 `/bundleMeta` op=add）把标签加进目标字段，完成后 `refreshDetail()` 重绘；无效标签登记/全库重清时同步清掉对应字段的 pin，避免死入口 |
 | 一键改名 | 标签库「一键修改」 | `/api/tags/rename` → `store.mergeTags()`：全库按规范化 key 改名/合并、去重、保留目标写法、自动登记别名，同步 shelfTags / pinTags / ignoredTags |
 | 规范化 key | 全局读写层 | `src/tag-normalize.js` 的 `tagKey()`：NFKC 全半角 → 小写 → 去 Unicode 标点符号与空白（纯符号退化为 `sym:` 前缀）。`store.canonicalKey(field,name)` 先解析别名再取 key；读取层（facets 聚合 `{name,count,key,variants}`、标签筛选、搜索 hay/别名展开、标签推荐）与写入层（`applyMetadata`、`works-meta` 导入、`/meta`、`/bundleMeta`、打包导出）统一按 key 比较、去重、规整。同 key 多写法并列时展示名取计数最高，并列优先不带首尾标点、更短者 |
-| 相似标签库（人工合并） | 设置 → 安全设置 → 相似标签库 | `tagAliases: [{field,alias,canonical,createdAt}]` 存 `user.json`，按字段隔离、链折叠、带环保护。`POST /api/tags/similar` 返回疑似重复分组（`findSimilarGroups`：编辑距离 + 前缀/包含，并查集）与同 key 写法组 `variantGroups`；`POST /api/tags/merge` 把选中的 from 合并到 to（改写全库作品、去重、登记别名、同步快捷标签/固定标签/无效标签）；`DELETE /api/tags/aliases?field=&alias=` 解除别名（不回退数据）。`matchAliasHints(q)` 让 `/api/comics` 返回 `aliasHints`，搜索页副标题提示「已关联同义标签「A」→「B」」；合集 `bundleMeta rename` 用 `rememberTagAlias()` 局部登记别名。**只推荐、不自动合并不同 key 的标签** |
+| 标签库设置（无效 / 合并 / 相似） | 设置 → 标签库设置（无效标签 / 合并标签 / 相似标签 三个二级页） | 一级分类 `tags`，三张卡片 `#setIgnored/#setMerge/#setSimilar` 均 `data-setcat="tags"`，点击 h2 进入二级页。**无效标签**：按类型页签（分类标签/作者/登场人物/原作）分开展示清单，登记/清理/解除/全库重清沿用 `ignoredTags` 原流程。**合并标签**：主标签单选（`openTagPicker({single:true,...})` 复用标签库网格，选中即返回），右侧按 `POST /api/tags/similar {field, seed}`（`store.similarTagsTo()`：同 key 异体写法 + `similarity` 相似候选，按分数/作品数排序）多选副标签（「从标签库添加…」兜底且锁定当前字段），确认后走 `POST /api/tags/merge`；**作者标签禁止合并**（前端不提供选主标签，后端 `/api/tags/merge` 直接 400；作者 tab 只保留历史别名查看/解除）。合并完成后 `store.mergeTags()` 清理同字段涉及 from/to 的 `equivalentTags`。`tagAliases` 存 `user.json`，按字段隔离、链折叠、带环保护；`DELETE /api/tags/aliases?field=&alias=` 解除（不回退数据）；`matchAliasHints(q)` 返回 `aliasHints`。**相似标签**：按类型页签 + 搜索列出 `equivalentTags`（存 `user.json`，仅搜索等同、不折叠写入，严格 1:1 配对），暂不手动新增，逐条 `DELETE /api/tags/equivalents?field=&name=` 解除（不回退已补标签，目前由作者双名字规则自动登记）。**只推荐、不自动合并不同 key 的标签** |
 | 无效标签库 | 标签库「无效标签」/ 设置页 / 详情删除标签时勾选 | `/api/ignored-tags` 支持 `names[]`，全库清理；写回拦截统一由全局 `ignoredTags` 负责（抓取收尾 `stripIgnoredFrom()`、手工/合集 `isIgnoredTag()`），**不再给每部作品抄一份 `excludedMeta`**；启动时 `compactExcludedMeta()` 清掉旧版冗余登记。详情/卡片/标签库/我的标签统一隐藏；`releaseIgnoredTag()` 解除。详情单颗 × / 合集 × / 编辑模式「删除选中」统一走 `askDeleteTagOptions()` 弹窗，勾选「标记为无效标签，并应用到全库其他作品」时改调 `markTagsIgnored()`；登记/解除/全库重清后都跑 `refreshBundleSnapshots()` 同步合集快照 |
 | 相关推荐 | 详情标签字段 `+` 弹窗 | `/api/tags/suggest` → `store.suggestTags()`，以本作其它字段为线索找相似作品，推荐目标字段值；点一下即添加 |
 | 详情编辑模式 | 详情标题栏「✎ 编辑模式」 | 单部作品可在编辑框改作品名，「完成编辑」时 `/meta {renameFolder:true}` 同步重命名磁盘文件夹（ID 不变）；仅通过封面右侧拖拽手柄调整详情封面宽度（`--cov-w`，按作品存 `coverW`，「完成编辑」保存）；四类标签保持原 chip 外观、整颗可勾选，勾选后「删除选中」即时落库（普通作品 `/meta` 整体写回、合集逐字段 `/bundleMeta remove`），支持全选四类/清空选择；无 textarea、禁漫号不在编辑态修改；放弃则连作品名/封面草稿一起丢弃 |
@@ -417,9 +426,10 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 5.8 设置与个人中心
 
-- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 通用设置**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主；保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（由可选插件 `harmony-mode` 提供：默认开关、数字密码、1–5 道密保、豁免标签）、锁屏（由 `screen-lock` 提供：数字密码、启动锁屏、无操作自动锁屏）与无效标签库；个性化组含阅读习惯、背景；通用组含常规、快捷键、剪贴板导入、自动抓取、批量抓取、重复、失联、书库。无效标签清单默认折叠在 `<details class="ign-details">` 里，只显示条数，展开后才逐条显示与解除。
+- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 标签库设置 / 通用设置 / 额外设置 / 关于 IceDay**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；整页 `.settings-page` 最宽 1240px，左栏 240px。分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主，每项为「36px 图标瓦片 + 14px 实心名称 + 11.5px 浅色简介」。右侧入口卡片在 `applySetCards()` 里由 `decorateSetCards()` 幂等重组成「38px 图标瓦片 + `.set-row-title` 实心标题 + `.set-row-desc` 浅色简介」（元数据 `SET_CARD_META` 按卡片 id 取图标与简介，未知插件卡片只留标题；只换头部内容、保留 `h2/summary` 元素本身与 `data-decorated` 标记；`setCardKey` 兜底文本改读 `.set-row-title`）；进入二级页 `.set-open` 后图标放大为 44px、标题 20px。保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（可选插件 `harmony-mode`）、锁屏（可选插件 `screen-lock`）、压缩设置；个性化组含阅读习惯、背景、白边裁剪；**标签库设置**组含「无效标签 / 合并标签 / 相似标签」三个独立二级页（`#setIgnored/#setMerge/#setSimilar`，状态存 `state.tagUi` 跨重绘保留）；通用组含常规、快捷键、书库、失联；额外组含抓取插件与插件包管理。「关于 IceDay」分类沿用设置页壳（左侧分类导航保留），版本页 `#versionPage` 放在 `.settings-main` 内，仅隐藏 page-head / savebar / foot；首页为「返回设置」+ 应用信息浅色卡片 + 功能介绍 / 版本更新两个入口行（复用 `.set-row-*` 样式），直接叠在内容区背景上，不再铺深色整页；子页带浅色吸顶返回条，Release 列表与 Markdown 说明均为浅色主题。
 - 保存设置走 `/api/settings`，校验 `defaultHabitId`、`autoReadInterval`、`historyLimit` 与所有 `hotkey*`；保存后 `bootstrap(true)` 保持滚动位置。
-- 个人中心：`/api/profile` 汇总收藏、书评、统计；统计只算可见作品，但书评保留失联作品的。
+- 个人中心：`/api/profile` 汇总收藏、书评、统计；统计只算可见作品，但书评保留失联作品的。设计原则：展示用户想展示的内容——挑选展示的书评、挑选展示给别人的收藏、自动统计的历史数据。
+- 个人中心编辑：点「编辑个人资料」不弹窗，留在主页进入编辑态（草稿 `state.profileEdit`，离开个人中心或点「取消」丢弃，点「保存」统一 POST `/api/profile`）。编辑态下头像框右上角叠「编辑 / 历史 / 移除」按钮：「编辑」选图后复用框选裁剪器；「历史」展开深色历史头像面板（`user.avatarHistory` 保存用过的旧头像 dataURL，不含当前头像、去重、最新在前，最多 8 张，由后端在保存新头像时自动把旧头像记入；点选缩略图即时预览，统一由「保存」落盘），名字变单行输入框，个性签名变多行输入框（自动换行、自动增高最多约 4 行，前端上限 64 字并带实时计数与「清空」按钮，展示态同样换行显示；服务端仍保留 120 字硬上限兜底）；「精选」「我的书评」「我的收藏」标题条右侧出现「编辑」按钮，就地展开面板（同一时间只开一个），改动局部刷新展柜与计数、不整页重绘。`user.reviewShow` 保存用户挑选的展示书评 id（最多 10 条，`null`/空 = 恢复默认最新 10 条，后端校验 id 存在、去重、截断）；`user.favShow` 保存挑选展示的收藏作品 id（最多 12 部，`null`/空 = 恢复默认最近收藏的 12 部，后端只收当前可见且仍收藏的作品、去重、截断）。「我的收藏」展示态最多显示 12 部（未设置则默认最近收藏 12 部），计数显示「展示 N / M 部」。右栏「最近书评」显示最新 10 条（含标题、日期、两行正文摘要）。
 
 ### 5.9 导航、分页与返回
 
@@ -465,7 +475,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | GET | `/api/bootstrap` | — | 书库树、收藏夹、shelfTags、pinTags（详情拖来的快捷入口）、ignoredTags、facets、user、settings、readerThemes、bookmarks、readerHabits、stats |
 | POST | `/api/flush` | — | 节流中的进度立即落盘；`{flushed}` |
 | GET | `/api/home` | `pool=<id,id,...>`、`recent=<条数>`、`random=<条数>` 可选 | `topRated / newlyAdded / favorites / random / recentTotal`；每行 `perRow` 本，`newlyAdded` 默认 4 行、`random` 默认 1 行（其余 1 行）；`recent` 按前端 `homeRecentRows` 行数请求，钳到 `recentTotal=可见未失联作品总数`，始终按 `addedAt` 降序；随机池缓存，仅刷新/换一批时换。首页「最近添加」右下角显示最后一部作品的入库时间（`YYYY-MM.DD`，本地时区）与「查看更多」，点击 `homeRecentRows += 2` 后**只把新增两行的卡片追加到 `#homeRecentGrid`、刷新 `#homeRecentFoot`**（不整页重绘，保留已解码封面/滚动位置/`content-visibility` 状态）；**返回前把本次显示作品与合集前 5 张成员封面排进高优缩略图预热队列**，避免滚动到附近时 `/thumb` 同步解码大图 |
-| GET | `/api/profile` | — | `user / favorites / reviews / stats` |
+| GET | `/api/profile` | — | `user / favorites / reviews / stats`；`user.reviewShow` / `user.favShow` 为挑选展示的书评 id / 收藏 id（均可缺省），`user.avatarHistory` 为历史头像 dataURL 数组（最多 8 张、不含当前头像，均可缺省）；`reviews` 始终返回全部（按 createdAt 倒序），`favorites` 始终返回全部可见收藏（按 added 倒序） |
+| POST | `/api/profile` | `name / avatar / signature / featured[]`，可选 `reviewShow[] \| null`、`favShow[] \| null` | 校验后整体写回 `store.data.user` 并保存；`featured` 最多 8 部；后端维护 `avatarHistory`（旧头像与新头像不同才入队首，选回历史头像则原当前头像入队，过滤失效/重复项、截断 8 张，不含当前头像）；`reviewShow` 只收现有书评 id（去重、截断 10 条），`favShow` 只收可见且仍收藏的作品 id（去重、截断 12 部），两者 `null`/空数组删除该字段（恢复默认），不传则保留原设置；返回 `{user, featured}` |
 | POST | `/api/settings` | 任意 `settings` 字段 | 校验后 `Object.assign(store.settings, body)` 并保存；和谐模式字段另行校验密码格式、密保答案与豁免标签，密码/答案不下发 |
 | POST | `/api/harmony/verify` | `pass` | 校验和谐模式密码（退出和谐模式 / 清除密码时用）；没设密码回 `{ok:true,noPass:true}`，密码只在服务端比对。由 `harmony-mode` 插件后端提供，未加载时 404 |
 | POST | `/api/harmony/security-check` | `answers[]` | 1–5 道密保答对任一题即 `{ok:true}`（清除密码时可代替当前密码）；未设置答案回 `notSet:true`。由 `harmony-mode` 插件后端提供，未加载时 404 |
@@ -599,8 +610,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | DELETE | `/api/ignored-tags?field=&name=` | `field, name` | 解除无效，并清掉旧版残留的同名 `excludedMeta` 登记 |
 | POST | `/api/ignored-tags/purge` | — | 全库再清一遍无效标签 |
 | POST | `/api/tags/rename` | `field, from[], to` | 全库按字段合并/改名、按 key 去重、自动登记别名、同步 shelfTags/pinTags/ignoredTags |
-| POST | `/api/tags/similar` | `field` | 疑似重复分组 `groups[]` + 同 key 写法组 `variantGroups[]` + 本字段别名 `aliases[]` |
-| POST | `/api/tags/merge` | `field, from[], to` | 人工确认合并：改写全库、去重、登记别名、同步快捷/固定/无效标签，返回 `{comics,renamed,deduped,aliases,shelfChanged,to}` |
+| POST | `/api/tags/similar` | `field, seed?` | 不传 seed：疑似重复分组 `groups[]` + 同 key 写法组 `variantGroups[]` + 本字段别名 `aliases[]`（旧全局分组，已停用）；传 seed（主标签名）：返回该标签的相似候选 `items[{name,count,reason,score}]`（`similarTagsTo`，供合并标签页右侧多选） |
+| POST | `/api/tags/merge` | `field, from[], to` | 人工确认合并：改写全库、去重、登记别名、清理同字段等效组、同步快捷/固定/无效标签，返回 `{comics,renamed,deduped,aliases,shelfChanged,to}`；`field=authors` 返回 400（作者标签禁止合并） |
 | DELETE | `/api/tags/aliases?field=&alias=` | `field, alias` | 解除已合并别名（不改回已合并的数据） |
 | POST | `/api/tags/suggest` | `comicId, field, limit, q?` | 传 q 时按输入推荐已有标签（规范化 key 匹配），否则相关标签推荐，最多 30 |
 

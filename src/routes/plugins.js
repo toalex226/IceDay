@@ -27,6 +27,16 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
     return sendJson(res, 200, { ...snap, ...(primary || {}) });
   }
 
+  // 插件商店目录：GET 用缓存/联网取一次；POST /refresh 强制从 GitHub 分支重新拉取。
+  if (p === '/api/plugins/store' && method === 'GET') {
+    try { return sendJson(res, 200, await pluginManager.store(false)); }
+    catch (e) { return sendJson(res, 200, { items: [], source: 'builtin', fetchedAt: '', error: e.message || '获取插件商店失败' }); }
+  }
+  if (p === '/api/plugins/store/refresh' && method === 'POST') {
+    try { return sendJson(res, 200, await pluginManager.store(true)); }
+    catch (e) { return sendJson(res, 200, { items: [], source: 'builtin', fetchedAt: '', error: e.message || '刷新插件商店失败' }); }
+  }
+
   const install = p.match(/^\/api\/plugins\/([^/]+)\/install$/);
   if (install && method === 'POST') {
     try { return sendJson(res, 200, await pluginManager.install(decodeKey(install[1]))); }

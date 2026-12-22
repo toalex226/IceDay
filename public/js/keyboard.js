@@ -186,7 +186,8 @@ document.addEventListener('keydown', e => {
     e.preventDefault(); return jumpToPage(e.target.value);
   }
   if (!$('#overlay').hidden) { // 书签等弹窗打开时不响应阅读器快捷键
-    if (e.key === 'Escape') { closeModal(); closeMenus(); }
+    if (e.key === 'Escape' && $('#overlay').dataset.strictClose !== '1') closeModal();
+    if (e.key === 'Escape') closeMenus();
     return;
   }
   // 抓取当前作品（详情页）：走在线通道；连不上时仍可用剪贴板导入这条备用路径。
@@ -265,9 +266,10 @@ document.addEventListener('keydown', e => {
     }
     if (kbItems().length) { e.preventDefault(); kbActivate(); return; }
   }
-  if (e.key === 'Escape') { closeModal(); closeMenus(); }
+  if (e.key === 'Escape' && $('#overlay').dataset.strictClose !== '1') closeModal();
+  closeMenus();
 });
-$('#overlay').addEventListener('click', e => { if (e.target.id === 'overlay') closeModal(); });
+$('#overlay').addEventListener('click', e => { if (e.target.id === 'overlay' && e.target.dataset.strictClose !== '1') closeModal(); });
 document.addEventListener('keyup', e => {
   if (hold.dir && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' ', 'ArrowLeft', 'ArrowRight'].includes(e.key)) stopKeyHold();
 });

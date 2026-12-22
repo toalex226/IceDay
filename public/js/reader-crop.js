@@ -12,7 +12,7 @@
  *   3) 从四边逐行 / 逐列扫描，与底色差异超过容差的像素占比够低就判为空边；
  *   4) 不做 DOM 结构改动，只用 clip-path + transform 把内容区放大铺回原来的显示框。
  *      clip-path 在元素局部坐标生效后会随 transform 一起变换，内容区恰好映射回原框，
- *      因此布局尺寸不变，翻页 / 双页 / 缩放 / 书页模式等逻辑零侵入，关闭即恢复。 */
+ *      因此布局尺寸不变，翻页 / 双页 / 缩放等逻辑零侵入，关闭即恢复。 */
 const CROP_ANALYZE_SIDE = 360;
 const cropBoxCache = new Map(); // 页面地址 -> 裁剪框比例（null=无需裁剪），避免翻回来重复分析
 function cropConf() {

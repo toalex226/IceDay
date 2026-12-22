@@ -20,6 +20,7 @@ serve 协议（一行一个 JSON）：
   登录失败回 {"event":"ready","ok":false,"login":true,"error":"..."} 并退出。
 """
 import os
+import re
 import sys
 import json
 import time
@@ -169,23 +170,103 @@ def _setup():
     return client, cookies, user
 
 
-def fetch_one(client, code):
+def _uniq(seq):
+    out, seen = [], set()
+    for x in seq:
+        s = str(x if x is not None else '').strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _album_result(a):
+    return {
+        "code": str(a.id),
+        "title": a.title or "",
+        "description": a.description or "",
+        "tags": _str_list(a.tags),
+        "authors": _str_list(a.authors),
+        "characters": _str_list(a.actors),
+        "works": _str_list(a.works),
+        "publishDate": getattr(a, 'pub_date', '') or '',
+    }
+
+
+def _chapter_result(client, code, series_id, album_stub):
+    """分集：章节名取章节实体（/chapter），作者/人物/原作/简介/合集名取所属合集。
+
+    合集页只显示合集名，分集自己的正确名字只在章节页/章节实体上；
+    禁漫号保持分集号，另给 albumId / albumTitle / chapterSort 供归组与判重。
+    """
+    photo = None
     try:
-        a = client.get_album_detail(str(code))
+        photo = client.get_photo_detail(code, fetch_album=False, fetch_scramble_id=False)
+    except Exception:  # noqa: BLE001
+        photo = None
+    album = None
+    if photo is not None:
+        album = getattr(photo, 'from_album', None)
+    if album is None:
+        try:
+            album = client.get_album_detail(series_id, allow_redirect=False)
+        except Exception:  # noqa: BLE001
+            album = None
+    if album is None:
+        album = album_stub
+    title, sort, photo_tags = "", "", []
+    if photo is not None:
+        title = str(getattr(photo, 'name', '') or '').strip()
+        sort = str(getattr(photo, 'sort', '') or '')
+        try:
+            photo_tags = _str_list(photo.tags)
+        except Exception:  # noqa: BLE001
+            photo_tags = []
+    album_title = str(getattr(album, 'title', '') or '').strip()
+    # 分集标题保留站点自己的名字；只有名字没话序时补「第N話」前缀，再拼合集名归属。
+    label = title or album_title
+    if title and not re.match(r'^第\s*\d+\s*[話话章回卷]', title):
+        n = str(sort or '').strip()
+        if n and n != '0':
+            label = f"第{n}話 {title}"
+    if label and album_title and label != album_title and album_title not in label:
+        full_title = f"{label} - {album_title}"
+    else:
+        full_title = label or album_title
+    return {
+        "code": code,
+        "title": full_title,
+        "description": getattr(album, 'description', '') or "",
+        "tags": _uniq(photo_tags + _str_list(getattr(album, 'tags', []))),
+        "authors": _str_list(getattr(album, 'authors', [])),
+        "characters": _str_list(getattr(album, 'actors', [])),
+        "works": _str_list(getattr(album, 'works', [])),
+        "publishDate": getattr(album, 'pub_date', '') or '',
+        "isChapter": True,
+        "albumId": series_id,
+        "albumTitle": album_title,
+        "chapterSort": sort,
+    }
+
+
+def fetch_one(client, code):
+    code_s = str(code)
+    try:
+        # 先不自动重定向：分集号请求合集接口时会带出 series_id（所属合集号），据此判分集。
+        probe = client.get_album_detail(code_s, allow_redirect=False)
+        if probe is None:
+            return {"code": code_s, "error": "not_found"}
+        series_id = str(getattr(probe, 'series_id', '0') or '0')
+        own_id = str(getattr(probe, 'album_id', '') or '')
+        if series_id not in ('0', '', code_s) and series_id != own_id:
+            return _chapter_result(client, code_s, series_id, probe)
+        # 普通合集 / 单本：沿用原行为（allow_redirect 让站点把旧号导到新号）。
+        a = client.get_album_detail(code_s)
         if a is None:
-            return {"code": str(code), "error": "not_found"}
-        return {
-            "code": str(a.id),
-            "title": a.title or "",
-            "description": a.description or "",
-            "tags": _str_list(a.tags),
-            "authors": _str_list(a.authors),
-            "characters": _str_list(a.actors),
-            "works": _str_list(a.works),
-            "publishDate": getattr(a, 'pub_date', '') or '',
-        }
+            return {"code": code_s, "error": "not_found"}
+        return _album_result(a)
     except Exception as e:  # noqa: BLE001
-        return {"code": str(code), "error": str(e) or "jmcomic fetch failed"}
+        return {"code": code_s, "error": str(e) or "jmcomic fetch failed"}
 
 
 def _emit(proto, obj):

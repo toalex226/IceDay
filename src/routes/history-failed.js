@@ -6,7 +6,8 @@
 
 const {
   FAILED_LIST_FILE,
-  clampHistoryLimit,
+  HISTORY_PAGE_SIZE,
+  clampHistoryPages,
   failedStatus,
   listFailed,
   path,
@@ -24,21 +25,22 @@ module.exports = async function handleHistoryFailed(req, res, u, body, rawBgUplo
 
   /* ---------- 阅读历史：最近读过的作品，按最后阅读时间倒序 ---------- */
   if (p === '/api/history' && method === 'GET') {
-    // 历史只做内存过滤 + publicComic（不扫目录、不取 pageUrls），上限 500 不影响启动或翻页速度。
-    const limit = clampHistoryLimit(store.settings.historyLimit);
+    // 历史只做内存过滤 + publicComic（不扫目录、不取 pageUrls），最多 3 页（192 本）不影响启动或翻页速度。
+    const pages = clampHistoryPages(store.settings.historyPages);
+    const limit = pages * HISTORY_PAGE_SIZE;
     const items = (store.data.comics || [])
       // 失联作品打不开（文件夹已进回收站），留着只会点进「无法阅读」；合集成员详情会跳合集，也会割裂。
       .filter(c => c.lastRead && !c.inBundleId && !c.lost)
       .sort((a, b) => String(b.lastRead).localeCompare(String(a.lastRead)))
       .slice(0, limit)
       .map(c => publicComic(c));
-    return sendJson(res, 200, { total: items.length, items, limit });
+    return sendJson(res, 200, { total: items.length, items, limit, pages });
   }
 
   /* ---------- 批量抓取失败件 ---------- */
   if (p === '/api/failed/list' && method === 'GET') return sendJson(res, 200, listFailed());
   if (p === '/api/failed/status' && method === 'GET') return sendJson(res, 200, failedStatus());
-  if (p === '/api/failed/restore' && method === 'POST') return sendJson(res, 200, restoreFailed(body.ids));
+  if (p === '/api/failed/restore' && method === 'POST') return sendJson(res, 200, restoreFailed(body.ids, { dismiss: true }));
   if (p === '/api/failed/open' && method === 'POST') {
     try {
       const el = require('electron');

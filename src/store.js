@@ -3,9 +3,9 @@
 const fs = require('fs');
 const path = require('path');
 const { nowISO, idFrom } = require('./util');
-const { parseFolderName, repairTitle } = require('./scanner');
+const { parseFolderName, repairTitle, nameKey } = require('./scanner');
 const { DEFAULT_HABIT_ID, HABIT_IDS } = require('./habits');
-const { tagKey, findSimilarGroups } = require('./tag-normalize');
+const { tagKey, ignoredKey, findSimilarGroups, similarity } = require('./tag-normalize');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DATA_FILE = path.join(DATA_DIR, 'library.json');
@@ -13,7 +13,7 @@ const DATA_FILE = path.join(DATA_DIR, 'library.json');
 const USER_FILE = path.join(DATA_DIR, 'user.json');
 
 /** 属于用户数据的顶层字段：只写 user.json，library.json 里不再保存。 */
-const USER_TOP_KEYS = ['collections', 'shelfTags', 'pinTags', 'ignoredTags', 'tagAliases', 'readerThemes', 'bookmarks', 'user', 'settings'];
+const USER_TOP_KEYS = ['collections', 'shelfTags', 'pinTags', 'ignoredTags', 'tagAliases', 'equivalentTags', 'readerThemes', 'bookmarks', 'readStats', 'ehBindings', 'user', 'settings'];
 /** 属于用户数据的作品关联字段：按 comicId 存到 user.json 的 comics 映射，加载时合并回作品对象。 */
 const USER_COMIC_KEYS = ['favorite', 'collectionId', 'liked', 'rating', 'reviews', 'views', 'progress', 'lastRead', 'excludedMeta'];
 
@@ -54,12 +54,20 @@ const DEFAULT = () => ({
   pinTags: [],       // 左栏快捷入口：从详情页拖来的标签 [{ tag, field }]，field 决定按哪个字段筛
   ignoredTags: [],   // 无效标签库：[{ field, name, createdAt }]，添加后立刻从全库对应字段里清除
   tagAliases: [],    // 相似标签库别名：[{ field, alias, canonical, createdAt }]，合并后写入，搜索/筛选/写入统一走 canonical
+  equivalentTags: [], // 等效标签（搜索等同，不折叠写入）：[{ field, names:[a,b], createdAt }]，目前由作者双名字规则自动登记
   readerThemes: [],  // 保存的阅读背景方案
   bookmarks: [],     // 书签：{ id, comicId, page, reason, createdAt, updatedAt }
+  // 阅读统计：seconds=累计阅读时长（秒），pages=累计翻页数；个人中心「历史数据」展示。
+  readStats: { seconds: 0, pages: 0 },
+  // Ehentai-Tag 插件绑定关系：comicId -> { gid, token, via, boundAt }，存 user.json 以支持复查去重。
+  ehBindings: {},
   user: { name: '本地用户', avatar: '', signature: '' },
   // windowSize=大/小窗口两档，由客户端按真实窗口尺寸自动同步（无设置页入口，perRow 为派生值）；
   // navTextColor 为空串时左栏文字按背景明暗自动，填 #RRGGBB 则固定颜色。
-  settings: { metadataProvider: 'local', onlineMetadata: false, windowSize: 'large', perRow: 8, navTextColor: '', historyLimit: 192,
+  settings: { metadataProvider: 'local', onlineMetadata: false, windowSize: 'large', perRow: 8, navTextColor: '',
+    // 阅读历史按页保留（每页固定 64 本、1–3 页）：historyPages 不设默认值，由 normalizeHistoryPages 在加载时
+    // 按旧字段 historyLimit 折算生成；historyLimit 是「页数 × 64」的派生旧字段，仅供仍按本读取的调用方兼容。
+    historyLimit: 192,
     // 软件整体背景：default=内置浅色，color=纯色，image=本地图片（文件存 data/ 下）
     // fit=图片适配方式（cover 填充裁切 / contain 完整显示 / fill 拉伸 / tile 平铺），pos=对齐位置。
     // edge=完整显示时留边的过渡方式（blur 模糊延展 / color 纯色），edgeColor=过渡色，edgeBlur=模糊半径。
@@ -71,7 +79,7 @@ const DEFAULT = () => ({
     topBgMode: 'default', topBgColor: '#ffffff', topBgImage: '', topBgFit: 'cover', topBgPos: 'center',
     topBgEdge: 'blur', topBgEdgeColor: '#1f2937', topBgEdgeBlur: 48,
     readerBg: '#1c1c1c', readerBgEnabled: false, readerThemeId: '', autoReadInterval: 5,
-    autoReadHotkey: 'Ctrl+Shift+KeyA', defaultHabitId: DEFAULT_HABIT_ID, bookMode: false,
+    autoReadHotkey: 'Ctrl+Shift+KeyA', defaultHabitId: DEFAULT_HABIT_ID,
     bookmarkLayout: 'grid', // 书签页排布：grid=大封面卡片墙 / list=紧凑列表
     // 通用快捷键面板（hotkeyAutoRead 故意不设默认值：老数据靠 autoReadHotkey 兼容，
     // 字段不存在与用户主动清除成空串是两种不同状态，见 actionKey()）。
@@ -132,6 +140,7 @@ class Store {
     if (this.normalizeCollections()) dirty = true;
     if (this.normalizeLocalTags()) dirty = true;
     if (this.normalizeHistoryLimit()) dirty = true;
+    if (this.normalizeHistoryPages()) dirty = true;
     // 旧版 library.json 首次拆分迁移时无条件落盘一次（user.json + 去掉用户字段的 library.json）。
     if (dirty || this._needSplitSave) this.save();
     // 启动时自动应用作品数据包（data/works-meta.json）：对方解压后什么都不用做。
@@ -236,6 +245,26 @@ class Store {
     return true;
   }
 
+  /**
+   * 阅读历史保留按页计（每页 64 本、1–3 页，与 api-shared 同规则）：
+   * 旧数据只有 historyLimit（按本）时向上取整折算成页；historyLimit 同步写成「页数 × 64」的派生值，
+   * 兼容仍按本读取旧字段的调用方。旧版 50 本默认值已先由 normalizeHistoryLimit 升到 192（=3 页）。
+   */
+  normalizeHistoryPages() {
+    const s = this.data.settings;
+    if (!s) return false;
+    const beforePages = s.historyPages, beforeLimit = s.historyLimit;
+    const hasPages = s.historyPages !== undefined && s.historyPages !== null && s.historyPages !== '' && Number.isFinite(Number(s.historyPages));
+    if (hasPages) {
+      s.historyPages = Math.max(1, Math.min(3, Math.round(Number(s.historyPages))));
+    } else {
+      const hasLimit = s.historyLimit !== undefined && s.historyLimit !== null && s.historyLimit !== '' && Number.isFinite(Number(s.historyLimit));
+      s.historyPages = hasLimit ? Math.max(1, Math.min(3, Math.ceil(Number(s.historyLimit) / 64))) : 3;
+    }
+    s.historyLimit = s.historyPages * 64;
+    return s.historyPages !== beforePages || s.historyLimit !== beforeLimit;
+  }
+
   load() {
     let raw = {};
     try {
@@ -318,6 +347,14 @@ class Store {
       d.settings.harmonyDefaultOn = !!d.settings.harmonyDefaultOn;
       if (!Array.isArray(d.readerThemes)) d.readerThemes = [];
       if (!Array.isArray(d.bookmarks)) d.bookmarks = [];
+      // 阅读统计：旧数据缺字段补零，非数字/负数一律归零，避免把脏值带进累计。
+      {
+        const rs = (d.readStats && typeof d.readStats === 'object' && !Array.isArray(d.readStats)) ? d.readStats : {};
+        const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
+        d.readStats = { seconds: num(rs.seconds), pages: num(rs.pages) };
+      }
+      // Ehentai-Tag 绑定关系：必须是普通对象，脏值一律重置为空表。
+      d.ehBindings = (d.ehBindings && typeof d.ehBindings === 'object' && !Array.isArray(d.ehBindings)) ? d.ehBindings : {};
       // 左栏快捷标签：只留合法字段与名称，按 tag+field 去重；旧数据没有就是空。
       d.pinTags = (Array.isArray(d.pinTags) ? d.pinTags : [])
         .filter(t => t && META_FIELDS.includes(t.field) && String(t.tag || '').trim())
@@ -343,6 +380,44 @@ class Store {
         }
         d.tagAliases = aliases;
       }
+      // 等效标签：只保留合法字段、至少两个不同名字的组；同名去重，含交集的组合并为一组。
+      {
+        const groups = [];
+        for (const g of (Array.isArray(d.equivalentTags) ? d.equivalentTags : [])) {
+          if (!g || !META_FIELDS.includes(g.field) || !Array.isArray(g.names)) continue;
+          const names = [];
+          const keys = new Set();
+          for (const raw of g.names) {
+            const n = String(raw || '').trim();
+            const k = nameKey(n);
+            if (!n || !k || keys.has(k)) continue;
+            keys.add(k);
+            names.push(n);
+          }
+          if (names.length < 2) continue;
+          // 与已有组共享名字时合并，避免同一名字同时属于两个等效组。
+          const hit = [];
+          for (let i = 0; i < groups.length; i++) {
+            if (groups[i].field !== g.field) continue;
+            const gk = groups[i]._keys || (groups[i]._keys = new Set(groups[i].names.map(nameKey)));
+            if (names.some(n => gk.has(nameKey(n)))) hit.push(i);
+          }
+          if (!hit.length) {
+            groups.push({ field: g.field, names, createdAt: g.createdAt || nowISO(), _keys: keys });
+          } else {
+            const keep = groups[hit[0]];
+            for (const n of names) {
+              const k = nameKey(n);
+              if (!keep._keys.has(k)) { keep._keys.add(k); keep.names.push(n); }
+            }
+            for (let i = hit.length - 1; i >= 1; i--) { groups.splice(hit[i], 1); }
+          }
+        }
+        d.equivalentTags = groups.map(g => {
+          const o = { field: g.field, names: g.names, createdAt: g.createdAt };
+          return o;
+        });
+      }
       return d;
     } catch (_) {
       return DEFAULT();
@@ -358,7 +433,7 @@ class Store {
   compactExcludedMeta() {
     const byField = new Map();
     for (const t of (this.data.ignoredTags || [])) {
-      const key = String(t.name || '').trim().toLowerCase();
+      const key = ignoredKey(t.name);
       if (!META_FIELDS.includes(t.field) || !key) continue;
       if (!byField.has(t.field)) byField.set(t.field, new Set());
       byField.get(t.field).add(key);
@@ -372,7 +447,7 @@ class Store {
       for (const [field, keys] of byField) {
         const arr = ex[field];
         if (!Array.isArray(arr) || !arr.length) continue;
-        const next = arr.filter(x => !keys.has(String(x).trim().toLowerCase()));
+        const next = arr.filter(x => !keys.has(ignoredKey(x)));
         if (next.length === arr.length) continue;
         removed += arr.length - next.length;
         if (next.length) ex[field] = next; else delete ex[field];
@@ -502,6 +577,21 @@ class Store {
     if (this._dirty || this._saveTimer) this.save();
   }
 
+  /**
+   * 累计阅读统计（阅读时长秒数 + 翻页数）。前端周期性上报增量，这里只做归一化与合并。
+   * 单次上报设上限，避免异常/乱传把统计写成天文数字；返回合并后的快照供前端核对。
+   */
+  addReadStats(seconds, pages) {
+    const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
+    const rs = this.data.readStats || (this.data.readStats = { seconds: 0, pages: 0 });
+    rs.seconds = (Number.isFinite(rs.seconds) && rs.seconds > 0 ? rs.seconds : 0) + Math.min(num(seconds), 86400);
+    rs.pages = (Number.isFinite(rs.pages) && rs.pages > 0 ? rs.pages : 0) + Math.min(num(pages), 100000);
+    this.saveSoon();
+    return { seconds: rs.seconds, pages: rs.pages };
+  }
+
+  get readStats() { return this.data.readStats || { seconds: 0, pages: 0 }; }
+
   get revision() { return this._rev; }
 
   get comics() { return this.data.comics; }
@@ -537,10 +627,12 @@ class Store {
     const out = Object.assign({}, c);
     for (const k of ['tags', 'authors', 'characters', 'works']) {
       // 并集按规范化 key 去重：NTR / ntr、（松果）/ 松果 视为同一标签；别名解析到规范写法。
+      // 无效标签库里的条目（严格同名）不进入合集派生标签。
       const seen = new Set(), arr = [];
       for (const id of c.bundleIds) {
         const m = this.comic(id);
         for (const v of (m && Array.isArray(m[k]) ? m[k] : [])) {
+          if (this.isIgnoredTag(k, v)) continue;
           const name = this.resolveAlias(k, v);
           const key = this.canonicalKey(k, name);
           if (!key || seen.has(key)) continue;
@@ -551,7 +643,7 @@ class Store {
     }
     // 合集自动带「合集」标签：标签云、详情标签栏、标签筛选都能一次找出所有合集。
     // 只在读时派生，不写回磁盘——成员增删后仍由并集实时维护。
-    if (!(out.tags || []).some(t => tagKey(t) === tagKey('合集'))) {
+    if (!(out.tags || []).some(t => tagKey(t) === tagKey('合集')) && !this.isIgnoredTag('tags', '合集')) {
       out.tags = ['合集', ...(out.tags || [])];
     }
     return out;
@@ -560,6 +652,49 @@ class Store {
   /* ---------------- 标签规范化 / 别名（相似标签库） ---------------- */
 
   get tagAliases() { return Array.isArray(this.data.tagAliases) ? this.data.tagAliases : []; }
+
+  get equivalentTags() { return Array.isArray(this.data.equivalentTags) ? this.data.equivalentTags : []; }
+
+  /** 某个名字所在的等效组（返回组内全部名字）；没有时返回空数组。 */
+  equivalentGroup(field, name) {
+    const k = nameKey(name);
+    if (!k || !META_FIELDS.includes(field)) return [];
+    for (const g of this.equivalentTags) {
+      if (!g || g.field !== field || !Array.isArray(g.names)) continue;
+      if (g.names.some(n => nameKey(n) === k)) return g.names;
+    }
+    return [];
+  }
+
+  /**
+   * 登记一对等效名字（仅搜索等同，不参与 resolveAlias/canonicalizeList 折叠写入）。
+   * 严格 1:1：只有两个名字都不属于任何已有组时才新增一组；任一名字已有配对对象就拒绝，
+   * 不再合并/扩大已有组（避免漫刊合集、多作者被链式串成三人以上的等效组）。
+   */
+  addEquivalentGroup(field, nameA, nameB) {
+    if (!META_FIELDS.includes(field)) return false;
+    const a = String(nameA || '').trim(), b = String(nameB || '').trim();
+    const ka = nameKey(a), kb = nameKey(b);
+    if (!a || !b || !ka || !kb || ka === kb) return false;
+    const list = this.equivalentTags;
+    for (const g of list) {
+      if (!g || g.field !== field || !Array.isArray(g.names)) continue;
+      if (g.names.some(n => { const k = nameKey(n); return k === ka || k === kb; })) return false;
+    }
+    this.data.equivalentTags = [...list, { field, names: [a, b], createdAt: nowISO() }];
+    return true;
+  }
+
+  /** 解除等效：删除包含该名字的整组（已补进作品的作者标签不回退）。 */
+  removeEquivalentGroup(field, name) {
+    const k = nameKey(name);
+    if (!k || !META_FIELDS.includes(field)) return 0;
+    const list = this.equivalentTags;
+    const next = list.filter(g => !(g && g.field === field && Array.isArray(g.names) && g.names.some(n => nameKey(n) === k)));
+    const removed = list.length - next.length;
+    if (removed) this.data.equivalentTags = next;
+    return removed;
+  }
 
   /**
    * 别名索引（按数据版本与数组变化缓存）：
@@ -616,12 +751,19 @@ class Store {
     return tagKey(resolved) || resolved.toLowerCase();
   }
 
-  /** 某个规范标签对应的所有别名写法（搜索扩展用）。 */
+  /** 某个规范标签对应的所有别名写法（搜索扩展用），并合并等效标签组内其它名字。 */
   aliasesOf(field, name) {
+    const out = [];
     const map = this.aliasIndex().byCanonical.get(field);
-    if (!map || !map.size) return [];
-    const key = tagKey(this.resolveAlias(field, name));
-    return (key && map.get(key)) || [];
+    if (map && map.size) {
+      const key = tagKey(this.resolveAlias(field, name));
+      for (const a of ((key && map.get(key)) || [])) if (!out.includes(a)) out.push(a);
+    }
+    const self = nameKey(name);
+    for (const n of this.equivalentGroup(field, name)) {
+      if (nameKey(n) !== self && !out.includes(n)) out.push(n);
+    }
+    return out;
   }
 
   /**
@@ -751,9 +893,10 @@ class Store {
     }
     if (Array.isArray(this.data.ignoredTags)) {
       const before = this.data.ignoredTags.length;
+      const fromIgnored = new Set(src.map(s => ignoredKey(s.name)));
       this.data.ignoredTags = this.data.ignoredTags.filter(t => {
         if (!t || t.field !== field) return true;
-        return !fromKeys.has(tagKey(t.name) || String(t.name || '').trim().toLowerCase());
+        return !fromIgnored.has(ignoredKey(t.name));
       });
       if (before !== this.data.ignoredTags.length) shelfChanged++;
     }
@@ -783,6 +926,16 @@ class Store {
       dedup.set(a.field + '|' + ak, a);
     }
     this.data.tagAliases = [...dedup.values()];
+    // 合并后旧写法不再存在：清理同字段里涉及 from / to 的等效组（作者以外的字段一般没有等效组）。
+    if (Array.isArray(this.data.equivalentTags)) {
+      const dropKeys = new Set([...src.map(s => s.key), toKey]);
+      const eqBefore = this.data.equivalentTags.length;
+      this.data.equivalentTags = this.data.equivalentTags.filter(g => {
+        if (!g || g.field !== field || !Array.isArray(g.names)) return true;
+        return !g.names.some(n => dropKeys.has(tagKey(n) || String(n || '').trim().toLowerCase()));
+      });
+      if (this.data.equivalentTags.length !== eqBefore) shelfChanged++;
+    }
     return { comics, renamed, deduped, aliases: aliasesAdded, shelfChanged, to };
   }
 
@@ -832,6 +985,39 @@ class Store {
     return { field, groups: findSimilarGroups(pool), variantGroups };
   }
 
+  /**
+   * 按一个主标签找相似候选（合并标签页右侧用）：复用 facets，O(n) 只和主标签比较。
+   *  - 同 key 的其它写法（如「松果」与「（松果）」）直接列为候选（语义完全相同）；
+   *  - 其它 key 用 similarity 判定，带原因（prefix/contains/similar）与分数，按分数、作品数排序。
+   * 主标签本身与无效标签不进入结果（facets 已排除无效标签）。
+   */
+  similarTagsTo(field, seedName) {
+    if (!META_FIELDS.includes(field)) return [];
+    const raw = String(seedName || '').trim();
+    const seed = this.resolveAlias(field, raw) || raw;
+    const seedKey = tagKey(seed);
+    if (!seedKey) return [];
+    const items = this.facets()[field] || [];
+    const out = [];
+    for (const t of items) {
+      if (!t || !t.name) continue;
+      const key = t.key || tagKey(t.name);
+      if (!key) continue;
+      if (key === seedKey) {
+        for (const v of (t.variants || [])) {
+          if (!v || !v.name || tagKey(v.name) !== seedKey || v.name === seed) continue;
+          out.push({ name: v.name, count: Number(v.count) || 0, reason: 'variant', score: 1 });
+        }
+        continue;
+      }
+      const s = similarity(seedKey, key);
+      if (!s) continue;
+      out.push({ name: t.name, count: Number(t.count) || 0, reason: s.reason, score: Number(s.score.toFixed(2)) });
+    }
+    out.sort((a, b) => b.score - a.score || b.count - a.count || String(a.name).localeCompare(String(b.name)));
+    return out;
+  }
+
   upsertComic(comic, opts = {}) {
     const i = this.data.comics.findIndex(c => c.id === comic.id);
     if (i >= 0) { this.data.comics[i] = Object.assign({}, this.data.comics[i], comic); this._idIndex = null; }
@@ -843,13 +1029,15 @@ class Store {
 
   get ignoredTags() { return this.data.ignoredTags || []; }
 
-  /** 按字段建立一次 Set 索引；数据版本或清单数组变化时才重建。 */
+  /** 按字段建立一次 Set 索引；数据版本或清单数组变化时才重建。
+   *  用 ignoredKey（严格逐字符同名，仅去首尾空白）而不是 tagKey：
+   *  黑名单是「一模一样」的整条标签删除，绝不做任何归一或模糊匹配，否则「ntr?」会封死「NTR」。 */
   ignoredIndex() {
     const arr = this.ignoredTags;
     if (this._ignoredByField && this._ignoredRev === this._rev && this._ignoredArr === arr && this._ignoredLen === arr.length) return this._ignoredByField;
     const byField = new Map();
     for (const t of arr) {
-      const key = tagKey(t.name) || String(t.name || '').trim().toLowerCase();
+      const key = ignoredKey(t.name);
       if (!META_FIELDS.includes(t.field) || !key) continue;
       if (!byField.has(t.field)) byField.set(t.field, new Set());
       byField.get(t.field).add(key);
@@ -861,11 +1049,18 @@ class Store {
     return byField;
   }
 
-  /** 无效标签按字段精确匹配（规范化 key：忽略大小写/空白/括号差异），Set 查询为 O(1)。 */
+  /** 无效标签按字段匹配：同字段内逐字符完全一致（仅去首尾空白），1:1 对应，不做任何归一。 */
   isIgnoredTag(field, name) {
-    const key = tagKey(name) || String(name == null ? '' : name).trim().toLowerCase();
+    const key = ignoredKey(name);
     if (!key) return false;
     return !!this.ignoredIndex().get(field)?.has(key);
+  }
+
+  /** 找出命中的无效标签条目（错误提示要能告诉用户到底撞了哪一条）。 */
+  findIgnoredTag(field, name) {
+    const key = ignoredKey(name);
+    if (!key) return null;
+    return this.ignoredTags.find(t => t && t.field === field && ignoredKey(t.name) === key) || null;
   }
 
   /** 过滤掉某字段里的无效标签，保留原写法；不修改传入数组。 */
@@ -887,7 +1082,7 @@ class Store {
     for (const [field, keys] of byField) {
       const arr = comic[field];
       if (!Array.isArray(arr) || !arr.length) continue;
-      const keyOf = x => this.canonicalKey(field, x);
+      const keyOf = x => ignoredKey(x);
       const drop = arr.filter(x => keys.has(keyOf(x)));
       if (!drop.length) continue;
       comic[field] = arr.filter(x => !keys.has(keyOf(x)));
@@ -898,20 +1093,20 @@ class Store {
     }
     if (byField.has('tags')) {
       const keys = byField.get('tags');
-      this.data.shelfTags = (this.data.shelfTags || []).filter(t => !keys.has(this.canonicalKey('tags', t)));
+      this.data.shelfTags = (this.data.shelfTags || []).filter(t => !keys.has(ignoredKey(t)));
     }
     return removed;
   }
 
   /**
    * 把一个标签加入无效标签库，并立刻从全库对应字段里清掉。
-   * 匹配规则：同字段内 trim + 不区分大小写精确相等（不做包含匹配，避免误删正常标签）。
+   * 匹配规则：同字段内逐字符完全一致（仅去首尾空白），1:1 同名才删；不做任何归一、包含或模糊匹配。
    * 之后自动抓取不会再写回来（由 ignoredTags 拦截，不再逐部登记 excludedMeta）。
    * @returns {{comics:number, removed:number}} 受影响作品数 / 实际删掉的条目数
    */
   purgeIgnoredTag(field, name) {
     if (!META_FIELDS.includes(field)) return { comics: 0, removed: 0 };
-    const key = tagKey(name) || String(name || '').trim().toLowerCase();
+    const key = ignoredKey(name);
     if (!key) return { comics: 0, removed: 0 };
     let comics = 0, removed = 0;
     for (const c of this.data.comics) {
@@ -919,17 +1114,17 @@ class Store {
       // 逐部抄一份只会让数据文件随「作品数 × 无效标签数」膨胀。
       const arr = c[field];
       if (!Array.isArray(arr) || !arr.length) continue;
-      const drop = arr.filter(x => this.canonicalKey(field, x) === key);
+      const drop = arr.filter(x => ignoredKey(x) === key);
       if (!drop.length) continue;
-      c[field] = arr.filter(x => this.canonicalKey(field, x) !== key);
+      c[field] = arr.filter(x => ignoredKey(x) !== key);
       comics++; removed += drop.length;
     }
     // 自建标签栏与左栏快捷入口也不能再留着这个标签（否则点开是个死入口）。
     if (field === 'tags') {
-      this.data.shelfTags = (this.data.shelfTags || []).filter(t => this.canonicalKey('tags', t) !== key);
+      this.data.shelfTags = (this.data.shelfTags || []).filter(t => ignoredKey(t) !== key);
     }
     this.data.pinTags = (this.data.pinTags || [])
-      .filter(x => !(x.field === field && this.canonicalKey(field, x.tag) === key));
+      .filter(x => !(x.field === field && ignoredKey(x.tag) === key));
     return { comics, removed };
   }
 
@@ -945,9 +1140,9 @@ class Store {
         // 只删标签，不再全库登记排除（全局 ignoredTags 已覆盖，逐部登记纯属冗余）。
         const arr = c[field];
         if (Array.isArray(arr) && arr.length) {
-          const drop = arr.filter(x => keys.has(this.canonicalKey(field, x)));
+          const drop = arr.filter(x => keys.has(ignoredKey(x)));
           if (drop.length) {
-            c[field] = arr.filter(x => !keys.has(this.canonicalKey(field, x)));
+            c[field] = arr.filter(x => !keys.has(ignoredKey(x)));
             removed += drop.length; touched = true;
           }
         }
@@ -956,11 +1151,11 @@ class Store {
     }
     if (byField.has('tags')) {
       const keys = byField.get('tags');
-      this.data.shelfTags = (this.data.shelfTags || []).filter(t => !keys.has(this.canonicalKey('tags', t)));
+      this.data.shelfTags = (this.data.shelfTags || []).filter(t => !keys.has(ignoredKey(t)));
     }
     // 左栏快捷入口同步清掉：按字段+名称匹配，避免留下点开没作品的死入口。
     this.data.pinTags = (this.data.pinTags || [])
-      .filter(x => !(byField.has(x.field) && byField.get(x.field).has(this.canonicalKey(x.field, x.tag))));
+      .filter(x => !(byField.has(x.field) && byField.get(x.field).has(ignoredKey(x.tag))));
     return { comics, removed };
   }
 
@@ -992,7 +1187,6 @@ class Store {
     if (!clues.length) return [];
     const own = new Set();
     for (const x of (Array.isArray(self[field]) ? self[field] : [])) own.add(this.canonicalKey(field, x));
-    for (const t of this.ignoredTags) if (t.field === field) own.add(tagKey(t.name) || String(t.name).trim().toLowerCase());
     for (const x of (self.excludedMeta?.[field] || [])) own.add(this.canonicalKey(field, x));
 
     const found = new Map();
@@ -1048,7 +1242,6 @@ class Store {
     for (const v of (Array.isArray(selfView[field]) ? selfView[field] : [])) {
       const k = this.canonicalKey(field, v); if (k) own.add(k);
     }
-    for (const t of this.ignoredTags) if (t.field === field) own.add(tagKey(t.name) || String(t.name).trim().toLowerCase());
     for (const x of (self.excludedMeta?.[field] || [])) own.add(this.canonicalKey(field, x));
     const editDist = (a, b) => {
       const m = a.length, n = b.length;
@@ -1108,14 +1301,14 @@ class Store {
 
   /** 从无效标签库移除一条（只解除限制）；顺带清掉旧版残留的同名 excludedMeta 登记，下次抓取才能重新写回。 */
   releaseIgnoredTag(field, name) {
-    const key = tagKey(name) || String(name || '').trim().toLowerCase();
+    const key = ignoredKey(name);
     const before = this.ignoredTags.length;
-    this.data.ignoredTags = this.ignoredTags.filter(t => !(t.field === field && (tagKey(t.name) || String(t.name).trim().toLowerCase()) === key));
+    this.data.ignoredTags = this.ignoredTags.filter(t => !(t.field === field && ignoredKey(t.name) === key));
     if (!META_FIELDS.includes(field) || !key) return before !== this.ignoredTags.length;
     for (const c of this.data.comics) {
       const ex = c.excludedMeta?.[field];
       if (!Array.isArray(ex) || !ex.length) continue;
-      const next = ex.filter(x => this.canonicalKey(field, x) !== key);
+      const next = ex.filter(x => ignoredKey(x) !== key);
       if (next.length === ex.length) continue;
       if (next.length) c.excludedMeta[field] = next;
       else {

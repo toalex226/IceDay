@@ -150,17 +150,18 @@ function viewDetail() {
     <div class="detail-info">
       ${editBar}${titleEditor}${pickBar}
       ${window.IceDayJmTag?.detailFieldHtml ? window.IceDayJmTag.detailFieldHtml(c) : ''}
-      <div class="field"><label>原作</label><div class="field-values">${chips(c.works, 'works')}</div></div>
-      <div class="field"><label>登场人物</label><div class="field-values">${chips(c.characters, 'characters')}</div></div>
-      <div class="field"><label>分类标签</label><div class="field-values">${editing
+      <div class="field" data-tagfield="works"><label>原作</label><div class="field-values">${chips(c.works, 'works')}</div></div>
+      <div class="field" data-tagfield="characters"><label>登场人物</label><div class="field-values">${chips(c.characters, 'characters')}</div></div>
+      <div class="field" data-tagfield="tags"><label>分类标签</label><div class="field-values">${editing
         ? chips(c.tags, 'tags')
         : isBundle ? tags.map(t => bundleChip(t, 'tags')).join('') + '<span class="chip add" data-addfield="tags">+</span>'
         : shown.map(t => delChip(t, 'tags')).join('') + '<span class="chip add" data-addfield="tags">+</span>'
           + (tags.length > DETAIL_TAGS_SHOWN ? `<button type="button" class="chip all" id="toggleTags">${state.showAllTags ? '收起' : '显示全部'}</button>` : '')}</div></div>
-      <div class="field"><label>作者</label><div class="field-values">${chips(c.authors, 'authors')}</div></div>
+      <div class="field" data-tagfield="authors"><label>作者</label><div class="field-values">${chips(c.authors, 'authors')}</div></div>
       ${progressBlock}
       <div class="detail-actions">
         ${c.isBundle ? `<button class="btn primary" id="bundlePick" title="按合集编纂顺序从第 1 部读起，读完自动接下一部">顺序播放（共 ${bundleItems.length} 部）</button>
+          <button class="btn" id="bundleSelect" title="从合集里挑一部直接开始阅读，之后按编纂顺序接着读">选集播放</button>
           <button class="btn" id="bundleEdit">编辑合集</button>
           <button class="btn danger" id="bundleDissolve">解散合集</button>`
         : c.lost ? '<button class="btn" disabled>无法阅读（已失联）</button>'
@@ -168,6 +169,7 @@ function viewDetail() {
           ${!c.inBundleId ? '<button class="btn" id="makeBundle">制作合集</button>' : ''}
           ${c.path ? `<button class="btn path-btn" id="openLocalPath" title="${esc(c.path)}">本地路径</button>` : ''}
           ${window.IceDayJmTag?.detailActionHtml ? window.IceDayJmTag.detailActionHtml(c) : ''}
+          ${window.IceDayEhentaiTag?.detailActionHtml ? window.IceDayEhentaiTag.detailActionHtml(c) : ''}
           <button class="btn danger" id="delComic">删除作品</button>`}
       </div>
       ${c.description ? `<div class="description">${esc(c.description)}</div>` : '<div class="description" style="color:#5b6b82">暂无叙述。</div>'}

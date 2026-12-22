@@ -1,7 +1,7 @@
 'use strict';
 
 /* IceDay 插件 · screen-lock/frontend.js
- * 锁屏：顶栏立即锁屏、全屏遮罩、数字 PIN 解锁、启动锁屏与无操作自动锁屏。
+ * 锁屏：顶栏立即锁屏、全屏遮罩、可选数字 PIN 解锁、启动锁屏与无操作自动锁屏。
  * 插件设置保存在插件自己的 data/screen-lock.json，不经过核心 /api/settings。
  * 核心只在 bootstrap 调 init()、在设置页渲染后调 mountSettings()；未加载插件时这些入口和遮罩都不存在。
  */
@@ -76,7 +76,7 @@
     if ('locked' in next) s.locked = !!next.locked;
     if ('startupLock' in next) s.startupLock = !!next.startupLock;
     if ('idleMinutes' in next) s.idleMinutes = Math.max(0, Number(next.idleMinutes) || 0);
-    s.locked = s.configured && s.locked;
+    s.locked = !!s.locked;
     status = s;
   }
 
@@ -91,11 +91,26 @@
     }
   }
 
+  /** 锁屏层按是否设密码切换：有密码显示输入框，没密码只显示一键解锁。 */
+  function syncLayerMode() {
+    const layer = document.getElementById('screenLockLayer');
+    if (!layer) return;
+    const hasPass = !!status.configured;
+    const sub = layer.querySelector('.screen-lock-sub');
+    const label = layer.querySelector('.screen-lock-label');
+    const input = layer.querySelector('#screenLockPinInput');
+    const foot = layer.querySelector('.screen-lock-foot');
+    if (sub) sub.textContent = hasPass ? '输入锁屏密码，继续使用 IceDay' : '点击解锁，继续使用 IceDay';
+    if (label) label.style.display = hasPass ? '' : 'none';
+    if (input) input.style.display = hasPass ? '' : 'none';
+    if (foot) foot.textContent = hasPass ? '锁定状态下内容不会显示。忘记密码可在关闭 IceDay 后删除 data/screen-lock.json 重置。' : '未设置锁屏密码，点击即可解锁；可在设置中设置密码。';
+  }
+
   function applyLock(locked) {
     const layer = ensureLayer();
-    const show = !!locked && status.configured;
+    const show = !!locked;
     const wasShown = !layer.hidden;
-    if (show === wasShown) return;
+    if (show === wasShown) { if (show) syncLayerMode(); return; }
 
     if (show) {
       prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -106,10 +121,14 @@
         el.inert = true;
       }
       layer.hidden = false;
+      syncLayerMode();
       layer.querySelector('#screenLockError').textContent = '';
       const input = layer.querySelector('#screenLockPinInput');
       input.value = '';
-      requestAnimationFrame(() => { try { input.focus(); } catch (_) {} });
+      const unlockBtn = layer.querySelector('#screenLockUnlockBtn');
+      requestAnimationFrame(() => {
+        try { (status.configured ? input : unlockBtn)?.focus(); } catch (_) {}
+      });
     } else {
       layer.hidden = true;
       document.body.classList.remove('screen-locked');
@@ -139,8 +158,9 @@
   async function submitUnlock() {
     if (busy || !status.locked) return;
     const input = document.querySelector('#screenLockPinInput');
-    const pin = String(input?.value || '').trim();
-    if (!PIN_RE.test(pin)) {
+    const hasPass = !!status.configured;
+    const pin = hasPass ? String(input?.value || '').trim() : '';
+    if (hasPass && !PIN_RE.test(pin)) {
       showError('请输入 4–12 位数字密码');
       input?.focus();
       return;
@@ -149,13 +169,13 @@
     const btn = document.querySelector('#screenLockUnlockBtn');
     if (btn) btn.disabled = true;
     try {
-      const r = await api('/api/screen-lock/verify', { method: 'POST', body: { pin } });
+      const r = await api('/api/screen-lock/verify', { method: 'POST', body: hasPass ? { pin } : {} });
       setStatus(r);
       applyLock(false);
       toast('已解锁');
     } catch (e) {
       showError(e.message || '锁屏密码错误');
-      if (input) { input.value = ''; input.focus(); }
+      if (hasPass && input) { input.value = ''; input.focus(); }
     } finally {
       busy = false;
       if (btn) btn.disabled = false;
@@ -163,10 +183,6 @@
   }
 
   async function lockScreen(options = {}) {
-    if (!status.configured) {
-      if (!options.silent) toast('请先在「设置 → 安全设置 → 锁屏」中设置锁屏密码');
-      return false;
-    }
     if (status.locked) { applyLock(true); return true; }
     try {
       const r = await api('/api/screen-lock/lock', { method: 'POST', body: {} });
@@ -190,20 +206,20 @@
   function settingsHtml() {
     const st = status;
     return `<section class="set-card" id="setScreenLock" data-setcat="security"><h2>锁屏</h2>
-      <div class="hint" style="margin:0 0 12px">锁屏后全屏遮罩会盖住内容，必须输入数字密码解锁；顶栏「锁屏」按钮可立即锁定。</div>
-      <div class="hint" style="margin:0 0 12px">快捷键：可在「通用设置 → 快捷键」中修改「立即锁屏」的组合键。</div>
+      <div class="hint" style="margin:0 0 12px">全屏遮罩，密码可选；顶栏可立即锁定。</div>
+      <div class="hint" style="margin:0 0 12px">快捷键可改。</div>
       <div class="form-row"><label>锁屏密码</label>
         <button type="button" class="btn small primary" id="screenLockSetPass">${st.configured ? '修改密码' : '设置密码'}</button>
         <button type="button" class="btn small danger" id="screenLockClearPass" ${st.configured ? '' : 'disabled'}>清除密码</button>
-        <span class="hint" style="margin:0">${st.configured ? '已设置锁屏密码' : '尚未设置锁屏密码'}</span></div>
+        <span class="hint" style="margin:0">${st.configured ? '已设置锁屏密码' : '未设置密码（点击即可解锁）'}</span></div>
       <label class="opt-row" style="margin-top:0"><input type="checkbox" id="screenLockStartup" ${st.startupLock ? 'checked' : ''}>启动 IceDay 时自动锁屏</label>
       <div class="form-row"><label>无操作自动锁屏</label>
         <select id="screenLockIdle" style="width:200px">${idleOptionsHtml(st.idleMinutes)}</select>
-        <span class="hint" style="margin:0">没设置锁屏密码时不会自动锁屏</span></div>
+        <span class="hint" style="margin:0">未设密码时点击即可解锁</span></div>
       <div class="form-row"><label>&nbsp;</label>
         <button type="button" class="btn small primary" id="screenLockSaveSettings">保存锁屏设置</button>
-        <button type="button" class="btn small" id="screenLockNowBtn" ${st.configured ? '' : 'disabled'}>立即锁屏</button>
-        <span class="hint" style="margin:0">密码只保存在本机（加盐哈希）</span></div>
+        <button type="button" class="btn small" id="screenLockNowBtn">立即锁屏</button>
+        <span class="hint" style="margin:0">仅存本机</span></div>
     </section>`;
   }
 
@@ -249,7 +265,7 @@
     if (!status.configured) return;
     modal('清除锁屏密码',
       `<div class="form-row"><label>当前锁屏密码</label><input type="password" inputmode="numeric" id="screenLockClearPin" maxlength="12" autocomplete="off"></div>
-       <div class="hint">验证当前密码后清除。清除后锁屏密码、启动锁屏与无操作自动锁屏设置会一并关闭。</div>`,
+       <div class="hint">验证当前密码后清除。清除后解锁不再需要密码，锁屏与自动锁屏设置保留。</div>`,
       `<span class="spacer"></span><button type="button" class="btn" data-close>取消</button><button type="button" class="btn danger" id="screenLockClearPinOk">验证并清除</button>`, true);
     const clear = async () => {
       const cur = String($('#screenLockClearPin')?.value || '');
@@ -286,7 +302,7 @@
       window.addEventListener(ev, mark, { passive: true, capture: true });
     }
     idleTimer = setInterval(() => {
-      if (status.locked || !status.configured || status.idleMinutes <= 0) return;
+      if (status.locked || status.idleMinutes <= 0) return;
       if (Date.now() - lastActivity >= status.idleMinutes * 60 * 1000) lockScreen({ silent: true });
     }, 10000);
   }
@@ -299,7 +315,7 @@
     const st = await refreshStatus();
     if (first) {
       started = true;
-      if (st.configured && st.startupLock && !st.locked) {
+      if (st.startupLock && !st.locked) {
         const ok = await lockScreen({ silent: true });
         if (!ok) applyLock(st.locked);
       } else {

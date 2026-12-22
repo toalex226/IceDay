@@ -30,8 +30,8 @@ function readState() {
 }
 function isConfigured(d) { return !!(d.salt && d.hash); }
 function status(d) {
-  const on = isConfigured(d);
-  return { configured: on, locked: on && d.locked, startupLock: d.startupLock, idleMinutes: d.idleMinutes };
+  // 密码是可选的：configured 仅表示是否设置了密码，锁定状态与自动锁屏不依赖它。
+  return { configured: isConfigured(d), locked: d.locked, startupLock: d.startupLock, idleMinutes: d.idleMinutes };
 }
 function save(d) {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
@@ -65,7 +65,6 @@ async function handle(req, res, u, body) {
 
     if (p === '/api/screen-lock/lock' && method === 'POST') {
       const d = readState();
-      if (!isConfigured(d)) return fail(res, '请先在设置里设置锁屏密码');
       d.locked = true;
       save(d);
       return sendStatus(res, d, { ok: true });
@@ -73,19 +72,20 @@ async function handle(req, res, u, body) {
 
     if (p === '/api/screen-lock/verify' && method === 'POST') {
       const d = readState();
-      if (!isConfigured(d)) return fail(res, '尚未设置锁屏密码');
-      if (!checkPin(b.pin, d)) return fail(res, '锁屏密码错误');
+      // 未设置密码时直接解锁；设置密码后才必须校验 PIN。
+      if (isConfigured(d) && !checkPin(b.pin, d)) return fail(res, '锁屏密码错误');
+      const noPass = !isConfigured(d);
       d.locked = false;
       save(d);
-      return sendStatus(res, d, { ok: true });
+      return sendStatus(res, d, { ok: true, noPass });
     }
 
     if (p === '/api/screen-lock/password' && method === 'POST') {
       const d = readState();
       if (isConfigured(d) && !checkPin(b.currentPin, d)) return fail(res, '当前锁屏密码不正确');
       if (b.clear === true) {
-        // 清除密码即完全退出锁屏功能，把自动锁屏偏好一并复位，避免界面显示“开启但实际上不生效”。
-        d.salt = ''; d.hash = ''; d.locked = false; d.startupLock = false; d.idleMinutes = 0;
+        // 清除密码只取消解锁校验；锁屏、启动锁屏与自动锁屏偏好保留。
+        d.salt = ''; d.hash = '';
         save(d);
         return sendStatus(res, d, { ok: true });
       }

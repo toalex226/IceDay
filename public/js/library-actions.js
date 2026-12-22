@@ -11,7 +11,18 @@ function openAddMenu() {
   const m = document.createElement('div');
   m.className = 'add-menu';
   m.innerHTML = '<button id="addFolderOpt">添加本地文件夹</button><button id="addFileOpt">打开本地文件</button>';
-  $('.topbar').appendChild(m);
+  const bar = $('.topbar');
+  bar.appendChild(m);
+  // 菜单从「添加」按钮正下方弹出：水平居中对齐按钮；右缘最多到按钮右缘，避免压到右边头像区域。
+  const btn = $('#addBtn'), br = btn?.getBoundingClientRect(), barR = bar.getBoundingClientRect();
+  if (br && barR.width) {
+    const w = m.offsetWidth || 148;
+    let left = br.left - barR.left + br.width / 2 - w / 2;
+    left = Math.min(left, br.right - barR.left - w, barR.width - w - 8);
+    left = Math.max(8, left);
+    m.style.left = left + 'px';
+    m.style.top = Math.max(4, br.bottom - barR.top + 6) + 'px';
+  }
   $('#addFolderOpt').onclick = () => { closeMenus(); addLocalFolder(); };
   $('#addFileOpt').onclick = () => { closeMenus(); addLocalFile(); };
 }
@@ -53,7 +64,7 @@ async function importPath(folder) {
       toast('已取消导入，已写入的数据保留；下次添加同一文件夹可从检查点续跑');
       return;
     }
-    let msg = r.added ? `已加载 ${r.added} 部漫画${r.skipped ? `，跳过 ${r.skipped} 部重复` : ''}` : '没有找到新的漫画文件夹';
+    let msg = r.added ? `已加载 ${r.added} 部漫画${r.unfetched ? `（其中 ${r.unfetched} 部未抓到元数据，已归入抓取失败库）` : ''}${r.skipped ? `，跳过 ${r.skipped} 部重复` : ''}` : '没有找到新的漫画文件夹';
     if (r.archives?.total) {
       const a = r.archives;
       const bits = [];
@@ -78,17 +89,20 @@ async function importPath(folder) {
 /** 扫描重复文件夹，弹出带勾选的清单；确认后把勾选的移入 duplicates/。 */
 async function offerDuplicateCleanup() {
   try {
-    const r = await api('/api/duplicates');
+    const r = await withBusy(api('/api/duplicates'), '正在检测重复作品…', false);
     if (!r.pendingCount) return;
     const ids = await askDuplicateMove(r.pending);
     if (!ids || !ids.length) return;
-    const res = await api('/api/duplicates/move', { method: 'POST', body: { ids } });
+    // 跨盘搬运大文件夹要时间：立即显示全屏转圈遮罩，移入与刷新完成前不让界面像卡死一样没反应。
+    const res = await withBusy((async () => {
+      const out = await api('/api/duplicates/move', { method: 'POST', body: { ids } });
+      if (out.moved.length) await bootstrap();
+      return out;
+    })(), '正在移入重复检视库…', true);
     const notes = [`已移入 ${res.moved.length} 个重复文件夹到 duplicates/ 供检视`];
     if (res.removed) notes.push(`移除 ${res.removed} 条重复记录`);
     if (res.failed.length) notes.push(`${res.failed.length} 个移动失败`);
     toast(notes.join('，'));
-    // 移入检视库后数量变化；这条路径的 bootstrap 在移入之前，必须再刷一次导航徽标。
-    if (res.moved.length) await bootstrap();
   } catch (e) { toast('重复检测失败：' + e.message); }
 }
 /** 勾选清单弹窗，返回要移走的 id 数组（取消为空数组）。 */
@@ -253,7 +267,8 @@ function paintBundleEditor() {
   if (!d) return;
   const body = `<div class="bundle-editor">
     <div class="form-row"><label>合集名称</label><input type="text" id="bundleTitle" maxlength="120" value="${esc(d.title)}" placeholder="例如：海贼王 全彩版"></div>
-    <div class="bundle-sec"><b>分册顺序（第 1 部在最前）</b><span class="hint" style="margin:0">按住 ⋮⋮ 拖动排序（也可点 ↑↓），点 × 移出合集</span></div>
+    <div class="bundle-sec"><b>分册顺序（第 1 部在最前）</b><span class="hint" style="margin:0">也可点 ↑↓ 调整，点 × 移出合集${d.editId ? '；移到只剩 1 部会自动解散合集，作品回到书库（不会删除）' : ''}</span></div>
+    <div class="bundle-drag-tip" id="bundleDragTip">按住左侧 ⋮⋮ 手柄上下拖动调整顺序（会高亮插入位置）</div>
     <div id="bundleChosen" class="bundle-chosen"></div>
     <div class="bundle-sec"><b>从书库添加作品</b></div>
     <input type="search" id="bundleSearch" class="bundle-search" placeholder="搜索作品名或禁漫号" value="${esc(d.q)}">
@@ -261,7 +276,7 @@ function paintBundleEditor() {
   </div>`;
   const foot = `<span class="spacer"></span><button class="btn" data-close>取消</button>
     <button class="btn primary" id="bundleSave">${d.editId ? '保存合集' : '创建合集'}</button>`;
-  modal(d.editId ? '编辑合集' : '制作合集', body, foot, false);
+  modal(d.editId ? '编辑合集' : '制作合集', body, foot, false, '', { strictClose: true });
   paintBundleChosen();
   const input = $('#bundleTitle');
   input.oninput = e => { d.title = e.target.value; };
@@ -285,7 +300,9 @@ function paintBundleChosen() {
       <button class="br-btn" data-bmove="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} title="上移">↑</button>
       <button class="br-btn" data-bmove="${i}" data-dir="1" ${i === d.ids.length - 1 ? 'disabled' : ''} title="下移">↓</button>
       <button class="br-btn danger" data-bremove="${i}" title="移出">×</button></div>`;
-  }).join('') : '<div class="hint" style="margin:0">还没有选作品，请在下面搜索并添加（至少 2 部）。</div>';
+  }).join('') : `<div class="hint" style="margin:0">${d.editId
+    ? '已移出全部分册，保存时会解散合集，作品回到书库'
+    : '还没有选作品，请在下面搜索并添加（至少 2 部）。'}</div>`;
   setupBundleDrag();
 }
 /** 分册顺序拖拽：自己用 pointer 事件实现，不碰 HTML5 原生 DnD。
@@ -297,7 +314,8 @@ function setupBundleDrag() {
   box.querySelectorAll('.bundle-row').forEach(row => {
     row.addEventListener('pointerdown', e => {
       if (e.button !== 0) return;             // 只认左键
-      if (e.target.closest('button')) return; // ↑↓× 按钮照常点击
+      // 只有左侧 ⋮⋮ 手柄能发起拖拽：点行身、文字、↑↓× 按钮都不会误触排序。
+      if (!e.target.closest('.br-grip')) return;
       startBundleRowDrag(e, row, box);
     });
   });
@@ -313,6 +331,9 @@ function startBundleRowDrag(e, row, box) {
   const startY = e.clientY;
   const startX = e.clientX;
   const rect = row.getBoundingClientRect();
+  const TIP_IDLE = '按住左侧 ⋮⋮ 手柄上下拖动调整顺序（会高亮插入位置）';
+  const tip = $('#bundleDragTip');
+  const dragName = d.names?.[d.ids[from]] || knownComic(d.ids[from])?.title || d.ids[from];
   let slot = from, lastY = startY, raf = 0, active = false, paintedSlot = -1;
   let ghost = null, marker = null;
 
@@ -324,6 +345,18 @@ function startBundleRowDrag(e, row, box) {
     }
     return rows.length;
   };
+  // 去掉被拖走的那一行后，它最终落在列表里的 0 基下标。
+  const finalIndex = s => (s > from ? s - 1 : s);
+  function paintTip(s) {
+    if (!tip) return;
+    const fi = finalIndex(s);
+    const same = fi === from;
+    tip.classList.add('on');
+    tip.classList.toggle('same', same);
+    tip.textContent = same
+      ? `「${dragName}」保持原位（第 ${from + 1} 位），松手不会移动`
+      : `正在拖动「${dragName}」→ 松手后插入为第 ${fi + 1} 位`;
+  }
   const paintMarker = s => {
     if (!marker || s === paintedSlot) return; // 落点没变就不重写，避免每帧都动 DOM
     paintedSlot = s;
@@ -332,8 +365,11 @@ function startBundleRowDrag(e, row, box) {
       ? rows[rows.length - 1].getBoundingClientRect().bottom
       : rows[s].getBoundingClientRect().top) - br.top + box.scrollTop;
     marker.style.transform = `translateY(${Math.max(0, y)}px)`;
+    // 原位 / 紧邻原位不会改变顺序：插入线降级为灰色，避免误以为会移动。
+    marker.classList.toggle('same', finalIndex(s) === from);
+    paintTip(s);
   };
-  // 超过 4px 才真正开始拖：纯粹单击（想看名字/点滚动）不会闪一下淡影。
+  // 超过 6px 才真正开始拖：只按住手柄或轻微抖动不会闪出淡影/进入拖拽状态。
   const begin = () => {
     active = true;
     ghost = row.cloneNode(true);
@@ -363,7 +399,7 @@ function startBundleRowDrag(e, row, box) {
   const onMove = ev => {
     lastY = ev.clientY;
     if (!active) {
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
       begin();
     }
     if (!raf) raf = requestAnimationFrame(frame);
@@ -377,8 +413,9 @@ function startBundleRowDrag(e, row, box) {
     if (marker) marker.remove();
     row.classList.remove('dragging');
     document.body.classList.remove('bundle-dragging');
+    if (tip) { tip.classList.remove('on', 'same'); tip.textContent = TIP_IDLE; }
     try { row.releasePointerCapture?.(ev.pointerId); } catch (_) {}
-    if (!active) return;                               // 只是单击，什么都不做
+    if (!active) return;                               // 只是按住/单击，什么都不做
     if (slot === from || slot === from + 1) return;    // 原地或紧邻原位，不动
     const [moved] = d.ids.splice(from, 1);
     d.ids.splice(slot > from ? slot - 1 : slot, 0, moved);
@@ -401,6 +438,20 @@ function paintBundleCandidates() {
 async function saveBundle() {
   const d = state.bundleDraft;
   if (!d) return;
+  // 编辑合集时成员不足 2 部：合集已不成立，直接按「完成」走解散，
+  // 所有作品回到书库（只清 inBundleId、删合集记录，不删作品/文件夹），
+  // 不再提示「至少需要 2 部」。新建合集仍保留该提示。
+  if (d.editId && d.ids.length < 2) {
+    let r;
+    try {
+      r = await api('/api/bundles/dissolve', { method: 'POST', body: { id: d.editId } });
+    } catch (e) { return toast(e.message); }
+    closeModal(); state.bundleDraft = null;
+    await bootstrap();
+    toast(r.message || '已解散合集，作品已回到书库');
+    if (state.view === 'detail' && state.comicId === d.editId) go('library');
+    return;
+  }
   if (d.ids.length < 2) return toast('至少需要 2 部作品才能制作合集');
   const fromDetail = state.view === 'detail' && state.comicId ? state.comicId : '';
   try {

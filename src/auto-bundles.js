@@ -13,6 +13,7 @@
  */
 
 const { nowISO, idFrom } = require('./util');
+const { clearFailedFlag } = require('./failed');
 
 function normPathKey(p) {
   return String(p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -79,7 +80,7 @@ function syncAutoBundles(store, descriptors) {
       bundle.metaSource = 'bundle';
       bundle.cover = candidates[0].cover || '';
       bundle.pageCount = candidates.reduce((n, c) => n + (Number(c.pageCount) || 0), 0);
-      for (const c of candidates) c.inBundleId = bundle.id;
+      for (const c of candidates) { c.inBundleId = bundle.id; clearFailedFlag(c); }
       snapshotBundleMeta(store, bundle);
       res.migrated++;
       res.changed = true;
@@ -99,7 +100,7 @@ function syncAutoBundles(store, descriptors) {
         tags: [], authors: [], characters: [], works: []
       };
       store.data.comics.push(newBundle);
-      for (const c of candidates) c.inBundleId = newBundle.id;
+      for (const c of candidates) { c.inBundleId = newBundle.id; clearFailedFlag(c); }
       snapshotBundleMeta(store, newBundle);
       res.created++;
       res.changed = true;
@@ -127,6 +128,8 @@ function syncAutoBundles(store, descriptors) {
     for (const id of nextIds) {
       const m = store.comic(id);
       if (m && m.inBundleId !== bundle.id) { m.inBundleId = bundle.id; touched = true; }
+      // 合集成员不单独在失败库出现（与手动合集一致）。
+      if (m && clearFailedFlag(m)) touched = true;
     }
     // 自动标题跟随大文件夹名；用户改过名字（不等于上次自动标题）则保留自定义。
     const autoTitle = String(bundle.autoBundleTitle || '');

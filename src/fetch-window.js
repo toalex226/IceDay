@@ -174,6 +174,9 @@ async function fetchHtml(url, { waitMs = 30000 } = {}) {
     // 请求的就是作品页时，站点可能把旧编号跳到新编号（/album/1167470 → /album/1167288）。
     // 页面本身是作品页就该收下，否则会被误判成「抓不到 / 搜不到」。
     const wantAlbum = /^\/album\/\d+$/.test(wantPath);
+    // 请求章节页（/photo/<id>）时，站点可能把合集号导到 /album/ 或把旧章节号导到 /photo/新号，
+    // 这两种落点同样算拿到了成品页，不能傻等到超时。
+    const wantPhoto = /^\/photo\/\d+$/.test(wantPath);
     let redirectedTo = '';
     // loadURL 只在「加载完成」时 resolve；站点被墙/一直不返回时会永不 resolve，
     // 整个抓取（含批量）就卡死在这一行。给个上界，后面靠轮询判断页面状态。
@@ -207,7 +210,8 @@ async function fetchHtml(url, { waitMs = 30000 } = {}) {
       }
       const here = pathOf(s.u);
       const sameAlbum = wantAlbum && /^\/album\/\d+$/.test(here);
-      if (s.r === 'complete' && (here === wantPath || sameAlbum) && pageReady(s.h)) {
+      const samePhoto = wantPhoto && (/^\/photo\/\d+$/.test(here) || /^\/album\/\d+$/.test(here));
+      if (s.r === 'complete' && (here === wantPath || sameAlbum || samePhoto) && pageReady(s.h)) {
         // 站点把编号改掉了：记下来，抓取逻辑可以据此提示用户「这部已改号」。
         if (here !== wantPath) redirectedTo = here;
         lastRedirect = redirectedTo;
@@ -354,6 +358,20 @@ async function loginState(baseUrl) {
   };
 }
 
+/** 只读 session Cookie 判断有没有禁漫登录态：不开窗口、不加载页面，给抓取前的轻量门控用。 */
+async function hasLogin(baseUrl) {
+  const el = parts();
+  if (!el) return false;
+  const target = String(baseUrl || '').trim();
+  if (!target) return false;
+  try {
+    const ses = alive() ? win.webContents.session : (el.session && el.session.defaultSession);
+    if (!ses) return false;
+    const cookies = await ses.cookies.get({ url: target });
+    return judgeLoginCookie(cookies).ok;
+  } catch (_) { return false; }
+}
+
 /** 关闭抓取窗口（批量结束或用户自己关都可以）。 */
 function close() {
   if (!win) return { closed: false };
@@ -363,4 +381,4 @@ function close() {
   return { closed: wasAlive };
 }
 
-module.exports = { status, open, fetchHtml, close, peek, loginState, chromeUA };
+module.exports = { status, open, fetchHtml, close, peek, loginState, hasLogin, chromeUA };

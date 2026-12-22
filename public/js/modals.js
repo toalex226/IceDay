@@ -5,15 +5,19 @@
 'use strict';
 
 /* ---------------- modal helpers ---------------- */
-function modal(title, body, foot, small = false, step = '') {
+function modal(title, body, foot, small = false, step = '', opts = {}) {
   $('#overlay').innerHTML = `<div class="modal ${small ? 'small' : ''}">
     <div class="modal-head"><h3>${title}</h3>${step ? `<span class="step">${step}</span>` : ''}<button class="modal-close" data-close>×</button></div>
     <div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ''}</div>`;
+  // strictClose：带未保存草稿的弹窗（如合集制作/编辑）禁止点遮罩/Esc 误关，
+  // 只能点弹窗内明确的 × / 取消 / 保存按钮关闭。
+  $('#overlay').dataset.strictClose = opts && opts.strictClose ? '1' : '';
   $('#overlay').hidden = false;
 }
 let pendingConfirm = null;
 function closeModal() {
   $('#overlay').hidden = true; $('#overlay').innerHTML = '';
+  delete $('#overlay').dataset.strictClose;
   if (pendingConfirm) { const cancel = pendingConfirm; pendingConfirm = null; cancel(); }
 }
 function promptModal(title, label, value, onOk) {
@@ -188,20 +192,27 @@ async function openAddTagModal(field) {
 /** 标签库弹窗：点标签=单选；「批量选择」进入多选模式；「全选」一次选中当前筛选结果。
  *  选中项按标签原文精确匹配：NTR / ntr / Ntr 是三个独立标签，点谁只选谁。
  *  右下角四个操作按钮统一处理选中项：新建标签 / 无效标签 / 一键修改 / 取消。
- *  没选中任何标签时，新建标签与无效标签退化为使用搜索框里输入的标签名。 */
-function openTagPicker() {
-  const PICK_FIELDS = [['tags', '分类标签'], ['authors', '作者'], ['characters', '登场人物'], ['works', '原作']];
+ *  没选中任何标签时，新建标签与无效标签退化为使用搜索框里输入的标签名。
+ *  opts.single=true 时为「点一个标签就返回」的精简选择器（合并标签页选主/副标签用）：
+ *  可限制可选类型（opts.fields）、指定标题（opts.title），选中后回调 opts.onPick(field, name)。 */
+function openTagPicker(opts = {}) {
+  const single = !!opts.single;
+  const ALL_FIELDS = [['tags', '分类标签'], ['authors', '作者'], ['characters', '登场人物'], ['works', '原作']];
+  const PICK_FIELDS = single && Array.isArray(opts.fields) && opts.fields.length
+    ? ALL_FIELDS.filter(([v]) => opts.fields.includes(v))
+    : ALL_FIELDS;
+  const startField = PICK_FIELDS.some(([v]) => v === opts.field) ? opts.field : (PICK_FIELDS[0] ? PICK_FIELDS[0][0] : 'tags');
   const shelf = new Set((state.boot?.shelfTags || []).map(t => String(t).toLowerCase()));
   const perPage = 50; // 5 列 × 10 行
-  const pick = { field: 'tags', page: 1, q: '', sel: new Set(), batch: false };
+  const pick = { field: startField, page: 1, q: '', sel: new Set(), batch: false };
   let ignored = new Set(), all = [];
   // 切换字段时重取该类型的候选；无效标签在任何字段都不出现（设置页仍可查看/解除）。
   const rebuild = () => {
     ignored = new Set((state.boot?.ignoredTags || [])
-      .filter(t => t.field === pick.field).map(t => String(t.name || '').trim().toLowerCase()));
+      .filter(t => t.field === pick.field).map(t => t.key || ignoredKey(t.name)));
     all = (state.boot?.facets?.[pick.field] || [])
       .map(t => ({ name: String(t.name || ''), count: Number(t.count) || 0 }))
-      .filter(t => t.name && !ignored.has(t.name.trim().toLowerCase()));
+      .filter(t => t.name && !ignored.has(ignoredKey(t.name)));
   };
   rebuild();
   const filtered = () => {
@@ -209,17 +220,19 @@ function openTagPicker() {
     return q ? all.filter(t => t.name.toLowerCase().includes(q)) : all;
   };
 
-  modal('标签库', `
-    <div class="form-row"><label>搜索标签</label><input type="text" id="tagPickSearch" placeholder="筛选当前类型的标签；没选中时也可直接输入标签名"></div>
-    <div class="tag-pick-types" id="tagPickTypes">${PICK_FIELDS.map(([v, l]) =>
+  modal(single ? (opts.title || '选择标签') : '标签库', `
+    <div class="form-row"><label>搜索标签</label><input type="text" id="tagPickSearch" placeholder="${single ? '筛选当前类型的标签' : '筛选当前类型的标签；没选中时也可直接输入标签名'}"></div>
+    <div class="tag-pick-types" id="tagPickTypes"${PICK_FIELDS.length <= 1 ? ' hidden' : ''}>${PICK_FIELDS.map(([v, l]) =>
       `<button type="button" class="tag-type ${pick.field === v ? 'on' : ''}" data-field="${v}">${l}</button>`).join('')}</div>
     <div class="tag-pick-grid" id="tagPickGrid"></div>
     <div class="tag-pick-foot"><span id="tagPickInfo"></span><span class="spacer"></span>
       <button class="btn" id="tagPickPrev">上一页</button><button class="btn" id="tagPickNext">下一页</button></div>
-    <div class="tag-pick-rename" id="tagPickRename" hidden><label>改成</label><input type="text" id="tagPickTo" placeholder="新标签名"><button class="btn primary small" id="tagPickRenameOk">确认修改</button></div>
-    <div class="hint" id="tagPickHint">先选标签类型再搜索；默认点一个只选它自己，「批量选择」进入多选，「全选」选中当前筛选结果。大小写不同的标签互不干扰，无效标签/改名/清理都作用于当前类型。</div>`,
-    `<span class="spacer"></span><button class="btn" id="tagPickCreate">新建标签</button><button class="btn" id="tagPickIgnore">无效标签</button><button class="btn" id="tagPickRenameBtn">一键修改</button><button class="btn" data-close>取消</button>`,
-    false, '<button class="btn small" id="tagPickBatch">批量选择</button><button class="btn small" id="tagPickAll">全选</button>');
+    ${single ? '' : `<div class="tag-pick-rename" id="tagPickRename" hidden><label>改成</label><input type="text" id="tagPickTo" placeholder="新标签名"><button class="btn primary small" id="tagPickRenameOk">确认修改</button></div>
+    <div class="hint" id="tagPickHint">先选标签类型再搜索；默认点一个只选它自己，「批量选择」进入多选，「全选」选中当前筛选结果。大小写不同的标签互不干扰，无效标签/改名/清理都作用于当前类型。</div>`}`,
+    single
+      ? `<span class="spacer"></span><button class="btn" data-close>取消</button>`
+      : `<span class="spacer"></span><button class="btn" id="tagPickCreate">新建标签</button><button class="btn" id="tagPickIgnore">无效标签</button><button class="btn" id="tagPickRenameBtn">一键修改</button><button class="btn" data-close>取消</button>`,
+    false, single ? '' : '<button class="btn small" id="tagPickBatch">批量选择</button><button class="btn small" id="tagPickAll">全选</button>');
 
   const draw = () => {
     const list = filtered();
@@ -235,13 +248,16 @@ function openTagPicker() {
         return `<button class="tag-pick-item ${on ? 'selected' : ''}" data-pick="${esc(t.name)}" title="${esc(t.name)}（${t.count} 部作品）· 点击${on ? '取消' : ''}选择"><b>${on ? '✓ ' : ''}${esc(t.name)}</b><span>${marks.length ? esc(marks.join('·')) : t.count}</span></button>`;
       }).join('')
       : '<div class="tag-pick-empty">没有匹配的标签</div>';
-    $('#tagPickInfo').textContent = `${ignFieldLabel(pick.field)} · 第 ${pick.page} / ${pages} 页 · 共 ${list.length} 个 · 已选 ${pick.sel.size} 个${pick.batch ? ' · 批量中' : ''}`;
-    $('#tagPickTypes').querySelectorAll('[data-field]').forEach(b => b.classList.toggle('on', b.dataset.field === pick.field));
+    $('#tagPickInfo').textContent = `${ignFieldLabel(pick.field)} · 第 ${pick.page} / ${pages} 页 · 共 ${list.length} 个`
+      + (single ? ' · 点击标签即选中' : ` · 已选 ${pick.sel.size} 个${pick.batch ? ' · 批量中' : ''}`);
+    const typesBox = $('#tagPickTypes');
+    if (typesBox) typesBox.querySelectorAll('[data-field]').forEach(b => b.classList.toggle('on', b.dataset.field === pick.field));
     $('#tagPickPrev').disabled = pick.page <= 1;
     $('#tagPickNext').disabled = pick.page >= pages;
-    $('#tagPickBatch').textContent = pick.batch ? '退出批量' : '批量选择';
-    $('#tagPickBatch').classList.toggle('primary', pick.batch);
-    $('#tagPickAll').textContent = list.length && list.every(t => pick.sel.has(t.name)) ? '取消全选' : '全选';
+    const batchBtn = $('#tagPickBatch');
+    if (batchBtn) { batchBtn.textContent = pick.batch ? '退出批量' : '批量选择'; batchBtn.classList.toggle('primary', pick.batch); }
+    const allBtn = $('#tagPickAll');
+    if (allBtn) allBtn.textContent = list.length && list.every(t => pick.sel.has(t.name)) ? '取消全选' : '全选';
   };
   const finish = async msg => { closeModal(); await bootstrap(); toast(msg); };
   const selNames = () => [...pick.sel];
@@ -250,11 +266,18 @@ function openTagPicker() {
   $('#tagPickGrid').onclick = e => {
     const b = e.target.closest('[data-pick]'); if (!b) return;
     const name = b.dataset.pick; // 按原始写法精确选中，不把 NTR / ntr / Ntr 混在一起
+    if (single) {
+      const fieldPicked = pick.field;
+      closeModal();
+      if (typeof opts.onPick === 'function') opts.onPick(fieldPicked, name);
+      return;
+    }
     if (!pick.batch) pick.sel.clear();
     if (pick.sel.has(name)) pick.sel.delete(name); else pick.sel.add(name);
     draw();
   };
-  $('#tagPickTypes').onclick = e => {
+  const typesBox = $('#tagPickTypes');
+  if (typesBox) typesBox.onclick = e => {
     const b = e.target.closest('[data-field]'); if (!b || b.dataset.field === pick.field) return;
     pick.field = b.dataset.field;
     pick.page = 1; pick.q = ''; pick.sel.clear(); pick.batch = false;
@@ -264,6 +287,8 @@ function openTagPicker() {
   $('#tagPickSearch').oninput = e => { pick.q = e.target.value; pick.page = 1; draw(); };
   $('#tagPickPrev').onclick = () => { pick.page--; draw(); };
   $('#tagPickNext').onclick = () => { pick.page++; draw(); };
+  draw(); $('#tagPickSearch').focus();
+  if (single) return;
   $('#tagPickBatch').onclick = () => { pick.batch = !pick.batch; draw(); };
   $('#tagPickAll').onclick = () => {
     pick.batch = true;
@@ -308,5 +333,4 @@ function openTagPicker() {
     } catch (e) { toast('修改失败：' + e.message); }
   };
   $('#tagPickTo').onkeydown = e => { if (e.key === 'Enter') $('#tagPickRenameOk').click(); };
-  draw(); $('#tagPickSearch').focus();
 }

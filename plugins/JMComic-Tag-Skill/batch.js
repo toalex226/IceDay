@@ -11,7 +11,7 @@ const { sendJson, nowISO, isAppDir, isUnder, APP_ROOT } = require('../../src/uti
 const { fetchOnline } = require('../../src/metadata');
 const { writeFailureList, markFailed, restoreFailed, LIST_FILE: FAILED_LIST_FILE } = require('../../src/failed');
 const api = require('../../src/api');
-const { applyFetched, renameComicFolderToTitle, displayTitleOf } = api.helpers;
+const { applyFetched, renameComicFolderForFetched, displayTitleOf } = api.helpers;
 
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
 const DEL_DIR = path.join(APP_ROOT, 'delete');
@@ -22,7 +22,7 @@ function isReservedAppPath(p) {
 
 const batchFetch = {
   running: false, total: 0, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0,
-  bundled: 0, ignoredStripped: 0, refreshMissed: 0, errors: [], startedAt: '', startedMs: 0,
+  bundled: 0, ignoredStripped: 0, refreshMissed: 0, renamed: 0, errors: [], startedAt: '', startedMs: 0,
   aborted: '', canceled: false, cancelRequested: false, scope: 'pending', current: '', recent: [], prevFailed: [], loginNote: ''
 };
 
@@ -32,7 +32,10 @@ function manualTagged() {
 }
 function batchPending() {
   const codeTitle = c => /^(?:JM)?[0-9]{4,9}$/i.test(String(c.title || '').trim());
-  return store.comics.filter(c => !c.lost && !c.inFailed && !c.inBundleId && c.code && !c.metaFetchedAt
+  // 待抓取只按「是否已经抓到元数据」判定：还没抓过，或抓过但标题仍只有纯禁漫号（缺作品名）。
+  // 与来源无关——压缩包导入件在添加/刷新书库时已自动抓取改名，失败的直接进失败库，由失败库重抓处理。
+  // failedDismissed：用户手动移出失败库并忽略的作品，不再进自动抓取的待抓取列表。
+  return store.comics.filter(c => !c.lost && !c.inFailed && !c.failedDismissed && !c.inBundleId && c.code && !c.metaFetchedAt
     && (c.metaSource !== 'online' || codeTitle(c))
     && !(c.metaSource === 'manual' && (c.tags || []).length));
 }
@@ -54,6 +57,7 @@ function batchStatus() {
     running: batchFetch.running, total: batchFetch.total, done: batchFetch.done,
     updated: batchFetch.updated, failed: batchFetch.failed, markedFailed: batchFetch.markedFailed,
     returnedToFailed: batchFetch.returnedToFailed || 0, bundled: batchFetch.bundled || 0,
+    renamed: batchFetch.renamed || 0,
     errors: batchFetch.errors.slice(-5), startedAt: batchFetch.startedAt, aborted: batchFetch.aborted || '',
     canceled: batchFetch.canceled, scope: batchFetch.scope || 'pending', loginNote: batchFetch.loginNote || '',
     purged: batchFetch.purged || 0, current: batchFetch.current || '', recent: batchFetch.recent.slice(-6),
@@ -82,7 +86,7 @@ function warmJmLogin() { /* 无副作用：登录交给抓取流程自己完成 
 function startBatch(targets, scope = 'pending', extra = {}) {
   Object.assign(batchFetch, {
     running: true, total: targets.length, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0, bundled: 0,
-    ignoredStripped: 0, refreshMissed: 0, purged: 0, errors: [], startedAt: nowISO(), startedMs: Date.now(),
+    ignoredStripped: 0, refreshMissed: 0, renamed: 0, purged: 0, errors: [], startedAt: nowISO(), startedMs: Date.now(),
     aborted: '', canceled: false, cancelRequested: false, scope, current: '', recent: [],
     loginNote: String(extra.loginNote || ''),
     prevFailed: Array.isArray(extra.prevFailed) ? extra.prevFailed : []
@@ -164,22 +168,30 @@ async function runBatchFetch(targets) {
     try {
       const remote = await fetchOnline(c.code, store.settings, { strict: true, force: true, batch: true });
       if (!remote) throw new Error('未解析到作品信息');
+      const wasManual = c.metaSource === 'manual';
       applyFetchedForBatch(c, remote, 'online', { replaceLists: true });
       c.metaFetchedAt = nowISO();
       if (remote.publishDate) c.publishDate = remote.publishDate;
       if (remote.code) c.code = remote.code;
-      if (batchFetch.scope !== 'all' && (batchFetch.scope === 'failed' || c.archiveImported) && remote.title) {
-        const renamed = renameComicFolderToTitle(c, remote.title);
-        if (renamed) {
-          c.archiveImported = true;
-          c.title = displayTitleOf(remote.title, c.code) || c.title;
-        }
-      }
+      // 所有抓取范围（待抓取 / 失败库 / 全库重抓）成功后都按统一规则改名：本地目录 =「作品名_禁漫号」。
+      // 失败只记日志、不影响已抓到的元数据；已经是目标名时 helper 内部跳过，不会重复改名。
+      let renamedNow = false;
+      try {
+        const rename = renameComicFolderForFetched(c, remote);
+        renamedNow = !!rename.renamed;
+        if (renamedNow) batchFetch.renamed++;
+        // 抓到标题后按「作者段/作品名段」重新判定作品名：非手工标题一律按新规则纠正；
+        // 手工改名（metaSource=manual）保留用户命名（本地文件夹仍按抓取结果改名）。
+        // 严格模式：rename.name 为空表示没抓到可信作品名，宁可保留原标题也不乱写。
+        const fetchedName = rename.name;
+        if (fetchedName && !wasManual) c.title = fetchedName;
+      } catch (renameErr) { console.error('批量抓取后重命名文件夹失败（元数据已保留）', c.id, renameErr && renameErr.message); }
       batchFetch.updated++;
       succeeded.add(String(c.id));
       consecutiveNotFound = 0; consecutiveError = 0;
       const reNote = remote.redirectedFrom && remote.albumId ? `（站点已改号：${remote.redirectedFrom} → ${remote.albumId}）` : '';
-      batchFetch.recent.push({ ok: true, title: label, code: c.code, ms: Date.now() - startedMs, detail: (remote.title || '已抓到字段') + reNote });
+      const renameDone = renamedNow ? `；已重命名：${c.folderName}` : '';
+      batchFetch.recent.push({ ok: true, title: label, code: c.code, ms: Date.now() - startedMs, detail: (remote.title || '已抓到字段') + renameDone + reNote });
     } catch (e) {
       batchFetch.failed++;
       const err = e.message || '抓取失败';

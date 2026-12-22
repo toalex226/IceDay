@@ -9,6 +9,7 @@ const {
   compareDuplicate,
   createBundle,
   deleteDuplicates,
+  displayTitleOf,
   duplicateStatus,
   editBundle,
   editComicInfo,
@@ -76,7 +77,7 @@ module.exports = async function handleDuplicates(req, res, u, body, rawBgUpload)
         : (html ? '粘贴的内容里没找到作品名（可能是登录页 / 验证页），请复制作品详情页的源代码' : '未抓到作品名，请检查禁漫号或网络')
     });
     return sendJson(res, 200, {
-      title: remote.title, code: remote.code || code,
+      title: displayTitleOf(remote.title, remote.code || code, remote.authors) || remote.title, code: remote.code || code,
       tags: remote.tags || [], authors: remote.authors || [], characters: remote.characters || [], works: remote.works || [],
       description: remote.description || '', uploader: remote.uploader || '', publishDate: remote.publishDate || ''
     });
@@ -95,24 +96,24 @@ module.exports = async function handleDuplicates(req, res, u, body, rawBgUpload)
 
   /** 手动触发检视库自愈（修裂图、孤儿转正、清理失联）。 */
   if (p === '/api/duplicates/heal' && method === 'POST') {
-    const r = healDuplicates();
+    const r = await healDuplicates();
     if (r.repairedCovers || r.promoted || r.droppedLost) store.save();
     return sendJson(res, 200, r);
   }
 
   /** 确认重复：把重复件移入回收站并清除检视标记。 */
   if (p === '/api/duplicates/delete' && method === 'POST') {
-    return sendJson(res, 200, deleteDuplicates(body.ids));
+    return sendJson(res, 200, await deleteDuplicates(body.ids));
   }
 
   /** 把勾选的重复文件夹移入检视库供比对。 */
   if (p === '/api/duplicates/move' && method === 'POST') {
-    return sendJson(res, 200, moveDuplicates(body.ids));
+    return sendJson(res, 200, await moveDuplicates(body.ids));
   }
 
   /** 误判纠正：把检视库里的作品移回原书库。 */
   if (p === '/api/duplicates/restore' && method === 'POST') {
-    return sendJson(res, 200, restoreDuplicates(body.ids));
+    return sendJson(res, 200, await restoreDuplicates(body.ids));
   }
 
   /**
@@ -130,8 +131,8 @@ module.exports = async function handleDuplicates(req, res, u, body, rawBgUpload)
       if (!keeper || keeper.lost || !keeper.path || !fs.existsSync(keeper.path)) {
         return sendJson(res, 400, { error: '正主已失联或不存在，请先把这份「移回原书库」再处理' });
       }
-      // 1) 转正：移回原书库 + 清除 inDuplicates/duplicateOf 等标记（内部 upsertComic + save）
-      const rr = restoreDuplicates([id]);
+      // 1) 转正：移回原书库 + 清除 inDuplicates/duplicateOf 等标记（内部异步搬运 + 落盘）
+      const rr = await restoreDuplicates([id]);
       if (rr.failed && rr.failed.length) {
         return sendJson(res, 400, { error: '移回原书库失败：' + rr.failed[0].error });
       }
@@ -161,7 +162,7 @@ module.exports = async function handleDuplicates(req, res, u, body, rawBgUpload)
   /** 反向替换：正主进回收站，检视库这份接管它在书库的位置（保留评分/书评/进度/书签）。 */
   if (p === '/api/duplicates/replace' && method === 'POST') {
     try {
-      return sendJson(res, 200, replaceKeeper(body.id || ''));
+      return sendJson(res, 200, await replaceKeeper(body.id || ''));
     } catch (e) {
       return sendJson(res, e.status || 400, { error: e.message || '替换失败' });
     }

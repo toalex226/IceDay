@@ -1,7 +1,7 @@
 'use strict';
 
 const { uniq, nowISO } = require('./util');
-const { pickTitleFromName, repairTitle } = require('./scanner');
+const { pickTitleFromName, repairTitle, stripLeadingIndexNumber } = require('./scanner');
 
 // Electron 下用 Chromium 网络栈（自动带系统代理与会话 Cookie），普通 Node 回退内置 fetch。
 // 站点被 Cloudflare 这类反爬挡在门口（403 / 验证页）时，再借用户已通过验证的浏览器抓一次。
@@ -226,6 +226,189 @@ function albumIdOf(html) {
   return '';
 }
 
+/** 页面自己声明的章节 id：canonical / og:url 里的 /photo/<id>。 */
+function photoIdOf(html) {
+  const pats = [
+    /<link[^>]+rel=["']canonical["'][^>]*href=["'][^"']*\/photo\/(\d+)/i,
+    /<link[^>]+href=["'][^"']*\/photo\/(\d+)[^"']*["'][^>]*rel=["']canonical["']/i,
+    /(?:property|name)=["']og:url["'][^>]*content=["'][^"']*\/photo\/(\d+)/i,
+    /content=["'][^"']*\/photo\/(\d+)[^"']*["'][^>]*(?:property|name)=["']og:url["']/i
+  ];
+  for (const re of pats) { const m = html.match(re); if (m) return m[1]; }
+  return '';
+}
+
+/**
+ * 分集标题主体：保留站点自己的分集名，绝不改写或丢弃名字。
+ * 站点分集名一般自带话序（如「第2話 Part 2」），直接原样使用；
+ * 有些分集只有名字没有「第X話」（如「后篇」），这时用话序（sort，
+ * 其次章节列表里的顺序）补上「第N話 」前缀，方便合集内按话序排列。
+ */
+function chapterFullName(label, sort, order) {
+  const t = String(label || '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  if (/^第\s*\d+\s*[話话章回卷]/.test(t)) return t;
+  const s = String(sort || '').trim();
+  const n = /^\d+$/.test(s) && s !== '0' ? s : (/^\d+$/.test(String(order || '')) ? String(order) : '');
+  return n ? `第${n}話 ${t}` : t;
+}
+
+/** 从章节名里取话序数字（「第2話 Part 2」→ "2"）；取不到返回 ''. */
+function chapterSortOf(label) {
+  const m = String(label || '').match(/第\s*(\d+)\s*[話话章回卷]/);
+  return m ? m[1] : '';
+}
+
+/**
+ * 合集页的章节列表：`<a href="/photo/<id>" data-album="<id>"><li><h3 class="h2_series">第N話 名称</h3>`。
+ * 这是分集名最权威的来源：章节页的 `<title>` 在部分合集里所有分话都复用首话名（站点自身的坑），
+ * 但合集页章节列表与章节页 h1 都写着每一话自己的「第X話 分集名」。
+ */
+function parseChapterList(html) {
+  const out = [];
+  if (!html || typeof html !== 'string') return out;
+  const seen = new Set();
+  const re = /<a\b[^>]*href=["'][^"']*\/photo\/(\d+)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const id = m[1], inner = m[2];
+    const h3 = inner.match(/<h3[^>]*class=["'][^"']*\bh2_series\b[^"']*["'][^>]*>([\s\S]*?)<\/h3>/i)
+      || inner.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+    if (!h3) continue;
+    const name = cleanTitle(stripTags(h3[1]));
+    if (!name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name });
+  }
+  return out;
+}
+
+/**
+ * 解析分集页（/photo/<id>）。
+ * 禁漫的合集（album）页只显示合集名；分集自己的正确名字只在章节页
+ * `h1 = 合集名 | 第X話 分集名` 与合集页章节列表里出现。页面脚本里的
+ * `var series_id = 合集号;` 与 `var sort = 第几话;` 给出归属与话序。
+ * 独立单本的 series_id 为 0；合集首话的禁漫号会等于合集号本身
+ * （1439022 既是合集号又是第 1 话章节号，series_id = 1439022），
+ * 所以 series_id 非 0 就按分集处理，不能因「等于自身」判成单本。
+ * 页面 og:url/canonical 指向别的章节号（站点把请求导走了）返回 null。
+ */
+function parsePhotoChapterHtml(html, wantId) {
+  if (!html || typeof html !== 'string') return null;
+  const pid = photoIdOf(html);
+  if (pid && wantId && String(pid) !== String(wantId)) return null;
+  const seriesId = (html.match(/var\s+series_id\s*=\s*(\d+)\s*;/) || [])[1] || '';
+  if (!seriesId || seriesId === '0') return null;
+  const sort = (html.match(/var\s+sort\s*=\s*(\d+)\s*;/) || [])[1] || '';
+  let title = '';
+  const tm = html.match(/<title[^>]*>([\s\S]*?)\|[\s\S]*?<\/title>/i);
+  if (tm) title = cleanTitle(stripTags(tm[1]));
+  if (!title || isSiteName(title)) title = pickTitle(html);
+  // 章节页 h1：`合集名 | 第2話 Part 2`。比 <title> 可靠（<title> 可能沿用首话名）。
+  let chapterLabel = '', albumPart = '';
+  for (const h of allInner(html, 'h1')) {
+    const text = stripTags(h).replace(/\s+/g, ' ').trim();
+    const cut = text.lastIndexOf('|');
+    if (cut < 0) continue;
+    const right = text.slice(cut + 1).trim();
+    if (/^第\s*\d+\s*[話话章回卷]/.test(right)) {
+      chapterLabel = right;
+      albumPart = text.slice(0, cut).trim();
+      break;
+    }
+  }
+  const kw = metaContent(html, 'keywords');
+  const tags = cleanList(kw ? kw.split(/[,，、\s]+/) : [], 30, 40);
+  return {
+    isChapter: true,
+    code: String(wantId || pid || ''),
+    title,
+    tags,
+    albumId: seriesId,
+    chapterSort: sort,
+    photoId: pid || String(wantId || ''),
+    chapterLabel,
+    albumPart
+  };
+}
+
+/**
+ * 用已拿到的合集页（canonical 刚好是目标合集时）解析合集字段与章节列表；
+ * 拿不到/不对就重取合集页。
+ */
+async function chapterAlbumMeta(base, seriesId, albumHtml) {
+  let html = albumHtml || '';
+  const canon = html ? albumIdOf(html) : '';
+  const usable = html && !isAlbumMissingPage(html) && !isChallengePage(html)
+    && (!canon || String(canon) === String(seriesId));
+  if (!usable) {
+    try { html = await requestHtml(base + '/album/' + seriesId, base); } catch (_) { html = ''; }
+  }
+  if (!html || isAlbumMissingPage(html) || isChallengePage(html)) return { meta: null, chapters: [] };
+  const chapters = parseChapterList(html);
+  try { return { meta: parse18ComicHtml(html, seriesId), chapters }; }
+  catch (_) { return { meta: null, chapters }; }
+}
+
+/**
+ * 判断某禁漫号是不是合集下的分集：请求 /photo/<id>。
+ * 返回：分集元数据对象（含父合集补全的作者/人物/原作/简介/标签并集）；
+ *       `{ unavailable: true }` 表示章节页打不开（可能需要登录或站点不可达）；
+ *       null 表示页面明确不是分集（单本、站点导去别的章节号）。
+ */
+async function probeChapterPhoto(rawId, base, albumHtml) {
+  const wantId = String(rawId || '').trim();
+  if (!wantId || !/^\d+$/.test(wantId)) return null;
+  const photoUrl = base + '/photo/' + wantId;
+  let html = '';
+  try { html = await requestHtml(photoUrl, base); } catch (e) {
+    if (!(e.soft || e.status === 404)) throw e;
+    html = '';
+  }
+  if (!html || isAlbumMissingPage(html)) {
+    // 匿名直连常被登录墙挡住：本机确有登录 Cookie 才走抓取窗口，避免没登录时白开窗口白等。
+    if (browserEnabled && await browserHasLogin(base)) {
+      try {
+        const viaBrowser = await browserHtml(photoUrl);
+        if (viaBrowser && !isAlbumMissingPage(viaBrowser)) html = viaBrowser;
+      } catch (_) { /* 抓取窗口也没拿到就继续按打不开处理 */ }
+    }
+  }
+  if (!html || isAlbumMissingPage(html)) return { unavailable: true };
+  const chapter = parsePhotoChapterHtml(html, wantId);
+  if (!chapter) return null;
+  const { meta: album, chapters } = await chapterAlbumMeta(base, chapter.albumId, albumHtml);
+  const listedIdx = chapters.findIndex(c => c.id === String(chapter.photoId));
+  const listed = (listedIdx >= 0 ? chapters[listedIdx].name : '') || '';
+  const label = listed || chapter.chapterLabel || '';
+  if (label) chapter.chapterLabel = label;
+  const sortNo = chapter.chapterSort || chapterSortOf(label) || (listedIdx >= 0 ? String(listedIdx + 1) : '');
+  if (!chapter.chapterSort && sortNo) chapter.chapterSort = sortNo;
+  if (album) {
+    // 标题 = 站点自己的分集名（含「第2話 Part 2」这种话序+名字，缺话序才补）+ 合集名归属。
+    // <title> 在合集里可能所有分话都是首话名，所以分集名只认章节列表 / h1，且不改写名字。
+    const full = chapterFullName(label, sortNo, listedIdx >= 0 ? listedIdx + 1 : 0);
+    const baseTitle = album.title || cleanTitle(chapter.albumPart) || '';
+    if (full && baseTitle && full !== baseTitle) chapter.title = `${full} - ${baseTitle}`;
+    else chapter.title = full || baseTitle || chapter.title;
+    chapter.tags = uniq([...(chapter.tags || []), ...(album.tags || [])]);
+    chapter.authors = album.authors || [];
+    chapter.characters = album.characters || [];
+    chapter.works = album.works || [];
+    chapter.description = album.description || '';
+    chapter.uploader = album.uploader || '';
+    chapter.publishDate = album.publishDate || '';
+    chapter.albumTitle = album.title || '';
+  } else if (label) {
+    const full = chapterFullName(label, sortNo, listedIdx >= 0 ? listedIdx + 1 : 0);
+    const baseTitle = cleanTitle(chapter.albumPart) || '';
+    if (full && baseTitle && full !== baseTitle) chapter.title = `${full} - ${baseTitle}`;
+    else chapter.title = full || baseTitle || chapter.title;
+    if (baseTitle) chapter.albumTitle = baseTitle;
+  }
+  return chapter;
+}
+
 /**
  * 从「用户在浏览器里全选复制」的页面片段里猜禁漫号。
  * 这类剪贴板 HTML 是渲染后的 DOM（head 里的 canonical/og:url 通常选不中），
@@ -240,10 +423,10 @@ function guessAlbumId(html) {
   const counts = new Map();
   const bump = (id, n) => counts.set(id, (counts.get(id) || 0) + n);
   let m;
-  const linkRe = /\/album\/(\d{5,9})\b/g;
+  const linkRe = /\/album\/(\d+)\b/g;
   while ((m = linkRe.exec(html)) !== null) bump(m[1], 1);
   // 页面自带的编号属性比链接更可信，加权。
-  const attrRe = /(?:data-(?:album-)?id|data-aid|album_id|albumid|data-book-id)\s*=\s*["'](\d{5,9})["']/gi;
+  const attrRe = /(?:data-(?:album-)?id|data-aid|album_id|albumid|data-book-id)\s*=\s*["'](\d+)["']/gi;
   while ((m = attrRe.exec(html)) !== null) bump(m[1], 3);
   let best = '', bestN = 0;
   for (const [id, n] of counts) if (n > bestN) { best = id; bestN = n; }
@@ -294,7 +477,7 @@ function parse18ComicHtml(html, code, options = {}) {
   if (/<title[^>]*>\s*(?:Just a moment|Attention Required|403 Forbidden)/i.test(head) || /cf-chl-/i.test(head)) {
     throw siteError('网站触发了安全验证，软件直连拿不到作品页；请在「设置 → 打开抓取窗口」里过一次验证，或改用数据爬取复制导入');
   }
-  const wantId = (String(code || '').trim().match(/^(?:JM)?(\d{5,9})$/i) || [])[1] || '';
+  const wantId = (String(code || '').trim().match(/^(?:JM)?(\d+)$/i) || [])[1] || '';
   result.albumId = options.lenient ? albumIdOf(html) : assertAlbumPage(html, wantId);
   if (!result.code && result.albumId) result.code = result.albumId;
   result.title = pickTitle(html);
@@ -457,15 +640,33 @@ function canonicalTagList(field, list) {
   return list;
 }
 
+/**
+ * 抓取标题清洗：站点标题常是「[汉化组] (Cxx) [社团 (作者)] 作品名 (原作)【中国翻訳】」格式，
+ * 带括号时按抓取到的作者名区分作者段与作品名段（同 scanner.pickTitleFromName），
+ * 没有括号的纯标题沿用 repairTitle 的既有语义。
+ */
+function cleanFetchedTitle(title, code, authors, folderName) {
+  const raw = String(title || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  if (/[\[\]【】()（）{}〔〕]/.test(raw)) {
+    // 严格模式：拿不准作品名就返回空，让 applyMetadata 保留原标题（宁可少命名，不要错命名）。
+    return pickTitleFromName(raw, code, { authors, strict: true });
+  }
+  const t = stripLeadingIndexNumber(folderName ? repairTitle(raw, folderName) : raw);
+  if (!t || t.length < 2 || /[\[\]【】()（）{}〔〕]/.test(t) || isSiteName(t)) return '';
+  return t;
+}
+
 /** Merge parsed fields into a comic. replaceLists=true 时用抓取结果覆盖列表字段。 */
 function applyMetadata(comic, meta, source, options = {}) {
   if (!meta) return comic;
   for (const key of ['title', 'description', 'uploader']) {
     // 站点名 / UI 文案永远不写进作品名（导航栏 Logo 就是 h1 的站点常踩这个坑）。
     if (key === 'title' && isSiteName(meta.title)) continue;
-    // 抓取页面的标题也可能带括号标签或禁漫号，写入前按文件夹名的命名规则再修一次。
-    let val = key === 'title' && meta.title && comic.folderName
-      ? repairTitle(meta.title, comic.folderName) : meta[key];
+    // 抓取页面的标题也可能带括号标签或禁漫号，写入前按作者名/命名规则再修一次。
+    let val = key === 'title' && meta.title
+      ? cleanFetchedTitle(meta.title, meta.code || comic.code, meta.authors, comic.folderName)
+      : meta[key];
     if (key === 'description') val = cleanDescription(val);
     // 压缩包导入件入库时 title 先填成禁漫号；后来批量抓取成功必须把真名写回来。
     // 只覆盖「看起来是禁漫号」的标题，不碰用户自己起的名字。
@@ -496,8 +697,25 @@ function applyMetadata(comic, meta, source, options = {}) {
     comic[key] = options.replaceLists ? clean
       : canonicalTagList(key, cleanList([...(comic[key] || []), ...clean], lim[key][0], lim[key][1]));
   }
+  // 分集归属：章节页确认是某个合集的分集时记下合集号、话序与合集名；
+  // 抓到的是普通合集/单本时清掉旧分集字段（避免旧数据残留）。
+  if (meta.isChapter && meta.albumId) {
+    comic.albumId = String(meta.albumId);
+    if (meta.chapterSort !== undefined) comic.chapterSort = String(meta.chapterSort || '');
+    if (meta.albumTitle) comic.albumTitle = String(meta.albumTitle);
+  } else if (meta.albumId) {
+    delete comic.albumId; delete comic.chapterSort; delete comic.albumTitle;
+  }
   comic.metaSource = source || comic.metaSource;
   comic.metaUpdatedAt = nowISO();
+  // 成功抓到元数据即解除「移出失败库后被忽略」标记：这部作品已经被用户处理好了。
+  delete comic.failedDismissed; delete comic.failedDismissedAt;
+  // 作者别名等效：用抓取到的完整原标题里的 [A (B)] 双名字段 + 本次抓取作者 / 本地作者库，
+  // 命中即把另一个名字补进该作者名下全部作品，并登记搜索等效（仅搜索，不合并折叠）。
+  try {
+    const authorAliases = require('./author-aliases');
+    if (authorAliases && typeof authorAliases.applyAfterFetch === 'function') authorAliases.applyAfterFetch(comic, meta);
+  } catch (e) { console.warn('[IceDay] 作者别名等效处理失败（不影响元数据）', e && e.message); }
   return comic;
 }
 
@@ -622,7 +840,7 @@ async function browserDetailFor(raw, settings) {
   if (!st || !st.available || !st.opened) return null;
   const br = await browserLogin(settings);
   if (!br || !br.loggedIn) return null;
-  const id = (String(raw).match(/(\d{5,9})/) || [])[1];
+  const id = (String(raw).trim().match(/^(?:JM)?(\d+)$/i) || [])[1];
   if (!id) return null;
   const base = String(lastGoodBase || baseCandidates(settings)[0] || '').replace(/\/+$/, '');
   if (!base) return null;
@@ -632,6 +850,13 @@ async function browserDetailFor(raw, settings) {
     const m = parse18ComicHtml(html, raw);
     return (m && (m.title || (m.tags || []).length)) ? m : null;
   } catch (_) { return null; }
+}
+
+/** 轻量判断本机抓取窗口会话里有没有登录 Cookie（不开窗口、不加载页面）。 */
+async function browserHasLogin(base) {
+  const wf = getWinFetch();
+  if (!wf || typeof wf.hasLogin !== 'function') return false;
+  try { return !!(await wf.hasLogin(base)); } catch (_) { return false; }
 }
 
 /**
@@ -723,17 +948,71 @@ function baseCandidates(settings) {
 
 async function tryOneBase(raw, base, settings) {
   await warmup(base);
-  const idMatch = raw.match(/^(?:JM)?(\d{5,9})$/i);
+  const idMatch = raw.match(/^(?:JM)?(\d+)$/i);
   const wantId = idMatch ? idMatch[1] : '';
   if (wantId) {
     try {
       let html = await requestHtml(base + '/album/' + wantId, base);
       // 匿名直连常被导到 album_missing：登录后才可见的作品也会这样，不能就此判「不存在」。
-      // 先用抓取窗口（带登录 Cookie）复核同一页，确认登录态也没有才当作作品不存在。
+      // 分集号（/photo/<id>）在合集页上常常也打不开；先确认它是不是章节页，
+      // 是分集就按章节抓（保留原禁漫号，合集号记进 albumId）。
       if (isAlbumMissingPage(html)) {
+        const ch = await probeChapterPhoto(wantId, base, '');
+        if (ch && ch.isChapter) return ch;
         const viaBrowser = await browserHtml(base + '/album/' + wantId);
         if (viaBrowser && !isAlbumMissingPage(viaBrowser)) html = viaBrowser;
         else throw softError(`站点上搜不到禁漫号 ${wantId}（站点返回作品不存在提示页），未填写作品名`);
+      }
+      // 站点把分集号导到了所属合集（canonical 不等于请求号）：先请求章节页确认。
+      // 确认是分集就保留原号，不能按「站点改号」写成合集号；
+      // 章节页打不开（可能需登录）时不能贸然改成合集号，抛业务错误让登录通道/jmcomic 兜底裁决。
+      const canonId = albumIdOf(html);
+      if (canonId && String(canonId) !== String(wantId)) {
+        const ch = await probeChapterPhoto(wantId, base, html);
+        if (ch && ch.isChapter) return ch;
+        if (ch && ch.unavailable) {
+          const err = softError(`站点上打不开禁漫号 ${wantId} 的章节页（可能需要登录），合集页被导向 #${canonId}，未填写作品名`);
+          err.chapterUnavailable = true; // 不再用搜索兜底把原因盖掉，交给登录通道/jmcomic 裁决
+          throw err;
+        }
+      }
+      // 合集首话：站点上合集号就是第 1 话的章节号（1439022 既是合集也是第 1 话），
+      // 合集页 canonical 与请求号相等，但章节列表有多话且包含本号。
+      // 不识别成分集的话第 1 话会被当成合集本体，和后续分话的名称/归属对不上。
+      if (wantId && canonId === String(wantId)) {
+        const chs = parseChapterList(html);
+        if (chs.length >= 2 && chs.some(c => c.id === wantId)) {
+          let ch = null;
+          try { ch = await probeChapterPhoto(wantId, base, html); } catch (_) { ch = null; }
+          if (ch && ch.isChapter) return ch;
+          // 章节页打不开（直连被拦/验证页）：用合集页 + 章节列表拼出分集信息，不退回成合集本体。
+          let album = null;
+          try { album = parse18ComicHtml(html, raw); } catch (_) { album = null; }
+          if (album) {
+            const idx = chs.findIndex(c => c.id === wantId);
+            const label = (idx >= 0 ? chs[idx].name : '') || '';
+            const sortNo = chapterSortOf(label) || (idx >= 0 ? String(idx + 1) : '');
+            const full = chapterFullName(label, sortNo, idx >= 0 ? idx + 1 : 0);
+            const baseTitle = album.title || '';
+            return {
+              isChapter: true,
+              code: wantId,
+              title: (full && baseTitle && full !== baseTitle) ? `${full} - ${baseTitle}` : (full || baseTitle || ''),
+              tags: album.tags || [],
+              authors: album.authors || [],
+              characters: album.characters || [],
+              works: album.works || [],
+              description: album.description || '',
+              uploader: album.uploader || '',
+              publishDate: album.publishDate || '',
+              albumId: wantId,
+              chapterSort: sortNo,
+              albumTitle: album.title || '',
+              chapterLabel: label,
+              photoId: wantId
+            };
+          }
+        }
       }
       // parse18ComicHtml 内部会校验「这页到底是不是作品详情页」：
       // 200 但只是镜像首页（换域名/路由失效）时会抛站点级错误，不再落到下面判成「搜不到」。
@@ -754,6 +1033,8 @@ async function tryOneBase(raw, base, settings) {
         throw err;
       }
     } catch (e) {
+      // 分集页打不开：原因已经明确（可能需登录），别再用搜索兜底把错误信息盖成站点级故障。
+      if (e.chapterUnavailable) throw e;
       // 404 / 业务错误：记下原因，再用站内搜索按禁漫号精确兜底；其余（站点级）换下一个地址。
       if (e.soft || e.status === 404) { /* 继续搜索兜底 */ }
       else throw e;
@@ -937,6 +1218,9 @@ function spawnJmWorker(settings) {
       // spawn 失败（解释器不存在）只会发 error + close，统一交给 close 换下一个候选，
       // 这里再调 start 会同时起两个子进程。
       child.on('error', () => {});
+      // 子进程在代理断开/退出时可能先退出，之后管道写入失败的 EPIPE 是异步 error 事件，
+      // try/catch 抓不到；不监听会变成主进程未捕获异常（Electron 会弹错误框）。
+      try { if (child.stdin) child.stdin.on('error', () => {}); } catch (_) {}
       child.on('close', () => {
         if (jmWorker.child === child) {
           jmWorker.child = null;
@@ -1068,9 +1352,19 @@ function mergeMeta(a, b) {
     const bv = Array.isArray(b && b[k]) ? b[k] : [];
     out[k] = uniq([...av, ...bv]);
   }
-  for (const k of ['title', 'description', 'publishDate', 'uploader']) {
+  for (const k of ['title', 'description', 'publishDate', 'uploader', 'albumTitle']) {
     if (!out[k] && b && b[k]) out[k] = b[k];
   }
+  // 分集归属只认「确认是分集」的那份结果：普通合集页不能把分集标记冲掉。
+  if (b && b.isChapter) {
+    out.isChapter = true;
+    if (b.albumId) out.albumId = b.albumId;
+    if (b.chapterSort !== undefined && b.chapterSort !== '') out.chapterSort = b.chapterSort;
+    if (b.albumTitle) out.albumTitle = b.albumTitle;
+    if (!out.title && b.title) out.title = b.title;
+  }
+  if (!out.albumId && b && b.albumId) out.albumId = b.albumId;
+  if (!out.chapterSort && b && b.chapterSort) out.chapterSort = b.chapterSort;
   if (b && b.loggedIn) out.loggedIn = true;
   return out;
 }
@@ -1264,9 +1558,36 @@ async function enrich(comic, options = {}) {
     applyMetadata(comic, parseMetadataHtml(options.html, comic.code), 'html');
     return comic;
   }
-  const remote = await fetchOnline(comic.code, options.settings || {}, { onBlocked: options.onBlocked });
-  if (remote) applyMetadata(comic, remote, 'online');
+  const settings = options.settings || {};
+  let pm = null;
+  try { pm = require('./plugin-manager'); } catch (_) { /* 独立脚本/单测环境无插件管理器 */ }
+  const jmOn = options.jmEnabled !== undefined
+    ? !!options.jmEnabled
+    : (!pm || typeof pm.isEnabled !== 'function' ? true : pm.isEnabled('JMComic-Tag-Skill'));
+  if (jmOn) {
+    const remote = await fetchOnline(comic.code, settings, { onBlocked: options.onBlocked });
+    // 禁漫抓取成功即返回，绝不触发 Ehentai 回退；成功后按统一规则把本地目录改成「作品名_禁漫号」。
+    if (remote) {
+      const wasManual = comic.metaSource === 'manual';
+      applyMetadata(comic, remote, 'online');
+      try {
+        // 延迟 require：api-shared 顶层已引入本模块，避免循环依赖。
+        const rename = require('./api-shared').renameComicFolderForFetched(comic, remote);
+        if (rename && rename.name && !wasManual) comic.title = rename.name;
+      } catch (e) { console.error('抓取后重命名文件夹失败（元数据已保留）', comic.id, e && e.message); }
+      return comic;
+    }
+  }
+  // 只有显式开启在线抓取时，才走插件注册的回退（如 Ehentai-Tag）；受同一熔断开关约束。
+  if (settings.onlineMetadata && pm && typeof pm.runEnrichFallbacks === 'function') {
+    await pm.runEnrichFallbacks(comic, {
+      settings,
+      onBlocked: options.onBlocked,
+      deferSave: !!options.deferSave,
+      source: 'enrich'
+    });
+  }
   return comic;
 }
 
-module.exports = { parseMetadataHtml, parse18ComicHtml, comicFromEntry, applyMetadata, enrich, fetchOnline, testJmLogin, decodeEntities, pickTitle, isSiteName, cleanTitle, guessAlbumId };
+module.exports = { parseMetadataHtml, parse18ComicHtml, comicFromEntry, applyMetadata, enrich, fetchOnline, testJmLogin, stopJmWorker, decodeEntities, pickTitle, isSiteName, cleanTitle, guessAlbumId };

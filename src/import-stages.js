@@ -19,9 +19,21 @@ const {
 } = require('./api-shared');
 const { applyWorksMeta } = require('./works-meta');
 const { syncAutoBundles } = require('./auto-bundles');
+const { markUnfetched } = require('./failed');
 const checkpoint = require('./import-checkpoint');
 
 const stage = (name, run) => ({ name, run });
+
+/** 抓取成功后本地目录可能被改名为「作品名_禁漫号」：同步扫描条目，避免预览、续跑与后继阶段拿旧路径。 */
+function syncEntryAfterRename(e, comic) {
+  if (!e || !comic || !comic.path) return;
+  e.path = comic.path;
+  e.folderPath = comic.path;
+  if (comic.folderName) e.folderName = comic.folderName;
+  if (comic.cover) e.cover = comic.cover;
+  if (Number.isFinite(comic.pageCount)) e.pageCount = comic.pageCount;
+  if (Array.isArray(comic.chapters)) e.chapters = comic.chapters;
+}
 
 function knownMap() {
   const map = new Map();
@@ -99,6 +111,7 @@ async function archiveStage(ctx) {
 async function transformStage(ctx) {
   const drafts = [], added = [], skipped = [];
   const seen = [];
+  let unfetched = 0;
   for (const e of ctx.entries) {
     if (ctx.cancelRequested) break;
     if (ctx.processedDirs.includes(e.path)) continue; // 断点续跑：已处理过的目录跳过
@@ -131,9 +144,21 @@ async function transformStage(ctx) {
       }
       // 默认插件未加载或本次已熔断时完全离线；一次失控后不再对任何作品重试。
       if (ctx.onlineAllowed && !ctx.onlineDisabled) {
-        await enrich(comic, { settings: ctx.settings, onBlocked: ctx.onBlocked });
+        const beforePath = comic.path;
+        await enrich(comic, { settings: ctx.settings, onBlocked: ctx.onBlocked, deferSave: true });
+        if (comic.path && comic.path !== beforePath) syncEntryAfterRename(e, comic);
       }
       store.stripIgnoredFrom(comic);
+      // 没有禁漫号、没开在线抓取、联网熔断或抓取无结果 → 没有经过抓取的空壳不能当正常作品入库，
+      // 打上失败标记归入「抓取失败库」（文件仍在原书库）。
+      const unfetchedReason = markUnfetched(comic, {
+        onlineAllowed: ctx.onlineAllowed,
+        onlineDisabled: ctx.onlineDisabled
+      });
+      if (unfetchedReason) {
+        unfetched++;
+        ctx.failedItems.push({ name: comic.title || comic.folderName || comic.path, reason: unfetchedReason });
+      }
       comic.folderRoot = ctx.root;
       drafts.push(comic);
       seen.push(e); added.push(previewEntry(e)); ctx.processedDirs.push(e.path);
@@ -145,6 +170,7 @@ async function transformStage(ctx) {
   }
   ctx.comics = drafts; ctx.added = added; ctx.skipped = skipped;
   ctx.result.added = added.length; ctx.result.skipped = skipped.length;
+  ctx.result.unfetched = unfetched;
 }
 
 /** persist：批量改内存，不写盘（写放大抑制）。 */

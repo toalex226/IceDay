@@ -22,6 +22,12 @@ const {
 } = require('../api-shared');
 
 /* 精选作品：只保留仍可见的记录，旧 id 原样留在用户数据里不删，失联 / 停用 / 合集成员暂不展示。 */
+const PROFILE_REVIEW_SHOW_MAX = 10; // 个人中心「我的书评」最多展示条数（用户可挑选展示哪些）
+const PROFILE_FAV_SHOW_MAX = 12; // 个人中心「我的收藏」最多展示部数（用户可挑选展示哪些）
+const PROFILE_AVATAR_HISTORY_MAX = 8; // 个人中心历史头像最多保留张数（不含当前头像）
+const PROFILE_AVATAR_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const PROFILE_AVATAR_MAX_LEN = 600 * 1024;
+const isProfileAvatar = v => typeof v === 'string' && v.length <= PROFILE_AVATAR_MAX_LEN && PROFILE_AVATAR_RE.test(v);
 function featuredOf(user) {
   const ids = Array.isArray(user?.featured) ? user.featured.slice(0, 8) : [];
   const visible = new Set(visibleComics().map(c => c.id));
@@ -108,17 +114,27 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     });
   }
 
-  /* 个人中心编辑资料：名字 / 头像 / 个性签名 / 精选作品，其余用户数据不开放写入。
-     头像由前端裁成 256px 正方形 JPEG 的 dataURL 后随库文件一起持久化，不依赖本地图片路径。 */
+  /* 个人中心编辑资料：名字 / 头像 / 个性签名 / 精选作品 / 展示书评 / 展示收藏，其余用户数据不开放写入。
+     头像由前端裁成 256px 正方形 JPEG 的 dataURL 后随库文件一起持久化，不依赖本地图片路径。
+     avatarHistory 由后端维护（只记录用过的旧头像，不含当前头像），不接受客户端提交。 */
   if (p === '/api/profile' && method === 'POST') {
     const name = String(body.name ?? '').trim().slice(0, 40);
     const signature = String(body.signature ?? '').trim().slice(0, 120);
     const avatar = String(body.avatar ?? '').trim();
     if (!name) return sendJson(res, 400, { error: '名字不能为空' });
-    if (avatar && !/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(avatar))
+    if (avatar && avatar.length > PROFILE_AVATAR_MAX_LEN) return sendJson(res, 400, { error: '头像图片过大' });
+    if (avatar && !PROFILE_AVATAR_RE.test(avatar))
       return sendJson(res, 400, { error: '头像格式无效' });
-    if (avatar.length > 600 * 1024) return sendJson(res, 400, { error: '头像图片过大' });
     const prev = store.data.user || {};
+    /* 历史头像：筛掉新头像与本轮之外的脏数据，去重；旧头像换了才记入队首，选回历史头像则旧当前头像入队。 */
+    const prevAvatar = isProfileAvatar(prev.avatar) ? prev.avatar : '';
+    let avatarHistory = (Array.isArray(prev.avatarHistory) ? prev.avatarHistory : [])
+      .filter(v => v !== avatar && isProfileAvatar(v));
+    avatarHistory = [...new Set(avatarHistory)];
+    if (prevAvatar && prevAvatar !== avatar) {
+      avatarHistory = [prevAvatar, ...avatarHistory.filter(v => v !== prevAvatar)];
+    }
+    avatarHistory = avatarHistory.slice(0, PROFILE_AVATAR_HISTORY_MAX);
     let featured = Array.isArray(prev.featured) ? prev.featured.filter(x => typeof x === 'string').slice(0, 8) : [];
     if (Array.isArray(body.featured)) {
       const visible = new Set(visibleComics().map(c => c.id));
@@ -130,9 +146,56 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
         if (featured.length >= 8) break;
       }
     }
-    store.data.user = { ...prev, name, avatar, signature, featured };
+    const next = { ...prev, name, avatar, signature, featured };
+    if (avatarHistory.length) next.avatarHistory = avatarHistory;
+    else delete next.avatarHistory;
+    /* 我的书评展示选择：用户挑用的书评 id（最多 PROFILE_REVIEW_SHOW_MAX 条）。
+       null / 空数组 = 恢复默认（展示最新 10 条），删掉字段；不传该字段 = 保持原设置不变。 */
+    if (body.reviewShow === null || (Array.isArray(body.reviewShow) && !body.reviewShow.length)) {
+      delete next.reviewShow;
+    } else if (Array.isArray(body.reviewShow)) {
+      const valid = new Set();
+      for (const c of store.comics) for (const r of c.reviews || []) if (r && r.id) valid.add(String(r.id));
+      const seen = new Set(), ids = [];
+      for (const v of body.reviewShow) {
+        const id = String(v ?? '');
+        if (!id || seen.has(id) || !valid.has(id)) continue;
+        seen.add(id); ids.push(id);
+        if (ids.length >= PROFILE_REVIEW_SHOW_MAX) break;
+      }
+      if (ids.length) next.reviewShow = ids;
+      else delete next.reviewShow;
+    }
+    /* 我的收藏展示选择：用户挑用的收藏作品 id（最多 PROFILE_FAV_SHOW_MAX 部，只接受当前可见且仍收藏的作品）。
+       null / 空数组 = 恢复默认（展示最近收藏的 12 部），删掉字段；不传该字段 = 保持原设置不变。 */
+    if (body.favShow === null || (Array.isArray(body.favShow) && !body.favShow.length)) {
+      delete next.favShow;
+    } else if (Array.isArray(body.favShow)) {
+      const valid = new Set();
+      for (const c of visibleComics()) if (!c.lost && c.favorite) valid.add(String(c.id));
+      const seen = new Set(), ids = [];
+      for (const v of body.favShow) {
+        const id = String(v ?? '');
+        if (!id || seen.has(id) || !valid.has(id)) continue;
+        seen.add(id); ids.push(id);
+        if (ids.length >= PROFILE_FAV_SHOW_MAX) break;
+      }
+      if (ids.length) next.favShow = ids;
+      else delete next.favShow;
+    }
+    store.data.user = next;
     store.save();
     return sendJson(res, 200, { user: store.data.user, featured: featuredOf(store.data.user) });
+  }
+
+  /* 阅读统计上报：前端阅读器周期性上报「本次新增的阅读秒数 / 翻页数」，后端只做累加持久化。
+     用增量而非总量，避免多标签页/重开覆盖；上限在 store.addReadStats 里统一约束。 */
+  if (p === '/api/read-stats' && method === 'POST') {
+    const rs = store.addReadStats(body.seconds, body.pages);
+    return sendJson(res, 200, { ok: true, readStats: rs });
+  }
+  if (p === '/api/read-stats' && method === 'GET') {
+    return sendJson(res, 200, { readStats: store.readStats });
   }
 
   if (p === '/api/profile' && method === 'GET') {
@@ -149,7 +212,8 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
       stats: {
         comics: all.length,
         favorites: all.filter(c => c.favorite).length,
-        reviews: reviews.length
+        reviews: reviews.length,
+        readStats: store.readStats
       }
     });
   }

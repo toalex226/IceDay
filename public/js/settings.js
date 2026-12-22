@@ -15,7 +15,7 @@ const HOTKEY_ACTIONS = [
   { key: 'hotkeyAutoRead',   name: '自动阅读',           scope: '阅读器内', def: DEFAULT_AUTO_HOTKEY, desc: '进入 / 重新开始自动翻页' },
   { key: 'hotkeyFetchMeta',  name: '抓取当前作品',       scope: '详情页',   def: 'Ctrl+Shift+KeyF', desc: '对当前作品执行一次在线抓取' },
   { key: 'hotkeyHarmonyToggle', name: '切换和谐模式',     scope: '任意界面', def: 'Ctrl+Shift+KeyH', desc: '进入 / 退出和谐模式（退出已设密码时需校验）' },
-  { key: 'hotkeyScreenLock',    name: '立即锁屏',         scope: '任意界面', def: 'Ctrl+Shift+KeyL', desc: '锁定屏幕，需输入锁屏密码解锁' },
+  { key: 'hotkeyScreenLock',    name: '立即锁屏',         scope: '任意界面', def: 'Ctrl+Shift+KeyL', desc: '锁定屏幕，点击或输入密码解锁' },
   { key: 'hotkeyFullscreen', name: '全屏 / 退出全屏',    scope: '阅读器内', def: 'F11',             desc: '收起 / 唤出上下栏' },
   { key: 'hotkeyBack',       name: '返回上一页',         scope: '非阅读器', def: 'Alt+ArrowLeft',   desc: '沿软件内导航历史回退' },
 ];
@@ -130,83 +130,232 @@ document.addEventListener('keydown', e => {
   saveHotkey(key, combo);
 }, true);
 
-/* ---------------- 设置 / 标签 / 排序 ---------------- */
-/** 无效标签库支持的字段（value 与后端 store 的 META_FIELDS 一致）。 */
+/* ---------------- 标签库设置：无效 / 合并 / 相似 ---------------- */
+/** 标签库设置支持的字段（value 与后端 store 的 META_FIELDS 一致）。 */
 const IGN_FIELDS = [['tags', '分类标签'], ['authors', '作者'], ['characters', '登场人物'], ['works', '原作']];
 function ignFieldLabel(f) { return (IGN_FIELDS.find(x => x[0] === f) || [f, f])[1]; }
-/** 设置页里已设的无效标签：字段名 + 标签 + 解除按钮。 */
-function ignoredTagChips() {
-  const items = state.boot?.ignoredTags || [];
-  if (!items.length) return '<div class="hint" style="margin:0">还没有设置任何无效标签。</div>';
-  return items.map(t => `<span class="chip ign-chip" title="${esc(ignFieldLabel(t.field))} · ${esc(t.name)}"><b>${esc(ignFieldLabel(t.field))}</b>${esc(t.name)}<button type="button" class="ign-del" data-ignfield="${esc(t.field)}" data-igndel="${esc(t.name)}" title="从无效标签库移除（不再自动清理，下次抓取会重新写回）">×</button></span>`).join('');
+/** 输入框提示：随所选字段变化，避免把别的字段当成分类标签。 */
+function ignFieldPlaceholder(field) { return `输入无效的${ignFieldLabel(field)}`; }
+/** 作用范围说明：强调按字段隔离 + 严格同名（区分大小写）。 */
+function ignScopeHintText(field) {
+  const l = ignFieldLabel(field);
+  return `只清理「${l}」字段里的同名值，其它字段不受影响（例：在「原作」里屏蔽 NTR，不会动分类标签里的 NTR）；严格同名（区分大小写、仅忽略首尾空格）才命中。`;
+}
+/** 标签库设置页的界面状态（当前类型 tab、主标签、已选副标签等）：放在 state 上，整页重绘后仍保留。 */
+function tagUi() {
+  if (!state.tagUi) {
+    const eq = state.boot?.equivalentTags || [];
+    const firstEq = IGN_FIELDS.find(([v]) => eq.some(g => g && g.field === v));
+    state.tagUi = {
+      ign: 'tags',
+      merge: 'tags',
+      mergeMain: {},
+      mergeSubs: new Set(),
+      mergeCand: null,
+      mergeSeq: 0,
+      sim: firstEq ? firstEq[0] : 'tags',
+      simQ: ''
+    };
+  }
+  const u = state.tagUi;
+  if (!IGN_FIELDS.some(([v]) => v === u.ign)) u.ign = 'tags';
+  if (!IGN_FIELDS.some(([v]) => v === u.merge)) u.merge = 'tags';
+  if (!IGN_FIELDS.some(([v]) => v === u.sim)) u.sim = 'tags';
+  if (!u.mergeMain || typeof u.mergeMain !== 'object') u.mergeMain = {};
+  if (!(u.mergeSubs instanceof Set)) u.mergeSubs = new Set();
+  return u;
+}
+/** 三个子页面共用的类型切换条（dataAttr 决定按钮的 data-* 属性名）。 */
+function tagFieldTabsHtml(dataAttr, current, counts) {
+  return IGN_FIELDS.map(([v, l]) => {
+    const n = counts?.[v] || 0;
+    return `<button type="button" class="tag-type ${v === current ? 'on' : ''}" data-${dataAttr}="${v}">${l}${n ? `（${n}）` : ''}</button>`;
+  }).join('');
+}
+function tagFacetCount(field, name) {
+  const it = (state.boot?.facets?.[field] || []).find(t => t && t.name === name);
+  return it ? Number(it.count) || 0 : 0;
 }
 
-/* ---------------- 相似标签库（人工合并入口） ---------------- */
-const SIM_REASON_LABEL = { prefix: '前后缀相同', contains: '包含关系', similar: '写法相近' };
-/** 当前字段已合并的别名：别名 → 统一后的标签 + 解除按钮。 */
-function similarAliasChips(field = 'tags') {
-  const items = (state.boot?.tagAliases || []).filter(a => a.field === field);
-  if (!items.length) return '<div class="hint" style="margin:0">当前类型还没有合并过标签。</div>';
-  return items.map(a => `<span class="chip ign-chip sim-alias-chip" title="${esc(ignFieldLabel(a.field))}：搜「${esc(a.alias)}」会自动关联到「${esc(a.canonical)}」"><b>${esc(a.alias)}</b>→ ${esc(a.canonical)}<button type="button" class="ign-del" data-simaliasdel="${esc(a.alias)}" data-simaliasfield="${esc(a.field)}" title="解除别名（已合并的作品数据不会回退，之后抓取不再自动转换）">×</button></span>`).join('');
+/* ---- 无效标签 ---- */
+/** 当前字段已屏蔽的标签：名字 + 解除按钮（按字段页签分别展示）。 */
+function ignoredTagChips(field = 'tags') {
+  const items = (state.boot?.ignoredTags || []).filter(t => t && t.field === field);
+  if (!items.length) return '<div class="hint" style="margin:0">当前类型还没有设置无效标签。</div>';
+  return items.map(t => `<span class="chip ign-chip" title="${esc(ignFieldLabel(t.field))} · ${esc(t.name)}">${esc(t.name)}<button type="button" class="ign-del" data-ignfield="${esc(t.field)}" data-igndel="${esc(t.name)}" title="从无效标签库移除（不再自动清理，下次抓取会重新写回）">×</button></span>`).join('');
 }
-/**
- * 设置页「相似标签库」卡片：拉取疑似重复分组并渲染；
- * 同时填充手动合并的下拉、刷新当前字段的别名清单。
- * 只向用户推荐候选，绝不自动合并不同 key 的标签。
- */
-async function refreshSimilarCard() {
-  const fieldEl = $('#simField'), box = $('#simGroups');
-  if (!fieldEl || !box) return;
-  const field = fieldEl.value || 'tags';
-  const fillSel = (sel, keep) => {
-    if (!sel) return;
-    const tags = state.boot?.facets?.[field] || [];
-    const cur = keep ? sel.value : '';
-    sel.innerHTML = tags.length
-      ? tags.map(t => `<option value="${esc(t.name)}">${esc(t.name)}（${t.count}）</option>`).join('')
-      : '<option value="">暂无标签</option>';
-    if (cur && tags.some(t => t.name === cur)) sel.value = cur;
-  };
-  fillSel($('#simFromSel'), true);
-  fillSel($('#simToSel'), true);
-  const aliasBox = $('#simAliasList');
-  if (aliasBox) aliasBox.innerHTML = similarAliasChips(field);
-  const aliasCount = $('#simAliasCount');
-  if (aliasCount) aliasCount.textContent = (state.boot?.tagAliases || []).filter(a => a.field === field).length;
-  box.innerHTML = '<div class="hint" style="margin:0">正在检测疑似重复的标签…</div>';
-  try {
-    const r = await api('/api/tags/similar', { method: 'POST', body: { field } });
-    if (!document.body.contains(box) || fieldEl.value !== field) return; // 卡片已重绘或切走
-    state.simGroups = r.groups || [];
-    const groups = state.simGroups;
-    const msg = $('#simMsg');
-    if (msg) msg.textContent = groups.length ? `发现 ${groups.length} 组疑似重复` : '没有发现疑似重复的标签';
-    const vgroups = r.variantGroups || [];
-    const vHtml = vgroups.length
-      ? `<details class="sim-variants"><summary>已自动视为同一标签的写法（${vgroups.length} 组，无需操作）：忽略大小写 / 全角半角 / 空格 / 括号标点</summary>
-          <div class="sim-variant-list">${vgroups.map(g => `<span class="sim-variant" title="合并后作品数 ${g.count}">${esc(g.name)}<small>${g.variants.map(v => `${esc(v.name)}×${v.count}`).join(' / ')}</small></span>`).join('')}</div></details>`
-      : '';
-    if (!groups.length) {
-      box.innerHTML = `<div class="hint" style="margin:0">全库该类型下暂未发现疑似重复或相近的标签。</div>${vHtml}`;
-      return;
-    }
-    box.innerHTML = groups.map((g, gi) => {
-      const tags = g.items.map(it => `<span class="sim-tag" title="使用作品数 ${it.count}">${esc(it.name)}<b>${it.count}</b></span>`).join('');
-      const reason = g.reasons.map(x => SIM_REASON_LABEL[x] || x).join(' / ');
-      const opts = g.items.map(it => `<option value="${esc(it.name)}">${esc(it.name)}（${it.count}）</option>`).join('');
-      return `<div class="sim-group" data-simgroup="${gi}">
-        <div class="sim-group-tags">${tags}<span class="sim-reason" title="匹配原因">${esc(reason)}</span></div>
-        <div class="sim-group-ops"><label>统一为</label>
-          <select data-simtarget="${gi}">${opts}</select>
-          <button type="button" class="btn primary small" data-simmerge="${gi}">合并</button></div>
-      </div>`;
-    }).join('') + vHtml;
-  } catch (e) {
-    if (document.body.contains(box)) box.innerHTML = `<div class="hint" style="margin:0;color:#c0392b">检测失败：${esc(e.message || '未知错误')}</div>`;
+/** 重绘「无效标签」子页面：类型页签、输入框提示、作用范围、当前类型清单。 */
+function paintIgnoredCard() {
+  const u = tagUi();
+  const all = state.boot?.ignoredTags || [];
+  const counts = {};
+  for (const t of all) if (t && t.field) counts[t.field] = (counts[t.field] || 0) + 1;
+  const tabs = $('#ignTypes');
+  if (tabs) tabs.innerHTML = tagFieldTabsHtml('ignfieldtab', u.ign, counts);
+  const fieldEl = $('#ignField'); if (fieldEl) fieldEl.value = u.ign;
+  const name = $('#ignName'); if (name) name.placeholder = ignFieldPlaceholder(u.ign);
+  const scope = $('#ignScopeHint'); if (scope) scope.textContent = ignScopeHintText(u.ign);
+  const label = $('#ignListLabel');
+  if (label) label.innerHTML = `已屏蔽的${esc(ignFieldLabel(u.ign))}（<b>${counts[u.ign] || 0}</b> 条）`;
+  const list = $('#ignList'); if (list) list.innerHTML = ignoredTagChips(u.ign);
+  const msg = $('#ignMsg');
+  if (msg) msg.innerHTML = `已设置 <b>${all.length}</b> 条 · 点清单里的 × 可逐条解除`;
+}
+
+/* ---- 合并标签 ---- */
+const MERGE_REASON_LABEL = { prefix: '前后缀相同', contains: '包含关系', similar: '写法相近', variant: '同一标签的写法', manual: '手动选择' };
+/** 当前字段已合并的别名清单（每条可解除，解除不回退已改写的数据）。 */
+function mergeAliasRows(field) {
+  const items = (state.boot?.tagAliases || []).filter(a => a && a.field === field);
+  if (!items.length) return '<div class="hint" style="margin:0">当前类型还没有合并过标签。</div>';
+  return items.map(a => `<div class="tag-rel-row"><span class="tag-rel-main"><b>${esc(a.alias)}</b><span class="tag-rel-arrow">→</span><b>${esc(a.canonical)}</b></span><span class="tag-rel-meta">已合并</span><button type="button" class="btn small" data-mergealiasdel="${esc(a.alias)}" data-field="${esc(a.field)}">解除</button></div>`).join('');
+}
+/** 重绘合并页：类型页签、主标签、左侧按钮、别名清单，再渲染右侧候选。 */
+function paintMergeBoard() {
+  const u = tagUi();
+  const field = u.merge;
+  const aliases = state.boot?.tagAliases || [];
+  const counts = {};
+  for (const a of aliases) if (a && a.field) counts[a.field] = (counts[a.field] || 0) + 1;
+  const tabs = $('#mergeTypes');
+  if (tabs) tabs.innerHTML = tagFieldTabsHtml('mergefieldtab', field, counts);
+  const isAuthor = field === 'authors';
+  const board = $('#mergeBoard'); if (board) board.hidden = isAuthor;
+  const blocked = $('#mergeBlocked'); if (blocked) blocked.hidden = !isAuthor;
+  const aliasBox = $('#mergeAliasList'); if (aliasBox) aliasBox.innerHTML = mergeAliasRows(field);
+  const aliasCount = $('#mergeAliasCount'); if (aliasCount) aliasCount.textContent = counts[field] || 0;
+  if (isAuthor) return;
+  const main = String(u.mergeMain[field] || '').trim();
+  const mainBox = $('#mergeMainBox');
+  if (mainBox) mainBox.innerHTML = main
+    ? `<div class="merge-main-card"><b>${esc(main)}</b><span>${tagFacetCount(field, main)} 部</span></div>`
+    : '<div class="merge-main-empty">尚未选择主标签</div>';
+  const pickBtn = $('#mergePickMain');
+  if (pickBtn) { pickBtn.textContent = main ? '更换主标签…' : '选择主标签…'; pickBtn.disabled = false; }
+  const addBtn = $('#mergeAddOther'); if (addBtn) addBtn.disabled = !main;
+  paintMergeSubs();
+}
+/** 重绘右侧「副标签」多选列表（候选来自主标签相似查询；手动添加的也会保留显示）。 */
+function paintMergeSubs() {
+  const u = tagUi();
+  const field = u.merge;
+  const host = $('#mergeSubs'); if (!host) return;
+  const main = String(u.mergeMain[field] || '').trim();
+  const scroll = host.scrollTop;
+  if (field === 'authors' || !main) {
+    host.innerHTML = `<div class="hint" style="margin:0">${field === 'authors' ? '' : '先在左侧选择主标签，右侧会列出相似标签。'}</div>`;
+    updateMergeOps();
+    return;
+  }
+  const cand = u.mergeCand;
+  if (!cand || cand.field !== field || cand.seed !== main || cand.loading) {
+    host.innerHTML = '<div class="hint" style="margin:0">正在查找相似标签…</div>';
+    updateMergeOps();
+    return;
+  }
+  const items = [];
+  const seen = new Set();
+  for (const it of (cand.items || [])) {
+    if (!it || !it.name || it.name === main || seen.has(it.name)) continue;
+    seen.add(it.name);
+    items.push(it);
+  }
+  // 手动从标签库加进来、但不在相似候选里的标签也显示出来，方便取消勾选。
+  for (const name of u.mergeSubs) {
+    if (!name || name === main || seen.has(name)) continue;
+    seen.add(name);
+    items.push({ name, count: tagFacetCount(field, name), reason: 'manual' });
+  }
+  if (!items.length && !cand.error) {
+    host.innerHTML = '<div class="hint" style="margin:0">没有找到相似标签，可用下方「从标签库添加…」选择。</div>';
+  } else if (cand.error && !items.length) {
+    host.innerHTML = `<div class="hint" style="margin:0;color:#c0392b">查找失败：${esc(cand.error)}</div>`;
+  } else {
+    host.innerHTML = items.map(it => {
+      const on = u.mergeSubs.has(it.name);
+      const reason = MERGE_REASON_LABEL[it.reason] || '';
+      const side = `${it.count} 部${reason ? ' · ' + reason : ''}`;
+      return `<button type="button" class="merge-cand ${on ? 'selected' : ''}" data-mergesub="${esc(it.name)}" title="${esc(it.name)}（${it.count} 部作品）· 点击${on ? '取消选择' : '加入合并'}"><b>${on ? '✓ ' : ''}${esc(it.name)}</b><span>${esc(side)}</span></button>`;
+    }).join('');
+  }
+  host.scrollTop = scroll;
+  updateMergeOps();
+}
+function updateMergeOps() {
+  const u = tagUi();
+  const main = String(u.mergeMain[u.merge] || '').trim();
+  const n = u.mergeSubs.size;
+  const hint = $('#mergeSubHint');
+  if (hint) hint.textContent = main ? (n ? `已选 ${n} 个` : '可多选') : '';
+  const btn = $('#mergeDo');
+  if (btn) {
+    btn.disabled = u.merge === 'authors' || !main || n < 1;
+    btn.textContent = n ? `合并到主标签（${n}）` : '合并到主标签';
   }
 }
+/** 选好主标签后拉取右侧相似候选（带序号防过期回包）。 */
+async function loadMergeCandidates() {
+  const u = tagUi();
+  const field = u.merge;
+  const main = field === 'authors' ? '' : String(u.mergeMain[field] || '').trim();
+  const seq = ++u.mergeSeq;
+  if (!main) { u.mergeCand = null; paintMergeBoard(); return; }
+  u.mergeCand = { field, seed: main, loading: true, items: [] };
+  paintMergeBoard();
+  try {
+    const r = await api('/api/tags/similar', { method: 'POST', body: { field, seed: main } });
+    if (seq !== u.mergeSeq || u.merge !== field || String(u.mergeMain[field] || '').trim() !== main) return;
+    u.mergeCand = { field, seed: main, items: r.items || [] };
+  } catch (e) {
+    if (seq !== u.mergeSeq || u.merge !== field || String(u.mergeMain[field] || '').trim() !== main) return;
+    u.mergeCand = { field, seed: main, items: [], error: e.message || '未知错误' };
+  }
+  paintMergeSubs();
+}
 
-/* ---------------- 额外设置：可选插件包 ---------------- */
+/* ---- 相似标签 ---- */
+function paintSimilarCard() {
+  const u = tagUi();
+  const all = state.boot?.equivalentTags || [];
+  const counts = {};
+  for (const g of all) if (g && g.field) counts[g.field] = (counts[g.field] || 0) + 1;
+  // 没有数据时自动落到第一个有等效关系的类型（目前是作者），避免进来就看到空列表。
+  if (!counts[u.sim]) {
+    const first = IGN_FIELDS.find(([v]) => counts[v]);
+    if (first) u.sim = first[0];
+  }
+  const tabs = $('#simTypes');
+  if (tabs) tabs.innerHTML = tagFieldTabsHtml('simfieldtab', u.sim, counts);
+  const total = $('#simTotal'); if (total) total.textContent = counts[u.sim] || 0;
+  paintSimilarList();
+}
+function paintSimilarList() {
+  const u = tagUi();
+  const q = String(u.simQ || '').trim().toLowerCase();
+  const host = $('#simList'); if (!host) return;
+  const groups = (state.boot?.equivalentTags || []).filter(g => g && g.field === u.sim && Array.isArray(g.names) && g.names.filter(Boolean).length >= 2);
+  const hits = groups.filter(g => !q || g.names.some(n => String(n || '').toLowerCase().includes(q)));
+  if (!hits.length) {
+    host.innerHTML = `<div class="tag-pick-empty">${q ? '没有匹配的等效关系' : '当前类型还没有等效关系'}</div>`;
+    return;
+  }
+  host.innerHTML = hits.map(g => {
+    const names = g.names.filter(Boolean);
+    return `<div class="tag-rel-row"><span class="tag-rel-main">${names.map(n => `<b>${esc(n)}</b>`).join('<span class="tag-rel-arrow">↔</span>')}</span>`
+      + `<span class="tag-rel-meta">${names.length} 名</span>`
+      + `<button type="button" class="btn small" data-simdel="${esc(names[0])}" data-field="${esc(g.field)}">解除</button></div>`;
+  }).join('');
+}
+
+/** 进入/重绘设置页时刷新标签库三张卡片。 */
+async function refreshTagCards() {
+  paintIgnoredCard();
+  paintMergeBoard();
+  paintSimilarCard();
+  await loadMergeCandidates();
+}
+
+/* ---------------- 额外设置：插件包管理 + 插件商店 ---------------- */
 function pluginItemHtml(p) {
   return `<div class="plugin-item" data-pluginid="${esc(p.id)}">
     <div class="plugin-head"><b>${esc(p.name)}</b>${p.version ? ` <span class="plugin-version">${esc(p.version)}</span>` : ''}
@@ -218,25 +367,47 @@ function pluginItemHtml(p) {
     </div>
   </div>`;
 }
+function pluginStoreItemHtml(p) {
+  const inst = pluginById(p.id);
+  const installed = !!(inst && inst.installed);
+  const enabled = installed && !!inst.enabled;
+  const version = p.version || (inst && inst.version) || '';
+  const badge = installed
+    ? `<span class="plugin-state ${enabled ? 'on' : ''}">${enabled ? '已安装 · 已加载' : '已安装 · 未加载'}</span>`
+    : '<span class="plugin-state">未下载</span>';
+  const ops = installed
+    ? ''
+    : `<div class="plugin-ops"><button class="btn primary small" data-plugininstall="${esc(p.id)}">下载</button></div>`;
+  return `<div class="plugin-item" data-storeid="${esc(p.id)}">
+    <div class="plugin-head"><b>${esc(p.name || p.id)}</b>${version ? ` <span class="plugin-version">${esc(version)}</span>` : ''}${badge}</div>
+    <div class="hint" style="margin:4px 0 8px">${esc(p.description || '')}</div>${ops}
+  </div>`;
+}
 function paintPluginCard() {
   const box = $('#pluginList');
   const st = $('#extraPluginStatus');
   const installed = (state.plugins || []).filter(p => p.installed);
-  if (st) st.textContent = installed.length ? `已安装 ${installed.length} 个插件包` : '暂无已安装插件';
+  const loaded = installed.filter(p => p.enabled).length;
+  if (st) st.textContent = installed.length ? `已安装 ${installed.length} 个 · 已加载 ${loaded} 个` : '暂无已安装插件';
   if (box) box.innerHTML = installed.length
     ? installed.map(pluginItemHtml).join('')
-    : '<div class="hint" style="margin:0">还没有安装任何插件包。</div>';
+    : '<div class="hint" style="margin:0">还没有安装任何插件包，可在下方插件商店下载。</div>';
   const ab = $('#pluginAvailable');
-  if (ab) {
-    const available = state.pluginAvailable || [];
-    ab.innerHTML = available.length
-      ? '<div class="hint" style="margin:10px 0 6px">可在线安装</div>' + available.map(p => `<div class="plugin-item">
-          <div class="plugin-head"><b>${esc(p.name)}</b><span class="plugin-state">未安装</span></div>
-          <div class="hint" style="margin:4px 0 8px">${esc(p.description || '')}</div>
-          <div class="plugin-ops"><button class="btn primary small"${p.id === 'JMComic-Tag-Skill' ? ' id="extraPluginInstall"' : ''} data-plugininstall="${esc(p.id)}">一键下载并安装</button></div>
-        </div>`).join('')
-      : '';
-  }
+  if (!ab) return;
+  const store = state.pluginStore || { items: [], error: '', loading: false, source: '' };
+  const items = storeItemsWithLocal();
+  const meta = store.loading ? '正在同步…'
+    : store.error ? '同步失败，显示缓存列表'
+    : (store.source === 'github' || store.source === 'jsdelivr') ? `共 ${items.length} 个 · 来自 GitHub`
+    : `共 ${items.length} 个`;
+  const errHtml = store.error && items.length
+    ? `<div class="hint" style="margin:0 0 8px;color:#c0392b">同步失败：${esc(String(store.error).slice(0, 100))}（显示缓存列表）</div>`
+    : '';
+  const listHtml = items.length
+    ? `<div class="plugin-list">${items.map(pluginStoreItemHtml).join('')}</div>`
+    : `<div class="hint" style="margin:0">${store.loading ? '正在获取插件商店…' : '插件商店暂无插件'}</div>`;
+  ab.innerHTML = `<div class="plugin-store-head"><span><b>插件商店</b> <span class="hint" id="pluginStoreMeta" style="margin:0">${esc(meta)}</span></span>
+      <button class="btn small" id="extraPluginRefresh"${store.loading ? ' disabled' : ''}>刷新插件商店</button></div>${errHtml}${listHtml}`;
 }
 async function loadExtraFetchPlugin() {
   const p = pluginById('JMComic-Tag-Skill');
@@ -245,21 +416,26 @@ async function loadExtraFetchPlugin() {
   await loadPluginFrontend(p);
   return !!(window.IceDayJmTag?.fetchHtml && window.IceDayJmTag?.batchHtml);
 }
-/** 设置页里「自动抓取 / 批量抓取」两块内容由 JMComic-Tag-Skill 插件提供；未安装/未加载就显示停用提示。 */
-async function mountExtraPlugin() {
+async function loadEhentaiPlugin() {
+  const p = pluginById('Ehentai-Tag');
+  if (!p || !p.installed || !p.enabled) return false;
+  if (typeof window.IceDayEhentaiTag?.batchHtml === 'function') return true;
+  await loadPluginFrontend(p);
+  return typeof window.IceDayEhentaiTag?.batchHtml === 'function';
+}
+/** 设置页里「自动抓取 / 批量抓取元数据 JMComic」两块内容由 JMComic-Tag-Skill 插件提供；未安装/未加载就显示停用提示。 */
+async function mountJmExtraCards() {
   const a = $('#setFetchSlot'), b = $('#setBatchSlot');
   if (!a || !b) return;
   const p = pluginById('JMComic-Tag-Skill');
   if (!p || !p.installed) {
-    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未安装。请在上方「可在线安装」里重新安装后使用。</div></div>';
-    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未安装，相关功能已停用。</div></div>';
-    paintPluginCard();
+    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 未安装。</div></div>';
+    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据 JMComic</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 未安装。</div></div>';
     return;
   }
   if (!p.enabled) {
-    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未加载。请在上方勾选「加载」，页面刷新后即可使用。</div></div>';
-    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 插件未加载，相关功能已停用。</div></div>';
-    paintPluginCard();
+    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 未加载，请先勾选「加载」。</div></div>';
+    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据 JMComic</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 未加载。</div></div>';
     return;
   }
   try {
@@ -273,32 +449,235 @@ async function mountExtraPlugin() {
     b.innerHTML = '';
     const m = $('#extraPluginMsg'); if (m) m.textContent = e.message;
   }
+}
+/** 设置页里「批量抓取元数据 Ehentai」由 Ehentai-Tag 插件提供，紧跟在 JMComic 批量抓取卡片下方。 */
+async function mountEhentaiBatchCard() {
+  const slot = $('#setEhBatchSlot');
+  if (!slot) return;
+  const p = pluginById('Ehentai-Tag');
+  if (!p || !p.installed) {
+    slot.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据 Ehentai</h2><div class="hint" style="margin:0">Ehentai-Tag 未安装。</div></div>';
+    return;
+  }
+  if (!p.enabled) {
+    slot.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据 Ehentai</h2><div class="hint" style="margin:0">Ehentai-Tag 未加载。</div></div>';
+    return;
+  }
+  try {
+    await loadEhentaiPlugin();
+    const plugin = window.IceDayEhentaiTag;
+    if (!plugin || typeof plugin.batchHtml !== 'function') throw new Error('插件没有提供设置内容');
+    slot.innerHTML = plugin.batchHtml();
+    if (typeof plugin.initBatch === 'function') plugin.initBatch();
+  } catch (e) {
+    slot.innerHTML = `<div class="set-card" data-setcat="extra"><h2>批量抓取元数据 Ehentai</h2><div class="hint" style="margin:0">${esc(e.message)}</div></div>`;
+  }
+}
+async function mountExtraPlugin() {
+  await mountJmExtraCards();
+  await mountEhentaiBatchCard();
   paintPluginCard();
+  if (!state.pluginStore?.loaded) {
+    const p = fetchPluginStore(false);
+    paintPluginCard(); // 立刻显示“正在同步…”
+    p.then(() => {
+      if (document.body.contains($('#pluginAvailable'))) { paintPluginCard(); applySetCards(); }
+    });
+  }
+  applySetCards();
 }
 async function refreshPluginStatus() {
   await refreshPluginState();
   paintPluginCard();
   await mountExtraPlugin();
+  applySetCards();
   return state.plugin;
 }
+
+/* ---------------- 设置卡片：Windows 设置式二级页面 ---------------- */
+/** 当前打开的二级卡片 key（id 或标题）；空串表示显示当前分类的入口列表。重绘后保持。 */
+let openSetCardKey = '';
+/** 跨视图跳转设置页时要直接打开的二级卡片（如失败库重抓 → setBatch 批量抓取元数据）；
+ *  由 applySettingsCategory() 在进入设置页/重绘时消费，普通进入设置页仍是分类入口列表。 */
+let pendingSetCardKey = '';
+/** 进入二级页面前的入口列表滚动位置，返回时还原。 */
+let settingsOverviewScroll = 0;
+const SETTINGS_CAT_NAMES = { security: '安全设置', personal: '个性化设置', tags: '标签库设置', general: '通用设置', extra: '额外设置', about: '关于 IceDay' };
+/** Windows 设置式入口行元数据：卡片 id → [图标 SVG 内容, 一句简介]。
+ *  只在「设置分组入口列表」用图标 + 实心标题 + 浅色简介展示；无记录的插件卡片只显示标题。 */
+const SET_CARD_META = {
+  setAppBg: ['<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/>', '内容区、导航栏与顶栏的背景图'],
+  setBgHistory: ['<path d="M3 12a9 9 0 109-9 9 9 0 00-6.4 2.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>', '用过的背景记录，随时切回去'],
+  setNavText: ['<path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/>', '左侧导航栏的文字颜色'],
+  setNavSection: ['<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>', '导航栏常驻、收纳还是悬停展开'],
+  setHarmony: ['<path d="M17.9 17.9A10.4 10.4 0 0112 20c-6 0-10-8-10-8a18.5 18.5 0 015.1-5.9"/><path d="M9.9 4.2A9.3 9.3 0 0112 4c6 0 10 8 10 8a18.5 18.5 0 01-2.2 3.2"/><path d="M14.1 14.1a3 3 0 01-4.2-4.2"/><path d="M2 2l20 20"/>', '启动默认、模糊强度与退出密码'],
+  setScreenLock: ['<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>', '全屏遮罩与锁屏密码'],
+  setFolders: ['<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>', '管理已添加的书库目录'],
+  setGeneral: ['<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', '阅读历史保留多少页'],
+  setExports: ['<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>', '查看并打开打包生成的文件'],
+  setHabit: ['<path d="M2 4h6a4 4 0 014 4v12a3 3 0 00-3-3H2z"/><path d="M22 4h-6a4 4 0 00-4 4v12a3 3 0 013-3h7z"/>', '每屏页数、阅读方向与画质'],
+  setCrop: ['<path d="M6 2v14a2 2 0 002 2h14"/><path d="M18 22V8a2 2 0 00-2-2H2"/>', '只裁显示，不改原图'],
+  setZip: ['<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>', '转发压缩包的默认密码'],
+  setIgnored: ['<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>', '按字段屏蔽不想要的标签'],
+  setMerge: ['<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 009 9"/>', '把相近或同义标签统一成一个'],
+  setSimilar: ['<path d="M20.6 13.4l-7.2 7.2a2 2 0 01-2.8 0L2 12V2h10l8.6 8.6a2 2 0 010 2.8z"/><circle cx="7" cy="7" r="1.4"/>', '搜索时视为同一作者的名字'],
+  setHotkeys: ['<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>', '查看与修改快捷键'],
+  setExtraPlugin: ['<path d="M9 3a2 2 0 014 0v1h4a1 1 0 011 1v4h1a2 2 0 010 4h-1v4a1 1 0 01-1 1h-4v-1a2 2 0 00-4 0v1H5a1 1 0 01-1-1v-4H3a2 2 0 010-4h1V5a1 1 0 011-1h4z"/>', '加载、删除已安装的插件包'],
+  setTheme: ['<path d="M12 3a9 9 0 100 18h1.5a2.2 2.2 0 002-3 2.2 2.2 0 012-2.5H19a3 3 0 003-3c0-5-4.5-9.5-10-9.5z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/>', '自定义阅读背景颜色与方案'],
+  setFetch: ['<path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/>', '直连优先，遇验证自动开抓取窗口'],
+  setBatch: ['<path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/>', '按禁漫号批量抓取元数据'],
+  setEhBatch: ['<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>', '按作品名匹配 E-Hentai'],
+  setLost: ['<path d="M10 13a5 5 0 007.5.5l2-2a5 5 0 00-7-7l-1.2 1.2"/><path d="M14 11a5 5 0 00-7.5-.5l-2 2a5 5 0 007 7l1.2-1.2"/>', '本地文件夹丢失后标记为失联'],
+};
+const SET_CARD_FALLBACK_ICON = '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>';
+/** 把设置入口卡片头部重组成「图标 + 实心标题 + 浅色简介」，与 Windows 设置列表一致。
+ *  只换头部内容、保留 h2/summary 元素本身（点击 / 键盘委托与 aria 状态都挂在它上面）；
+ *  用 data-decorated 幂等，插件异步重渲染出新卡片时会再次被装饰。 */
+function decorateSetCards(root = document) {
+  root.querySelectorAll('.settings-groups .set-card').forEach(card => {
+    const head = card.querySelector(':scope > h2, :scope > summary');
+    if (!head || head.dataset.decorated === '1') return;
+    const title = String(head.textContent || '').trim();
+    if (!title) return;
+    const meta = SET_CARD_META[card.id];
+    head.dataset.decorated = '1';
+    head.innerHTML = `<span class="set-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24">${meta ? meta[0] : SET_CARD_FALLBACK_ICON}</svg></span><span class="set-row-text"><span class="set-row-title">${esc(title)}</span>${meta && meta[1] ? `<small class="set-row-desc">${esc(meta[1])}</small>` : ''}</span>`;
+  });
+}
+function setCardKey(card) {
+  if (card.id) return card.id;
+  const head = card.querySelector(':scope > h2, :scope > summary');
+  const titleEl = head?.querySelector('.set-row-title');
+  return String((titleEl || head)?.textContent || '').trim();
+}
+/** 重放分区 / 二级页「从下方托出」动画。 */
+function replaySettingsSlide() {
+  const groups = $('.settings-groups');
+  if (!groups) return;
+  groups.classList.remove('settings-slide-in');
+  void groups.offsetWidth; // 强制回流，保证连续切换时动画能重新播放
+  groups.classList.add('settings-slide-in');
+}
+// 插件（锁屏等）会在操作后重新挂载卡片，用 MutationObserver 兜底恢复二级页状态。
+// 只监听 childList：applySetCards 本身只改 class / aria / open 属性，不会造成回环。
+let setGroupsObserver = null;
+function observeSetGroups(groups) {
+  if (!setGroupsObserver) setGroupsObserver = new MutationObserver(() => applySetCards());
+  setGroupsObserver.disconnect();
+  if (groups) setGroupsObserver.observe(groups, { childList: true, subtree: true });
+}
+/** 同步二级页状态：分类入口列表只显示标题行；进入二级页后只显示对应卡片并整页展开。 */
+function applySetCards(root = document) {
+  const cat = state.harmonySettingCat || 'security';
+  const groups = root.querySelector('.settings-groups');
+  decorateSetCards(root);
+  const cards = [...root.querySelectorAll('.settings-groups .set-card')];
+  let target = null;
+  if (openSetCardKey) {
+    target = cards.find(c => setCardKey(c) === openSetCardKey) || null;
+    // 分类已切换时不应残留旧分类的详情态
+    if (target && (target.dataset.setcat || '') !== cat) { openSetCardKey = ''; target = null; }
+  }
+  const detail = !!target;
+  if (groups) groups.classList.toggle('has-detail', detail);
+  cards.forEach(card => {
+    const head = card.querySelector(':scope > h2, :scope > summary');
+    if (!head) return;
+    const open = detail && card === target;
+    card.classList.toggle('set-open', open);
+    if (card.tagName === 'DETAILS') card.open = open;
+    head.setAttribute('role', 'button');
+    head.setAttribute('tabindex', '0');
+    head.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  const back = $('#settingsBack');
+  const backCat = $('#settingsBackCat');
+  if (back) {
+    back.hidden = !detail;
+    if (detail && backCat) backCat.textContent = SETTINGS_CAT_NAMES[cat] || '设置';
+    back.setAttribute('aria-label', `返回${SETTINGS_CAT_NAMES[cat] || '设置'}`);
+  }
+  observeSetGroups(groups);
+}
+function openSetCard(card) {
+  const key = setCardKey(card);
+  if (!key || openSetCardKey === key) return;
+  const sc = $('#content');
+  if (sc) settingsOverviewScroll = sc.scrollTop;
+  openSetCardKey = key;
+  applySetCards();
+  if (sc) sc.scrollTop = 0; // 二级页从顶部开始显示
+  replaySettingsSlide();
+}
+function closeSetCard() {
+  if (!openSetCardKey) return;
+  openSetCardKey = '';
+  applySetCards();
+  const sc = $('#content');
+  if (sc) sc.scrollTop = settingsOverviewScroll;
+  replaySettingsSlide();
+}
+/** 直接跳转到设置页某个二级卡片：自动切到卡片所属分类、进入二级页并回到顶部。
+ *  任何页面都可调用；卡片由插件异步挂载时，会等它出现后再展开。
+ *  @param {string} cardKey 卡片 id（如 'setBatch' 批量抓取元数据）
+ *  @param {string} cat 分类 key（如 'extra' 额外设置）；省略时沿用当前分类 */
+async function gotoSettingsCard(cardKey, cat) {
+  if (!cardKey) return false;
+  state.harmonySettingCat = cat || state.harmonySettingCat || 'security';
+  pendingSetCardKey = cardKey;
+  if (state.view === 'settings') {
+    applySettingsCategory(true);
+    const sc = $('#content'); if (sc) sc.scrollTop = 0;
+    return true;
+  }
+  await go('settings');
+  // go() 不等 render() 完成：等目标卡片挂载好并确认已进入二级页（插件前端异步加载）。
+  for (let i = 0; i < 40; i++) {
+    const card = document.querySelector(`.settings-groups .set-card[id="${cardKey}"]`);
+    if (card) {
+      if (!card.classList.contains('set-open')) { openSetCardKey = cardKey; applySetCards(); }
+      const sc = $('#content'); if (sc) sc.scrollTop = 0;
+      return true;
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return false;
+}
+// 事件委托：设置页整页重绘 / 插件异步插卡都不需要重复绑定。
+document.addEventListener('click', e => {
+  if (e.target?.closest?.('#settingsBack')) { closeSetCard(); return; }
+  const sum = e.target?.closest?.('.settings-groups details.set-card > summary');
+  if (sum) { e.preventDefault(); openSetCard(sum.parentElement); return; }
+  const h2 = e.target?.closest?.('.settings-groups .set-card > h2');
+  if (!h2 || e.target.closest('button,a,input,select,textarea,label')) return;
+  openSetCard(h2.parentElement);
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const h2 = e.target?.closest?.('.settings-groups .set-card > h2');
+  if (!h2 || e.target !== h2) return;
+  e.preventDefault();
+  openSetCard(h2.parentElement);
+});
 
 /** 设置页左侧分类：用 body 上的 data 属性控制显示哪一组，类似 Windows 设置的分区导航。
  *  @param {boolean} replay 是否重放「从下方托出」动画。只在真正切换分区时传 true；
  *   render() 每次重绘设置页只同步选中态，不再重放动画，避免点选项/保存后内容整体跳动到顶部。 */
 function applySettingsCategory(replay = false) {
   const cat = state.harmonySettingCat || 'security';
+  if (replay) {
+    // 有明确跳转目标（如失败库重抓 → 批量抓取元数据）时直接打开该卡片；
+    // 普通进入设置页 / 用户切换分类时才回到分类入口列表。
+    openSetCardKey = pendingSetCardKey || '';
+  }
+  if (pendingSetCardKey) pendingSetCardKey = '';
   document.body.dataset.settingsCat = cat;
   document.querySelectorAll('.settings-cat').forEach(b => b.classList.toggle('active', b.dataset.settingscat === cat));
   const groups = $('.settings-groups');
   if (!groups) return;
-  if (replay) {
-    groups.classList.remove('settings-slide-in');
-    void groups.offsetWidth; // 强制回流，保证连续切换时动画能重新播放
-    groups.classList.add('settings-slide-in');
-  } else {
-    // 不重放动画时也要确保元素带着结束态，避免残留 translate 造成错位。
-    groups.classList.add('settings-slide-in');
-  }
+  applySetCards();
+  if (replay) replaySettingsSlide();
+  else groups.classList.add('settings-slide-in');
 }
 /** 视图切换转场：整页内容从下方轻轻滑入，手感与设置页分区一致。
  *  只在「真正切换视图」时播放（prevView !== v）：翻页 / 收藏 / 改标签 / 发表书评等
@@ -321,20 +700,24 @@ function viewSettings() {
   const s = state.boot.settings, dh = habitById(s.defaultHabitId);
   const q = ['auto', 'high', 'original'].includes(s.readerPageQuality) ? s.readerPageQuality : 'auto';
   return `<div class="settings-page">
-  <div class="page-head"><h1>设置</h1><span class="sub">安全、个性化与通用设置分区管理；修改后记得点顶部保存</span></div>
-  <div class="settings-savebar"><span class="hint" style="margin:0">显示、阅读、快捷键等改动点「保存设置」即可；禁漫账号填完离开输入框会自动保存</span><span class="spacer"></span><button class="btn primary small" id="saveSettings">保存设置</button></div>
+  <div class="page-head"><h1>设置</h1><span class="sub">修改后点「保存设置」</span></div>
+  <div class="settings-savebar"><span class="hint" style="margin:0">改动点「保存设置」，禁漫账号自动保存</span><span class="spacer"></span><button class="btn primary small" id="saveSettings">保存设置</button></div>
   <div class="settings-layout">
     <nav class="settings-cats" aria-label="设置分类">
-      <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>${[window.IceDayHarmony ? '和谐模式' : '', window.IceDayScreenLock ? '锁屏' : '', '无效标签', '相似标签'].filter(Boolean).join(' · ')}</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>${[window.IceDayHarmony ? '和谐模式' : '', window.IceDayScreenLock ? '锁屏' : '', '压缩设置'].filter(Boolean).join(' · ')}</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>阅读习惯 · 背景主题 · 白边裁剪</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'tags' ? 'active' : ''}" data-settingscat="tags"><svg viewBox="0 0 24 24"><path d="M12.6 3.4l8 8a1.5 1.5 0 010 2.1l-7.1 7.1a1.5 1.5 0 01-2.1 0l-8-8V3.4h9.2z"/><circle cx="7.6" cy="7.6" r="1.3"/></svg><span>标签库设置</span><small>无效标签 · 合并标签 · 相似标签</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>书库 · 常规 · 快捷键</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'extra' ? 'active' : ''}" data-settingscat="extra"><svg viewBox="0 0 24 24"><path d="M12 2l3 3-3 3-3-3zM5 9l3 3-3 3-3-3zM19 9l3 3-3 3-3-3zM12 16l3 3-3 3-3-3z"/><path d="M9 5h6M5 12h6M13 12h6M9 19h6"/></svg><span>额外设置</span><small>批量抓取 · 自动抓取 · 插件包</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'about' ? 'active' : ''}" data-settingscat="about"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>关于 IceDay</span><small>版本信息</small></button>
     </nav>
+    <div class="settings-main">
+    <button type="button" class="settings-back" id="settingsBack" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span id="settingsBackCat">返回</span></button>
     <div class="settings-groups">
   <section class="set-card" id="setAppBg" data-setcat="personal"><h2>软件背景</h2>
-    ${appBgAreaHtml('content', '内容区', '作品列表和详情页所在的主区域')}
-    ${appBgAreaHtml('nav', '左侧导航栏', '书库列表与标签快捷入口所在区域')}
-    ${appBgAreaHtml('top', '顶部栏', '搜索框与上方工具栏所在区域')}
+    ${appBgAreaHtml('content', '内容区', '作品列表与详情页')}
+    ${appBgAreaHtml('nav', '左侧导航栏', '书库与标签入口')}
+    ${appBgAreaHtml('top', '顶部栏', '搜索框与工具栏')}
   </section>
   <section class="set-card" id="setBgHistory" data-setcat="personal"><h2>历史背景</h2>
     <div class="appbg-history" id="bgHistoryBox">${bgHistoryHtml()}</div>
@@ -342,11 +725,11 @@ function viewSettings() {
   <section class="set-card" id="setNavText" data-setcat="personal"><h2>导航栏文字</h2>
     <div class="form-row"><label>文字颜色</label>
       <div class="appbg-presets" id="navTextPresets">
-        ${[['', '跟随背景', 'linear-gradient(135deg,#1f2937 50%,#f8fafc 50%)'], ['#1f2937', '深灰', '#1f2937'], ['#000000', '纯黑', '#000000'], ['#f8fafc', '浅白', '#f8fafc'], ['#ffffff', '纯白', '#ffffff']]
+        ${[['', '跟随背景', 'linear-gradient(135deg,#1f2937 50%,#f8fafc 50%)'], ['#000000', '纯黑', '#000000'], ['#4b5563', '深灰', '#4b5563'], ['#cbd5e1', '浅灰', '#cbd5e1'], ['#ffffff', '纯白', '#ffffff']]
           .map(([v, l, bg]) => `<button type="button" class="appbg-preset ${v === navTextColorVal() ? 'on' : ''}" data-navtext="${v}" title="${esc(l)}"><span style="background:${bg}"></span>${esc(l)}</button>`).join('')}
       </div>
       <input type="color" id="setNavTextColor" value="${esc(navTextColorVal() || '#1f2937')}" title="自定义颜色">
-      <span class="hint" style="margin:0">选完立即生效，重启后保留</span></div>
+      <span class="hint" style="margin:0">选完即生效</span></div>
   </section>
   <section class="set-card" id="setNavSection" data-setcat="general"><h2>左侧导航栏</h2>
     <div class="form-row"><label>显示方式</label>
@@ -362,17 +745,17 @@ function viewSettings() {
     const stopped = f.enabled === false;
     const managed = f.isDuplicates || f.isFailed; // 检视库/失败库由程序管理，不给停用开关
     return `<div class="preview-row${stopped ? ' folder-stopped' : ''}"><div class="pinfo"><div class="ptitle">${esc(f.path)}${f.exists ? '' : ' <span class="missing-tag">书库缺失</span>'}${stopped ? ' <span class="stopped-tag">已停用</span>' : ''}</div>
-    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${stopped ? ' · 作品与设置均保留，启用后恢复显示' : ''}${f.exists ? '' : ' · 点顶栏「刷新」可移除'}</div></div>${managed ? '' : `<button class="btn small${stopped ? ' primary' : ''}" data-togglefolder="${esc(f.path)}" data-enable="${stopped ? '1' : '0'}" title="${stopped ? '恢复显示该书库内的作品（不改动任何文件与作品设置）' : '暂时屏蔽该书库内的作品（不删除作品，标签等设置都保留）'}">${stopped ? '启用' : '停用'}</button>`}<button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`;
+    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${stopped ? ' · 已停用' : ''}${f.exists ? '' : ' · 书库缺失'}</div></div>${managed ? '' : `<button class="btn small${stopped ? ' primary' : ''}" data-togglefolder="${esc(f.path)}" data-enable="${stopped ? '1' : '0'}" title="${stopped ? '恢复显示' : '暂时隐藏'}">${stopped ? '启用' : '停用'}</button>`}<button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`;
   }).join('')
     : '<div class="hint">尚未添加书库</div>'}
-  <div class="hint" style="margin:8px 0 0">「停用」只是暂时屏蔽：该文件夹内的作品会从书库、首页、搜索和统计里隐藏，本地文件、标签、阅读进度等设置全部保留，随时可重新启用。与「移除」不同，停用不会删除任何记录。</div>
+  <div class="hint" style="margin:8px 0 0">停用仅隐藏，不移除任何数据。</div>
   </section>
   <section class="set-card" id="setGeneral" data-setcat="general"><h2>阅读历史记录保留</h2>
-  <div class="form-row"><label>历史阅读作品保留数量</label><input type="number" id="setHistoryLimit" min="1" max="192" step="1" value="${historyCap()}"></div>
-  <div class="hint" style="margin:8px 0 0">阅读历史每页 64 本、最多 3 页，保留数量范围 1–192 本（默认 192 本，即最近 3 页）。</div>
+  <div class="form-row"><label>历史阅读保留页数</label><input type="number" id="setHistoryPages" min="1" max="3" step="1" value="${historyPagesCap()}"></div>
+  <div class="hint" style="margin:8px 0 0">1–3 页，每页 64 本。</div>
   </section>
   <section class="set-card" id="setExports" data-setcat="general"><h2>本地文件产出</h2>
-    <div class="hint" style="margin:0 0 10px">右上角「打包」生成的数据包都保存在这里，类似 QQ / 微信的文件管理：可随时打开目录、定位文件或删除，不会影响作品库与个人数据。</div>
+    <div class="hint" style="margin:0 0 10px">保存右上角「打包」生成的文件。</div>
     <div class="form-row"><label>产出目录</label><code id="exportsDir" class="exports-dir">读取中…</code><button class="btn small" id="exportsOpenDir">打开目录</button></div>
     <div class="exports-list" id="exportsList"><div class="hint" style="margin:0">加载中…</div></div>
   </section>
@@ -384,79 +767,85 @@ function viewSettings() {
     <div class="hint" style="margin:16px 0 0;font-weight:600;color:#555">阅读画质（超大图片优化）</div>
     <div class="form-row" style="margin-top:8px;align-items:flex-start"><label>大图处理</label>
       <select id="setReaderQuality" style="min-width:320px">
-        <option value="auto" ${q === 'auto' ? 'selected' : ''}>自动（推荐）：超大图缩到长边 3000px，清晰且流畅</option>
-        <option value="high" ${q === 'high' ? 'selected' : ''}>极致清晰：长边 4000px（体积略大）</option>
-        <option value="original" ${q === 'original' ? 'selected' : ''}>原图：不处理（超大图可能卡顿）</option>
+        <option value="auto" ${q === 'auto' ? 'selected' : ''}>自动（推荐，长边 3000px）</option>
+        <option value="high" ${q === 'high' ? 'selected' : ''}>极致清晰（4000px）</option>
+        <option value="original" ${q === 'original' ? 'selected' : ''}>原图（不处理）</option>
       </select></div>
-    <div class="hint" style="margin:0 0 8px">有些作品的单页是 60MB 级的超大 PNG，直接阅读会卡顿、占很多内存。开启后阅读器会自动把超大页缩到所选清晰度（JPEG）缓存起来，首次打开某页时生成、之后秒开；<b>只影响阅读器显示，不会修改本地原图</b>。普通大小的页面原样显示。</div>
+    <div class="hint" style="margin:0 0 8px">仅显示层缩放，不改原图。</div>
     <div class="form-row"><label>阅读缓存</label><span id="readerCacheInfo" class="hint" style="margin:0">读取中…</span>
       <button type="button" class="btn small" id="readerCacheClear">清除缓存</button></div>
   </section>
   <section class="set-card" id="setCrop" data-setcat="personal"><h2>自动裁剪白边</h2>
-    <div class="hint" style="margin:0 0 10px">阅读时自动识别每页四周的空白边并裁掉，让画面铺满屏幕。只在<b>显示层</b>处理，不会修改或另存原图；关闭即恢复原样。空白页与近乎纯色的页面会自动跳过，避免误裁。</div>
+    <div class="hint" style="margin:0 0 10px">只裁显示，不改原图。</div>
     <label class="opt-row" style="margin-top:0"><input type="checkbox" id="setAutoCrop" ${s.autoCrop ? 'checked' : ''}>开启自动裁剪白边</label>
     <div class="form-row"><label>判定容差</label>
       <input type="range" id="setCropTolerance" min="4" max="80" step="2" value="${Math.max(4, Math.min(80, Number(s.cropTolerance) || 28))}" style="width:220px;accent-color:var(--accent)">
       <span class="hint" style="margin:0;min-width:24px" id="cropTolVal">${Math.max(4, Math.min(80, Number(s.cropTolerance) || 28))}</span>
-      <span class="hint" style="margin:0">数值越大裁得越多（浅色噪点也算白边）；越小越保守，只裁纯色边</span></div>
-    <label class="opt-row"><input type="checkbox" id="setCropSmartBg" ${s.cropSmartBg !== false ? 'checked' : ''}>智能识别底色（支持黑边 / 泛黄纸色，关闭则只认纯白）</label>
+      <span class="hint" style="margin:0">越大裁得越多</span></div>
+    <label class="opt-row"><input type="checkbox" id="setCropSmartBg" ${s.cropSmartBg !== false ? 'checked' : ''}>智能识别底色（黑边 / 泛黄）</label>
     <div class="form-row"><label>&nbsp;</label><button type="button" class="btn small" id="cropResetBtn">恢复默认</button>
-      <span class="hint" style="margin:0">改动即时生效并自动保存，无需点「保存设置」</span></div>
+      <span class="hint" style="margin:0">自动保存生效</span></div>
   </section>
   <section class="set-card" id="setZip" data-setcat="security"><h2>压缩设置</h2>
-    <div class="hint" style="margin:0 0 10px">转发作品时把选中作品压缩成加密 zip 并伪装成 .png。这里设置<b>默认密码</b>，压缩时自动使用；留空则不加密。密码只保存在本机，不会上传到任何地方。</div>
+    <div class="hint" style="margin:0 0 10px">转发压缩包的默认密码，留空不加密。</div>
     <div class="form-row"><label>默认压缩密码</label><input type="text" id="setZipPass" value="" placeholder="${state.boot?.settings?.zipPassSet ? '已设置（留空表示保持原密码）' : '未设置（留空则不加密）'}" style="width:260px" autocomplete="off">
       ${state.boot?.settings?.zipPassSet ? '<button type="button" class="btn small" id="clearZipPass">清除密码</button>' : ''}</div>
-    <div class="hint" style="margin:0">修改后点顶部「保存设置」生效。收到压缩包的人需改回 .zip 扩展名，用解压软件输入此密码打开。</div>
+    <div class="hint" style="margin:0">收件人改回 .zip 后输入此密码解压。</div>
   </section>
-  <section class="set-card" id="setIgnored" data-setcat="security"><h2>无效标签库</h2>
-    <div class="hint" style="margin:0 0 10px">有人乱填标签会让作品定位失准。加进来之后，系统会<b>只在该字段内</b>搜索全库同名标签并删除（不区分大小写，不做包含匹配）：例如把「登场人物 · 恶心黄毛」设为无效，只清理各作品的登场人物，不影响分类标签里的同名项。<b>之后无论自动抓取、手工添加还是合集编辑，都不会再写回；详情、卡片和标签库也不再显示。</b></div>
-    <div class="form-row"><label>添加无效标签</label>
-      <select id="ignField">${IGN_FIELDS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
-      <input type="text" id="ignName" placeholder="输入无效标签" maxlength="60">
+  <section class="set-card" id="setIgnored" data-setcat="tags"><h2>无效标签</h2>
+    <div class="hint" style="margin:0 0 10px">屏蔽不想要的标签：按字段分别生效，只删除所选字段里的同名值，其它字段不受影响；登记后之后抓取也不会再写回。</div>
+    <div class="tag-pick-types" id="ignTypes"></div>
+    <input type="hidden" id="ignField" value="tags">
+    <div class="form-row" style="margin-top:10px"><label>添加无效标签</label>
+      <input type="text" id="ignName" placeholder="${esc(ignFieldPlaceholder('tags'))}" maxlength="60">
       <button class="btn primary small" id="ignAdd">加入并清理</button></div>
-    <details class="ign-details"><summary>已屏蔽标签（<b>${(state.boot.ignoredTags || []).length}</b> 条，点开查看/解除）</summary>
-      <div class="ign-list" id="ignList">${ignoredTagChips()}</div></details>
+    <div class="hint" id="ignScopeHint" style="margin:0 0 8px 120px">${esc(ignScopeHintText('tags'))}</div>
+    <div class="hint" id="ignListLabel" style="margin:10px 0 0"></div>
+    <div class="tag-ign-list" id="ignList"></div>
     <div class="form-row" style="margin-top:12px"><label>&nbsp;</label><button class="btn small" id="ignPurge">按清单重新清理全库</button>
-      <span class="hint" id="ignMsg" style="margin:0">已设置 <b>${(state.boot.ignoredTags || []).length}</b> 条 · 展开上方清单可逐条解除</span></div>
+      <span class="hint" id="ignMsg" style="margin:0"></span></div>
   </section>
-  <section class="set-card" id="setSimilar" data-setcat="security"><h2>相似标签库</h2>
-    <div class="hint" style="margin:0 0 10px">同一批作品可能被写成不同标签（如「扶她 / 扶他」「松果 / （松果）」）。系统会先<b>自动忽略大小写、全角半角、空格与中英文括号标点</b>，这些写法无需操作；剩下的疑似重复只在这里列出，由你选统一写法后点「合并」。<b>合并后会改写全库作品数据并自动记下别名</b>：之后搜索旧写法、标签筛选与抓取写回都会指向统一后的标签；未确认的标签绝不会自动合并。</div>
-    <div class="form-row"><label>标签类型</label>
-      <select id="simField">${IGN_FIELDS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
-      <span class="hint" id="simMsg" style="margin:0">检测中…</span></div>
-    <div id="simGroups" class="sim-groups"><div class="hint" style="margin:0">正在检测疑似重复的标签…</div></div>
-    <div class="form-row" style="margin-top:12px"><label>手动合并</label>
-      <select id="simFromSel" style="min-width:160px"></select>
-      <span class="hint" style="margin:0">合并到</span>
-      <select id="simToSel" style="min-width:160px"></select>
-      <button type="button" class="btn primary small" id="simMergeBtn" data-simmerge="manual">合并为同一标签</button></div>
-    <details class="ign-details"><summary>已合并的别名（<b id="simAliasCount">0</b> 条，点开查看/解除）</summary>
-      <div class="ign-list" id="simAliasList">${similarAliasChips('tags')}</div></details>
-    <div class="hint" style="margin:8px 0 0">解除别名只影响之后的搜索关联与抓取写入规整，已合并进作品的数据不会回退。</div>
-  </section>
-  <section class="set-card clip-section" id="setClip" data-setcat="general"><h2>数据爬取（推荐）</h2>
-    <div class="clip-steps">
-      <span><b>1</b> 在浏览器打开作品详情页，等真正加载出内容（别停在 Cloudflare 验证页）</span>
-      <span><b>2</b> 按 <kbd>Ctrl</kbd> + <kbd>A</kbd> 全选，再按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制</span>
-      <span><b>3</b> 切回 IceDay 按 <kbd>${esc(hotkeyLabel(actionKey('hotkeyImportMeta')))}</kbd>，或点下面的按钮</span>
+  <section class="set-card" id="setMerge" data-setcat="tags"><h2>合并标签</h2>
+    <div class="hint" style="margin:0 0 10px">把写法相近或同义的标签统一成一个：先选<b>主标签</b>（保留），再在右侧多选<b>副标签</b>合并进去。合并会改写全库作品并登记别名，之后搜索旧写法也会关联到主标签；<b>作者标签不参与合并</b>，作者关系请到「相似标签」维护。</div>
+    <div class="tag-pick-types" id="mergeTypes"></div>
+    <div class="merge-blocked" id="mergeBlocked" hidden>作者标签不支持合并：同一作者常有社团名、笔名等多个写法，合并会改写作品作者字段。作者关系请到「相似标签」里维护搜索等同；下方仍可解除以前合并过的作者别名。</div>
+    <div class="merge-board" id="mergeBoard">
+      <div class="merge-col">
+        <div class="merge-col-title">主标签（保留）</div>
+        <div class="merge-main-box" id="mergeMainBox"></div>
+        <button type="button" class="btn primary small" id="mergePickMain">选择主标签…</button>
+      </div>
+      <div class="merge-col">
+        <div class="merge-col-title">副标签（合并到主标签）<span class="hint" id="mergeSubHint" style="margin:0 0 0 6px"></span></div>
+        <div class="merge-cands" id="mergeSubs"></div>
+        <div class="merge-ops">
+          <button type="button" class="btn small" id="mergeAddOther">从标签库添加…</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn primary small" id="mergeDo" disabled>合并到主标签</button>
+        </div>
+      </div>
     </div>
-    <div class="hint" style="margin:0 0 10px">不经过网络；自动识别禁漫号并匹配库内作品，写入作品名、标签、作者等元数据。</div>
-    <div class="form-row"><label>&nbsp;</label><button class="btn primary small" id="clipImportBtn">立即从剪贴板导入</button>
-      <button class="btn small" id="clipHelpBtn">复制不到？看详细用法</button></div>
+    <div class="merge-alias-block">
+      <div class="merge-col-title">已合并的别名（<span id="mergeAliasCount">0</span> 条）</div>
+      <div class="tag-rel-list" id="mergeAliasList"></div>
+    </div>
+  </section>
+  <section class="set-card" id="setSimilar" data-setcat="tags"><h2>相似标签</h2>
+    <div class="hint" style="margin:0 0 10px">等效关系只影响搜索：搜同一组里任一名字，都会同时命中只标了另一个名字的作品；<b>不会合并、不会改写</b>作品标签。目前由作者双名字规则自动登记，暂不支持手动新增；解除只删关系，不会回退已经补进作品的标签。</div>
+    <div class="tag-pick-types" id="simTypes"></div>
+    <div class="form-row" style="margin-top:10px"><label>搜索</label><input type="text" id="simSearch" placeholder="输入名字筛选，例如 うさぎなごむ"></div>
+    <div class="hint" id="simHint" style="margin:0">当前类型共 <b id="simTotal">0</b> 组。</div>
+    <div class="tag-rel-list" id="simList"></div>
   </section>
   <section class="set-card" id="setHotkeys" data-setcat="general"><h2>快捷键</h2>
     <div class="hk-list">${hotkeyRowsHtml()}</div>
   </section>
   <section class="set-card" id="setExtraPlugin" data-setcat="extra"><h2>插件包管理</h2>
-    <div class="hint" style="margin:0 0 10px">已安装的插件包。勾选「加载」启用，取消勾选即不加载（页面会自动刷新）；删除会一次性移除该插件包的全部文件与功能。</div>
+    <div class="hint" style="margin:0 0 10px">勾选「加载」启用；删除后可从插件商店重新下载。</div>
     <div class="form-row"><label>已安装插件包</label><span id="extraPluginStatus" class="hint" style="margin:0">检测中…</span></div>
     <div id="pluginList" class="plugin-list"></div>
     <div id="pluginAvailable"></div>
-    <div class="form-row" style="margin-top:10px"><label>&nbsp;</label>
-      <button class="btn small" id="extraPluginRefresh">重新检测</button>
-      <span class="hint" id="extraPluginMsg" style="margin:0"></span>
-    </div>
+    <div class="hint" id="extraPluginMsg" style="margin:8px 0 0"></div>
   </section>
   <section class="set-card" id="setTheme" data-setcat="personal"><h2>阅读背景颜色</h2>
     <label class="opt-row"><input type="checkbox" id="setReaderBgOn" ${s.readerBgEnabled ? 'checked' : ''}>自定义阅读背景（关闭时使用黑色）</label>
@@ -472,19 +861,17 @@ function viewSettings() {
   </section>
   <div id="setFetchSlot"></div>
   <div id="setBatchSlot"></div>
-  <section class="set-card" id="setDuplicates" data-setcat="general"><h2>重复作品</h2>
-    <div class="hint" style="margin:0 0 10px">名称或禁漫号相同视为重复，移动后在重复检视库进一步操作。</div>
-    <div class="hint" style="margin:0 0 10px">待处理：<b id="dupPendingCount">—</b> 个 · 检视库中：<b id="dupMovedCount">—</b> 部</div>
-    <div class="form-row"><label>&nbsp;</label><button class="btn small" id="dupScanBtn">检测并处理重复</button><button class="btn small" id="dupOpenBtn">打开检视库文件夹</button></div>
-  </section>
+  <div id="setEhBatchSlot"></div>
   <section class="set-card" id="setLost" data-setcat="general"><h2>失联作品</h2>
-    <div class="hint" style="margin:0 0 10px">若书库作品的本地文件夹被删除或移动，在刷新之后标记为失联作品。</div>
+    <div class="hint" style="margin:0 0 10px">本地文件夹丢失后标记为失联。</div>
     <div class="hint" style="margin:0 0 10px">当前失联：<b id="lostCount">—</b> 部</div>
     <div class="form-row"><label>&nbsp;</label><button class="btn small danger" id="purgeLostBtn">清理全部失联记录</button></div>
   </section>
+      </div>
+      ${versionPageHtml()}
     </div>
   </div>
-  <div class="settings-foot">IceDay v0.40 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
+  <div class="settings-foot">IceDay v0.41 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
   </div>`;
 }
 function openSortMenu() {

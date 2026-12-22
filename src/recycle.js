@@ -61,6 +61,7 @@ function recycleIds(ids) {
   const roots = store.folders.map(f => f.path);
   const recycled = [], dropped = [], failed = [];
   const changed = [], toDrop = [];
+  let clearedFailed = false;
   for (const id of ids) {
     const c = store.comic(String(id));
     if (!c) { failed.push({ id, title: '', error: '记录不存在' }); continue; }
@@ -82,6 +83,11 @@ function recycleIds(ids) {
       c.lost = true;
       c.favorite = false;
       delete c.collectionId;
+      // 抓取失败件移入回收站后，一并从失败库摘除：否则作品一处挂在两地，
+      // 失败库里还会留一张文件夹已移走、封面读不到的空白卡片。
+      if (c.inFailed) clearedFailed = true;
+      delete c.inFailed; delete c.failedReason; delete c.failedAt;
+      delete c.failedOriginalPath; delete c.failedOriginalRoot;
       changed.push(c);
       recycled.push(c.title);
     } catch (e) {
@@ -92,6 +98,10 @@ function recycleIds(ids) {
     // 被移入回收站的合集成员从分册里摘掉（记录本身保留，还原时再手动加回合集）。
     store.detachBundleMembers(changed.map(c => c.id));
     store.save();
+    // 有失败件被摘除时同步重写失败名单，避免名单文件里残留已进回收站的作品。
+    if (clearedFailed) {
+      try { require('./failed').writeFailureList(); } catch (_) {}
+    }
   }
   if (toDrop.length) store.removeComics(toDrop);
   return { recycled, dropped, failed, deleteDir: DELETE_DIR, moved: changed.length, removed: toDrop.length };

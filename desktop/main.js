@@ -1,6 +1,7 @@
 'use strict';
 
 const { app, BrowserWindow, Menu, shell, dialog, screen } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const { start } = require('../server.js');
 const store = require('../src/store');
@@ -11,6 +12,31 @@ let server = null;
 
 app.setName('IceDay');
 Menu.setApplicationMenu(null); // 原生客户端不需要浏览器式菜单
+
+/* ---------------- 主进程异常兜底 ----------------
+ * Electron 默认会给主进程的未捕获异常/未处理 Promise 拒绝弹系统错误框
+ * （「A JavaScript error occurred in the main process」）。
+ * 后台任务（代理断开后的抓取、Python 子进程管道出错、退出时的清理）不该用错误框打断用户，
+ * 这里接管为只写日志：userData/main-errors.log（超过 512KB 轮转一份 .1）。 */
+let mainErrorLog = '';
+try { mainErrorLog = path.join(app.getPath('userData'), 'main-errors.log'); } catch (_) { mainErrorLog = ''; }
+function logMainError(kind, err) {
+  try {
+    const text = err && err.stack ? err.stack : String(err);
+    const line = '[' + new Date().toISOString() + '] ' + kind + ': ' + text + '\n';
+    console.error(line.trim());
+    if (!mainErrorLog) return;
+    try {
+      if (fs.existsSync(mainErrorLog) && fs.statSync(mainErrorLog).size > 512 * 1024) {
+        fs.renameSync(mainErrorLog, mainErrorLog + '.1');
+      }
+    } catch (_) {}
+    fs.appendFileSync(mainErrorLog, line, 'utf8');
+  } catch (_) { /* 记录失败也不能影响应用 */ }
+}
+try { process.removeAllListeners('uncaughtException'); } catch (_) {}
+process.on('uncaughtException', err => logMainError('uncaughtException', err));
+process.on('unhandledRejection', reason => logMainError('unhandledRejection', reason));
 // 去掉自动化指纹：抓取窗口要过站点的人机验证，不能带 Electron/自动化标识。
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 
@@ -46,6 +72,7 @@ async function createWindow() {
   // 置为最大化状态；页面首帧已是全屏尺寸，不会再跳档。
   // 用 setNormalBounds 把「还原」后的尺寸设回原来的 1180x800（居中），保留原来的窗口语义。
   win.once('ready-to-show', () => {
+    if (!win || win.isDestroyed()) return; // 窗口在显示前已被销毁（例如很快退出）时不要再操作它
     try {
       const wa = screen.getPrimaryDisplay().workAreaSize;
       const nx = Math.max(0, Math.round((wa.width - 1180) / 2));
@@ -104,7 +131,10 @@ async function createWindow() {
         fetch('http://127.0.0.1:' + port + '/api/metadata/batch-cancel', { method: 'POST' }).catch(() => {});
       }
       forceClose = true;
-      win.close();
+      // 直接 app.quit() 而不只是 win.close()：抓取窗口（隐藏 BrowserWindow）也算窗口，
+      // 只关主窗口不会触发 window-all-closed，进程会带着后台抓取/网络请求继续挂着，
+      // 之后退出代理（Clash）时后台请求失败就会弹错。app.quit 会关掉所有窗口再走 before-quit 清理。
+      app.quit();
     }
   });
   // 先加载本地页面：此时默认 session 完全没有代理，127.0.0.1 必定可达。
@@ -123,4 +153,14 @@ app.whenReady().then(createWindow).catch(e => {
   app.quit();
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { if (server) try { server.close(); } catch (_) {} });
+// 退出清理（幂等）：隐藏的抓取窗口不关掉进程就退不干净；Python 抓取子进程也要主动结束。
+let backgroundStopped = false;
+function stopBackground() {
+  if (backgroundStopped) return;
+  backgroundStopped = true;
+  try { require('../src/fetch-window').close(); } catch (_) {}
+  try { require('../src/browser-cdp').releaseWorker(); } catch (_) {}
+  try { require('../src/metadata').stopJmWorker('应用退出'); } catch (_) {}
+  try { if (server) server.close(); } catch (_) {}
+}
+app.on('before-quit', stopBackground);

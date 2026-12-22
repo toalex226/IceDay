@@ -74,21 +74,225 @@ function cleanTitle(s, keepNumbers) {
 }
 
 /** 括号块之外的文本里，明显不属于作品名的噪音（站点名 / 版本 / 翻译说明等）。 */
-const NAME_NOISE_RE = /^(?:禁漫天堂|禁漫|jmcomic\d*|18comic(?:\.[a-z]+)*|nhentai|原创|オリジナル|dl版|漢化|汉化|中国翻訳|中文翻訳|无修正|無修正|完結|完结|連載|连载)$/i;
+const NAME_NOISE_RE = /^(?:禁漫天堂|禁漫|jmcomic\d*|18comic(?:\.[a-z]+)*|nhentai|原创|原創|オリジナル|dl版|漢化|汉化|中国翻訳|中文翻訳|無修正|无修正|完結|完结|連載|连载)$/i;
+/** 汉化组 / 翻译说明：包含这些字样的括号段一律忽略（汉化组名、中国翻訳等都不算作品名）。 */
+const TRANSLATION_NOISE_RE = /汉化|漢化|翻译|翻譯|翻訳|中文|官中|扫图|掃圖|嵌字|修图|修圖|校对|校對|润色|潤色|字幕/i;
+/** 同人展 / 批次号：如 (C79)、(C104)、(COMIC1☆13)，整段忽略。 */
+const BATCH_NOISE_RE = /^(?:c\d{2,3}[a-z]?|comic\s*1(?:☆\d*)?|例大祭\d*|紅楼夢\d*|红楼梦\d*|とらまつり\d*|サンクリ\d*|コミティア\d*|m3(?:[-−]?\d+)?|砲雷撃戦!?\d*)$/i;
+/** 分级 / 版本 / 类型噪音：R18、DL版、オリジナル、同人誌、全彩… 整段或独立词忽略。 */
+const META_NOISE_RE = /^(?:r-?18g?|r18\+?|18\+?|18禁|成年(?:向け)?|無修正|无修正|dl版|dl|デジタル版|オリジナル|原创|原創|同人誌|同人志|同人|単行本|单行本|新装版|完結|完结|連載(?:中)?|连载(?:中)?|全彩|フルカラー(?:版)?|カラー|モノクロ|白黒|無碼|无码|有碼|有码|高清|官中|中文|中国翻訳|中文翻訳|中國翻訳|漢化|汉化|中字|字幕)$/i;
+
+const OPEN_BRACKETS = new Set(['[', '【', '(', '（', '{', '〔']);
+const CLOSE_BRACKETS = new Set([']', '】', ')', '）', '}', '〕']);
+const TITLE_TRIM_RE = /^[\s_\-—·,.、|]+|[\s_\-—·,.、|]+$/g;
+
+/** 归一化名字用于比较：忽略大小写/全半角/空白/标点括号。 */
+function nameKey(s) {
+  return String(s || '').normalize('NFKC').toLowerCase()
+    .replace(/[\s\u3000]+/g, '')
+    .replace(/[()[\]{}【】（）〔〕·・.,，、_\-—~～!！?？"'“”‘’:：;；/\\|&＆+＋]/g, '');
+}
 
 /**
- * 从文件夹名里取「真正的作品名」。
+ * 把名字切成顶层段：括号块（支持嵌套与错配闭合，如 [1787 (作者)]、【中国翻訳]）与括号外文本。
+ */
+function splitNameSegments(raw) {
+  const s = String(raw || '');
+  const segs = [];
+  let text = '';
+  let start = -1, depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (!depth) {
+      if (OPEN_BRACKETS.has(ch)) {
+        if (text.trim()) segs.push({ type: 'text', text });
+        text = '';
+        start = i; depth = 1;
+      } else {
+        text += ch;
+      }
+      continue;
+    }
+    if (OPEN_BRACKETS.has(ch)) { depth++; continue; }
+    if (CLOSE_BRACKETS.has(ch)) {
+      depth--;
+      if (!depth) {
+        segs.push({ type: 'block', text: s.slice(start + 1, i), raw: s.slice(start, i + 1) });
+        start = -1; text = '';
+      }
+    }
+  }
+  if (depth > 0 && start >= 0) {
+    segs.push({ type: 'block', text: s.slice(start + 1), raw: s.slice(start) });
+  } else if (text.trim()) {
+    segs.push({ type: 'text', text });
+  }
+  return segs;
+}
+
+/** 整段是否只是噪音（汉化组 / 批次号 / R18 / 版本 / 纯数字）。 */
+function isNoiseSegment(s) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim().replace(TITLE_TRIM_RE, '');
+  if (!t) return true;
+  if (NAME_NOISE_RE.test(t) || META_NOISE_RE.test(t)) return true;
+  if (BATCH_NOISE_RE.test(t)) return true;
+  if (TRANSLATION_NOISE_RE.test(t)) return true;
+  // 独立的长数字（5~9 位，等同禁漫号形态）才是噪音；标题里的「2」「2015」要保留。
+  if (/^\d{5,9}$/.test(t)) return true;
+  return false;
+}
+
+function escapeRe(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 作者名归一化后的键：支持数组与「A、B」写法，过短碎片丢弃。 */
+function authorKeys(authors) {
+  const out = [];
+  for (const a of Array.isArray(authors) ? authors : []) {
+    for (const part of String(a || '').split(/[、,，]/)) {
+      const k = nameKey(part);
+      if (k.length >= 2) out.push(k);
+    }
+  }
+  return out;
+}
+
+/** 段落与抓取到的作者比对：完全相等，或（较长名字时）互相包含。 */
+function textMatchesAuthor(text, keys) {
+  const k = nameKey(text);
+  if (!k) return false;
+  for (const ak of keys) {
+    if (k === ak) return true;
+    if (ak.length >= 4 && k.includes(ak)) return true;
+    if (k.length >= 4 && ak.includes(k)) return true;
+  }
+  return false;
+}
+
+/** 提取括号块内嵌套的括号内容，如「1787 (マカロニandチーズ)」→「マカロニandチーズ」。 */
+function blockInnerTexts(text) {
+  const out = [];
+  const re = /[（(]([^()（）]+)[)）]/g;
+  let m;
+  while ((m = re.exec(String(text || ''))) !== null) {
+    const t = String(m[1]).replace(/\s+/g, ' ').trim();
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+/**
+ * 去掉正文开头独立的期数/序号（1~4 位纯数字 + 分隔符）。
+ * 例：「41 母さんはホームヘルパー…」→「母さんはホームヘルパー…」。
+ * 只剥「开头且后面还有文字」的情况；末尾数字（ハメられたがり 2）、紧贴文字的数字（20年分…）、
+ * 5 位以上编号都不动。
+ */
+function stripLeadingIndexNumber(t) {
+  const s = String(t || '').trim();
+  const m = s.match(/^(\d{1,4})[\s\u3000.、_-]+(.+)$/);
+  if (!m) return s;
+  const rest = m[2].replace(TITLE_TRIM_RE, '').trim();
+  if (rest.length >= 2 && /[^\d\s]/.test(rest)) return rest;
+  return s;
+}
+
+/** 括号外文本：去编号、按空白词过滤噪音（R18 / C79 / 中国翻訳 / 汉化…）。 */
+function cleanPlainPart(text, code) {
+  let t = String(text || '').replace(/[\[\]【】()（）{}〔〕]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (code) t = t.replace(new RegExp(escapeRe(code), 'gi'), ' ');
+  const toks = t.split(' ').filter(tok => {
+    const k = tok.replace(TITLE_TRIM_RE, '');
+    return k && !isNoiseSegment(k);
+  });
+  // 开头单独的 1~4 位数字多半是期数/序号（如「41 母さんは…」），不算标题词元。
+  if (toks.length > 1 && /^\d{1,4}$/.test(toks[0])) toks.shift();
+  return stripLeadingIndexNumber(toks.join(' ').replace(TITLE_TRIM_RE, '').trim());
+}
+
+/** 括号内文本：只去禁漫号与首尾分隔符，保留内部标点。 */
+function cleanBlockPart(text, code) {
+  let t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (code) t = t.replace(new RegExp(escapeRe(code), 'gi'), ' ');
+  return t.replace(TITLE_TRIM_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 从文件夹名 / 站点标题里取「真正的作品名」。
  *
- * 命名约定：一系列括号标签（汉化组、同人展届数、作者、版本、翻译说明…）之后是
+ * 命名约定：一系列括号标签（汉化组、同人展届数、同人社团+作者、版本、翻译说明…）之后是
  * 作品名，最后跟禁漫号。例：
  *   （ESTEST个人汉化）(C104) [超斬開 (TER)] オナホ売りの少女2 ～わるい子とパパのエロい漫画～ (オリジナル) [DL版] [中国翻訳]618802
  *   → 作品名「オナホ売りの少女2 ～わるい子とパパのエロい漫画～」，禁漫号 618802。
  *
- * 规则：所有【】/[]/()/（）包裹的内容都是标签，一律不算作品名；把括号之间的
- * 文本段收集起来，去掉禁漫号与噪音后，取最长的一段作为作品名。这样既能处理
- * 多个前置标签，也不会再把「超斬開 TER」或「中国翻訳」拼进标题。
+ * 规则：
+ *  - 含「汉化 / 翻訳 / 中文」等字样的括号段是汉化组/翻译说明，忽略；
+ *  - (C79)/(C104) 等批次号、R18/DL版/オリジナル 等分级版本噪音，忽略；
+ *  - 剩下的括号段里，若某段（或其嵌套括号内容）与抓取到的作者名匹配，该段是作者/社团段，排除；
+ *  - 括号外的主标题（如「作画崩壊」「PT&NS」）优先；没有时再从剩余括号段里取最长的；
+ *  - 例：[古月个人汉化] (C79) [1787 (マカロニandチーズ)] R18 (パンティ&ストッキングwithガーターベルト)【中国翻訳]1196139
+ *    → 作者是 マカロニandチーズ，作品名取 パンティ&ストッキングwithガーターベルト。
  */
-function pickTitleFromName(raw, code) {
+function pickTitleFromName(raw, code, opts = {}) {
+  const c = String(code || '').trim();
+  const aKeys = authorKeys(opts && opts.authors);
+  const segs = splitNameSegments(raw);
+  const plain = [], blockTitles = [], authorLike = [];
+  let authorMatched = false; // 是否确实识别并排除了一个作者/社团括号段（严格模式判断可信度用）
+  for (const seg of segs) {
+    if (seg.type === 'text') {
+      const t = cleanPlainPart(seg.text, c);
+      // 整段只剩数字（如括号后紧贴的「9519」编号）不算标题；标题里的「2」「2015」是词元，不受影响。
+      if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t)) plain.push(t);
+      continue;
+    }
+    const content = String(seg.text || '').replace(/\s+/g, ' ').trim();
+    if (!content || /^\d+$/.test(content) || isNoiseSegment(content)) continue;
+    const inners = blockInnerTexts(content);
+    if (inners.length && inners.every(x => isNoiseSegment(x))) continue;
+    if (aKeys.length && (textMatchesAuthor(content, aKeys) || inners.some(x => textMatchesAuthor(x, aKeys)))) {
+      authorMatched = true;
+      continue;
+    }
+    if (inners.length) {
+      // 「社团 (作者)」结构：有作者名时已精确命中；没有作者名时先按作者块降权。
+      authorLike.push(cleanBlockPart(content, c));
+      continue;
+    }
+    const t = cleanBlockPart(content, c);
+    if (t && t.length >= 2 && !isNoiseSegment(t)) blockTitles.push(stripLeadingIndexNumber(t));
+  }
+  const pickLongest = arr => arr.slice().sort((a, b) => b.length - a.length)[0] || '';
+  // 括号外的主标题优先（[汉化] [社团 (作者)] 作品名 (原作) → 作品名）。
+  if (plain.length) return pickLongest(plain);
+  if (blockTitles.length) {
+    // 严格模式（自动改名/写回标题用）：没有括号外主标题时，只有「括号段里出现多个不同候选」
+    // 或「根本没有识别到作者段来排除」都说明拿不准哪个才是作品名。
+    // 宁可放弃命名（保留原目录名/原标题），也不要猜错。
+    if (opts && opts.strict) {
+      const uniqTitles = [...new Set(blockTitles)];
+      if (uniqTitles.length !== 1) return '';
+      if (!authorMatched) return '';
+      return uniqTitles[0];
+    }
+    return pickLongest(blockTitles);
+  }
+  // 严格模式绝不把作者/社团名当作品名：没有可信主标题就返回空。
+  if (opts && opts.strict) return '';
+  // 没有更好选择时才退回「社团 (作者)」块，避免整部作品无标题可显示（仅展示用宽松模式）。
+  // 「社团 (41)」里的纯数字是期数/序号，不能当标题；只保留社团名。
+  const like = authorLike.map(x => {
+    const stripped = String(x || '')
+      .replace(/\s*[（(]\s*\d{1,4}\s*[)）]\s*$/g, '')
+      .replace(TITLE_TRIM_RE, '').trim();
+    return stripLeadingIndexNumber(stripped);
+  }).filter(x => x && x.length >= 2 && !/^\d+$/.test(x) && !isNoiseSegment(x));
+  if (like.length) return pickLongest(like);
+  return '';
+}
+
+/** 旧版标题提取：只供 repairTitle 的存量书名自愈沿用，避免新解析规则在启动时批量改写旧标题。 */
+function pickTitleFromNameLegacy(raw, code) {
   const blocks = bracketBlocks(raw);
   const parts = [];
   let pos = 0;
@@ -101,21 +305,30 @@ function pickTitleFromName(raw, code) {
   const candidates = parts.map(s => {
     let t = cleanTitle(s, false);
     if (codeRe) t = t.replace(codeRe, ' ');
-    // 只清理首尾的分隔符，保留标题内部的标点（「NTRせ。-寝取らせ…」不能变成「NTRせ。 寝取らせ…」）。
     t = t.replace(/^[\s_\-—·,.、|]+|[\s_\-—·,.、|]+$/g, '').replace(/\s+/g, ' ').trim();
     return t;
   }).filter(t => t && t.length >= 2 && !/^\d+$/.test(t) && !NAME_NOISE_RE.test(t));
   if (!candidates.length) return '';
-  // 作品名通常是最长的非括号段；长度接近时取靠前的（前置标签已被括号排除）
   candidates.sort((a, b) => b.length - a.length);
   return candidates[0];
 }
 
-function parseFolderName(folderName) {
+/** repairTitle 用的旧版解析结果（字段集与原 parseFolderName 一致）。 */
+function legacyFolderMeta(folderName) {
   const raw = String(folderName || '');
   const split = splitTitleCode(raw);
   const code = split ? split.code : extractCode(raw);
-  const title = pickTitleFromName(raw, code) || cleanTitle(raw) || raw;
+  const title = pickTitleFromNameLegacy(raw, code) || cleanTitle(raw) || raw;
+  const allBracketTexts = uniq(bracketBlocks(raw).map(b => cleanTitle(b.text)).filter(Boolean));
+  const bracketTags = allBracketTexts.filter(t => t.length <= 20);
+  return { title, code, bracketTags, allBracketTexts, folderName: raw };
+}
+
+function parseFolderName(folderName, opts = {}) {
+  const raw = String(folderName || '');
+  const split = splitTitleCode(raw);
+  const code = split ? split.code : extractCode(raw);
+  const title = pickTitleFromName(raw, code, opts) || cleanTitle(raw) || raw;
   const allBracketTexts = uniq(bracketBlocks(raw).map(b => cleanTitle(b.text)).filter(Boolean));
   const bracketTags = allBracketTexts.filter(t => t.length <= 20);
   return { title, code, bracketTags, allBracketTexts, folderName: raw };
@@ -355,7 +568,9 @@ function tokenKey(s) {
  */
 function repairTitle(title, folderName) {
   const raw = String(title || '').replace(/\s+/g, ' ').trim();
-  const meta = parseFolderName(folderName);
+  // 沿用旧版解析（不用新 pickTitleFromName）：启动自愈只做小范围历史修复，
+  // 不能因新规则把库里 100+ 个旧书名在两套规则间来回改写。
+  const meta = legacyFolderMeta(folderName);
   if (!raw || !meta.title || raw === meta.title) return raw;
 
   // 旧版把禁漫号 / v2 / 435 这类编号当成了书名。
@@ -391,4 +606,4 @@ function repairTitle(title, folderName) {
   return out;
 }
 
-module.exports = { parseFolderName, pickTitleFromName, repairTitle, collectPages, folderStamp, loadScanIndex, scanRoot, browseFolders };
+module.exports = { parseFolderName, pickTitleFromName, repairTitle, stripLeadingIndexNumber, collectPages, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, splitNameSegments, isNoiseSegment };

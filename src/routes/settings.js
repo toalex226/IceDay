@@ -10,9 +10,11 @@ const {
   BG_FITS,
   BG_POSITIONS,
   HABIT_IDS,
+  HISTORY_PAGE_SIZE,
   WINDOW_PRESETS,
   applyProxy,
   clampHistoryLimit,
+  clampHistoryPages,
   detectProxyAuto,
   detectSystemProxy,
   normalizeHarmonyPass,
@@ -71,7 +73,14 @@ module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
       if (!Number.isFinite(n) || n < 1 || n > 60) return sendJson(res, 400, { error: '翻页间隔需为 1–60 秒' });
       body.autoReadInterval = Math.round(n);
     }
-    if ('historyLimit' in body) body.historyLimit = clampHistoryLimit(body.historyLimit);
+    // 阅读历史按页保留（1–3 页，每页 64 本）；旧客户端仍可能传 historyLimit（按本），向上取整折算成页。
+    if ('historyPages' in body) {
+      body.historyPages = clampHistoryPages(body.historyPages);
+      body.historyLimit = body.historyPages * HISTORY_PAGE_SIZE;
+    } else if ('historyLimit' in body) {
+      body.historyPages = clampHistoryPages(Math.ceil(clampHistoryLimit(body.historyLimit) / HISTORY_PAGE_SIZE));
+      body.historyLimit = body.historyPages * HISTORY_PAGE_SIZE;
+    }
     // 三个区域各自校验模式与颜色；图片仍只由专用接口写入，设置里只保存文件名。
     for (const [area, cfg] of Object.entries(BG_AREAS)) {
       if (cfg.mode in body) {

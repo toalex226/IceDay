@@ -125,9 +125,18 @@ function isFailedFolder() {
   // 失败库是左栏的虚拟分类，不是磁盘上的书库；作品文件仍在原书库。
   return state.view === 'failed';
 }
-/** 阅读历史数量：与后端同规则，只认有限数并钳到 1–192（3 页 × 64 本）。 */
-function clampHistoryLimit(v) { const n = Number(v); return Number.isFinite(n) ? Math.max(1, Math.min(192, Math.round(n))) : 192; }
-function historyCap() { return clampHistoryLimit(state.boot?.settings?.historyLimit); }
+/** 阅读历史按页保留：与后端同规则，1–3 页、每页固定 64 本，空值/非法值回 3 页。 */
+function clampHistoryPages(v) {
+  const raw = String(v ?? '').trim();
+  const n = raw === '' ? NaN : Number(raw);
+  return Number.isFinite(n) ? Math.max(1, Math.min(3, Math.round(n))) : 3;
+}
+function historyPagesCap() {
+  const s = state.boot?.settings || {};
+  if (s.historyPages !== undefined && s.historyPages !== null && s.historyPages !== '') return clampHistoryPages(s.historyPages);
+  const n = Number(s.historyLimit);
+  return Number.isFinite(n) ? Math.max(1, Math.min(3, Math.ceil(n / HISTORY_PAGE_SIZE))) : 3;
+}
 function viewGrid() {
   const dup = isDupFolder(), failed = isFailedFolder(), history = state.view === 'history';
   const titles = { library: '本地库', favorites: '收藏夹', search: '搜索结果', tag: '搜索结果', settings: '设置', failed: '抓取失败库', history: '阅读历史',
@@ -147,17 +156,17 @@ function viewGrid() {
   if (pagedView()) sub.push(`每页最多 ${pageCapacity()} 本（${pageCols()} 列 × ${pageRows()} 行）`);
   const body = state.comics.length
     ? `${gridOpen()}${state.comics.map(c => history ? historyCard(c) : failed ? failedCard(c) : dup ? dupCard(c) : card(c)).join('')}</div>`
-    : `<div class="empty"><span class="big">◫</span>${failed ? '失败库是空的，没有抓取失败的作品' : history ? '还没有阅读记录<br>打开作品读上几页，这里就会自动记下最近读过的作品' : dup ? '检视库是空的，没有待比对的重复作品' : '没有找到作品<br>' + (state.view === 'library' ? '试试添加书库，或换个搜索词' : '换个条件试试')}${state.backStack.length ? '<div class="empty-back"><button class="btn small" data-back title="快捷键 Alt + ←">‹ 返回上一页</button><div class="hint" style="margin:8px 0 0">回到刚才浏览的界面</div></div>' : ''}</div>`;
+    : `<div class="empty"><span class="big">◫</span>${failed ? '失败库是空的' : history ? '还没有阅读记录' : dup ? '检视库是空的' : '没有找到作品<br>' + (state.view === 'library' ? '试试添加书库，或换个搜索词' : '换个条件试试')}${state.backStack.length ? '<div class="empty-back"><button class="btn small" data-back title="快捷键 Alt + ←">‹ 返回上一页</button></div>' : ''}</div>`;
   const tip = history
-    ? `<div class="hint" style="margin:0 0 10px">最近读过的作品，按<b>最后阅读时间</b>倒序，最多保留 <b>${historyCap()} 本</b>（每页 <b>${HISTORY_PAGE_SIZE} 本</b>、最多 <b>3 页</b>，可在设置里调整保留数量）。点封面看详情可继续阅读；在详情里清空进度后，这本会自动从这里消失。</div>`
+    ? `<div class="hint" style="margin:0 0 10px">最近阅读，按时间倒序，保留 <b>${historyPagesCap()} 页（${historyPagesCap() * HISTORY_PAGE_SIZE} 本）</b>。</div>`
     : failed
-    ? '<div class="hint" style="margin:0 0 10px">这里只是把批量抓取失败的作品<b>归到这一栏</b>，<b>文件仍在原来的书库位置</b>，没有移动。其中一部分可能是站点故障导致的误标。失败原因已写入 <b>data/抓取失败名单.txt</b>；修好站点地址后点「重抓失败作品」只重抓这一批（也可到「设置 → 批量抓取」把范围选成失败库），成功的会自动移出。确认不要的，点卡片右上角 <b>↩</b> 单部移出；或点右上角 <b>「选择」</b> 框选（要整库移出就点「全选本页」）再点「移出所选」。</div>'
+    ? '<div class="hint" style="margin:0 0 10px">批量抓取失败的作品，文件仍在原书库。</div>'
     : dup
-      ? '<div class="hint" style="margin:0 0 10px">这里存放的是从书库里<b>移动</b>出来的那一份实体文件夹（不是复制）。正主仍留在原书库，这里没有多占一份图片。点「对比」并排查看两个文件夹的页数、体积和封面差异，再决定保留哪一份；误判可「移回原书库」。</div>'
+      ? '<div class="hint" style="margin:0 0 10px">从书库移出的重复文件夹，正主仍在原书库。</div>'
       : (state.view === 'favorites' || state.view === 'collection') && (state.boot?.collections || []).length > 1
-        ? '<div class="hint" style="margin:0 0 10px">长按卡片约 0.1 秒后拖到左侧收藏夹即可移动；也可用右上角「移动」批量操作。</div>'
+        ? '<div class="hint" style="margin:0 0 10px">长按拖动可移到左侧收藏夹。</div>'
         : (inSearch && state.failedCount > 0)
-          ? '<div class="hint" style="margin:0 0 10px">搜索结果里标着「抓取失败」的作品已归入抓取失败库，<b>文件仍在原书库位置</b>；点开详情可单独重抓，或到左栏「抓取失败库」批量重抓。</div>' : '';
+          ? '<div class="hint" style="margin:0 0 10px">含抓取失败作品，文件仍在原书库。</div>' : '';
   const actions = failed ? '<span class="spacer"></span><button class="btn small" id="failedRetryAll" title="只重抓失败库里的这一批作品，不会抓全库；建议先在设置里换好站点地址">重抓失败作品</button><button class="btn small" id="failedListBtn">打开失败名单</button>' : '';
   return `<div class="page-head"><h1>${esc(titles[state.view] || '')}</h1><span class="sub">${esc(sub.join(' · '))}</span>${actions}</div>${tip}${body}${pager()}`;
 }
@@ -173,8 +182,8 @@ function dupCard(c) {
   const sub = keeperGone
     ? '<span class="dup-only">正主已失联 · 唯一实体，可移回或删除</span>'
     : `${c.duplicateReason ? '判重：' + esc(c.duplicateReason) : ''}${keeper?.title ? ' · 正主：' + esc(keeper.title) : ''}`;
-  // 顶部「删除」按钮在检视库也要能用：卡片进入选择模式（data-sel），批量删除走 /api/duplicates/delete。
-  const sel = state.selectMode && state.selectKind === 'delete';
+  // 顶部「选择」在检视库走专用 dup 选择模式：卡片进入勾选态，批量操作走 /api/duplicates/restore 与 delete。
+  const sel = state.selectMode && state.selectKind === 'dup';
   const controls = sel
     ? `<span class="select-dot ${state.selected.has(c.id) ? 'on' : ''}"></span>`
     : `${compareBtn}${bundleBtn}
@@ -203,9 +212,9 @@ function failedCard(c) {
 }
 /** 转发作品页：列出所有伪装成 .png 的加密压缩包，可查看内容、定位文件、删除。 */
 function viewForward(items) {
-  const head = `<div class="page-head"><h1>转发作品</h1><span class="sub">选中的作品可压缩成带密码的 zip，伪装成 .png 便于转发；此处集中管理</span></div>
-    <div class="hint" style="margin:0 0 14px">压缩包是真正的 zip 文件，只是扩展名改成了 .png；收到后改回 .zip 并用解压软件打开，输入压缩密码即可。原作品不受影响。</div>`;
-  if (!items.length) return head + `<div class="empty"><span class="big">📦</span>还没有转发压缩包。<br>在书库点右上角「选择」，勾选作品后点「压缩转发」即可生成。</div>`;
+  const head = `<div class="page-head"><h1>转发作品</h1><span class="sub">压缩转发集中管理</span></div>
+    <div class="hint" style="margin:0 0 14px">本质是 zip，改回 .zip 后输密码解压。</div>`;
+  if (!items.length) return head + `<div class="empty"><span class="big">📦</span>还没有转发压缩包</div>`;
   const cards = items.map(it => {
     const when = it.createdAt ? String(it.createdAt).slice(0, 16).replace('T', ' ') : '';
     const mb = it.size ? (it.size / 1048576).toFixed(1) + ' MB' : '-';

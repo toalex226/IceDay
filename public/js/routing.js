@@ -247,6 +247,8 @@ function backSame(b, view, extra = {}) {
 async function go(view, extra = {}, noHistory = false) {
   const prev = state.view;
   clearRecReturn(); // 任何新的导航都撤销上一次的「返回刚才阅读」的提示
+  // 「进入设置页后直接打开某张二级卡片」的待办只对设置页有效，去别的页面就清掉，避免残留。
+  if (view !== 'settings') pendingSetCardKey = '';
   // 已经在目标界面上（比如连点两次「首页」）：直接什么都不做，别往历史栈里塞重复项。
   if (!noHistory && isSameView(view, extra)) return;
   if (prev === 'detail' && view !== 'detail' && state.recLast) {
@@ -254,7 +256,10 @@ async function go(view, extra = {}, noHistory = false) {
     offerRecReturn(state.recLast);
     state.recLast = null;
   }
-  if (prev === 'detail' && (view !== 'detail' || (extra.comicId && extra.comicId !== state.comicId)) && !(await confirmLeaveDetail())) return;
+  if (prev === 'detail' && (view !== 'detail' || (extra.comicId && extra.comicId !== state.comicId)) && !(await confirmLeaveDetail())) {
+    pendingSetCardKey = '';
+    return;
+  }
   if (prev === 'settings' && view !== 'settings' && !(await confirmLeaveSettings())) return;
   if (pagedView() && prev !== view) state.pageMemory[viewKey(prev)] = state.page;
   // 严格后进先出：每次「前进」导航都把当前界面压栈，返回时只弹栈顶。
@@ -333,7 +338,8 @@ function renderNav() {
     return `<button class="nav-item ${top ? 'nav-topfolder' : 'nav-sub'} ${state.view === 'folder' && state.folderPath === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" data-navfolder="${esc(f.path)}" data-navlevel="${lv}" title="${esc(f.path)} · 长按 0.1 秒拖动调整顺序/层级 · 右键查看属性">${ic.folder}<span>${esc(f.name)}</span>${top ? '<span class="lvl-tag">一级</span>' : ''}<span class="badge">${count}</span></button>`;
   };
   // 已停用的书库不显示（作品只在显示层屏蔽，设置页仍可重新启用）。
-  const activeFolders = folders.filter(f => f.enabled !== false);
+  // 重复检视库是程序管理的文件夹，固定在左下角，不参与主导航的书库排序/拖拽。
+  const activeFolders = folders.filter(f => f.enabled !== false && !f.isDuplicates);
   const subs2 = activeFolders.filter(f => (f.level || 2) !== 1);
   const tops = activeFolders.filter(f => (f.level || 2) === 1);
   const folderItems = subs2.length ? subs2.map(f => folderRow(f, false)).join('')
@@ -349,10 +355,17 @@ function renderNav() {
     big('bookmarks', '书签', ic.bookmark, b.stats.bookmarks || 0);
   const recycleCount = b.stats.recycleCount ?? b.stats.lost ?? 0;
   const failedCount = b.stats.failedCount || 0;
+  // 重复检视库原本是主导航里的一个书库文件夹，现固定到左下角，和抓取失败库挨在一起、放在阅读历史上面。
+  const dupFolder = folders.find(f => f.isDuplicates);
+  const dupCount = b.stats.dupCount ?? (dupFolder?.count ?? 0);
+  const dupRow = dupFolder
+    ? `<button class="nav-item ${state.view === 'folder' && state.folderPath === dupFolder.path ? 'active' : ''}" data-folder="${esc(dupFolder.path)}" title="${esc(dupFolder.path)}">${ic.folder}<span>重复检视库</span>${dupCount ? `<span class="badge">${dupCount}</span>` : ''}</button>`
+    : '';
   $('#recycleSlot').innerHTML =
+    dupRow +
+    `<button class="nav-item" data-view="failed">${ic.folder}<span>抓取失败库</span>${failedCount ? `<span class="badge">${failedCount}</span>` : ''}</button>` +
     `<button class="nav-item" data-view="history">${ic.clock}<span>阅读历史</span></button>` +
     `<button class="nav-item" data-view="forward">${ic.forward}<span>转发作品</span></button>` +
-    `<button class="nav-item" data-view="failed">${ic.folder}<span>抓取失败库</span>${failedCount ? `<span class="badge">${failedCount}</span>` : ''}</button>` +
     `<button class="nav-item" data-view="recycle">${ic.trash}<span>回收站</span>${recycleCount ? `<span class="badge">${recycleCount}</span>` : ''}</button>`;
   document.querySelectorAll('.nav-item[data-view]').forEach(el => el.classList.toggle('active', el.dataset.view === state.view));
 }

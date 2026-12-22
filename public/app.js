@@ -1,4 +1,4 @@
-/* IceDay v0.40 — 原生前端入口
+/* IceDay v0.41 — 原生前端入口
  * 应用入口（必须最后加载）：窗口尺寸事件、退出确认钩子、hashchange、滚动节流、悬浮导航与启动 bootstrap。
  * 各功能模块位于 public/js/，加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
@@ -60,9 +60,15 @@ function collectExitReasons() {
 /** 供 Electron 主进程在关闭窗口前读取：当前有哪些未完成的操作。实时查后端抓取状态，避免轮询停止后状态过期。返回 Promise<[{key,text,detail}]>。 */
 window.__iceDayExitState = async () => {
   const out = [];
+  const ehOn = typeof pluginEnabled === 'function' && pluginEnabled('Ehentai-Tag');
   try {
-    const s = await api('/api/metadata/batch-status');
-    if (s.running) out.push({ key: 'fetch', text: '正在批量抓取元数据（' + s.done + '/' + s.total + '）', detail: '退出会中止本次抓取；已抓到的元数据会保留，未完成的下次可继续。' });
+    const [s, es] = await Promise.all([
+      api('/api/metadata/batch-status').catch(() => null),
+      ehOn ? api('/api/ehentai-tag/batch-status').catch(() => null) : Promise.resolve(null)
+    ]);
+    if (s && s.running) out.push({ key: 'fetch', text: '正在批量抓取元数据 JMComic（' + s.done + '/' + s.total + '）', detail: '退出会中止本次抓取；已抓到的元数据会保留，未完成的下次可继续。' });
+    if (es && es.running) out.push({ key: 'fetch', text: '正在批量抓取元数据 Ehentai（' + es.done + '/' + es.total + '）', detail: '退出会中止本次抓取；已抓到的元数据会保留，未完成的下次可继续。' });
+    if ((!s || !s.running) && batchRunning) out.push({ key: 'fetch', text: '正在批量抓取元数据 JMComic' + (batchProgress ? '（' + batchProgress + '）' : ''), detail: '退出会中止本次抓取；已抓到的元数据会保留，未完成的下次可继续。' });
   } catch (_) {
     if (batchRunning) out.push({ key: 'fetch', text: '正在批量抓取元数据' + (batchProgress ? '（' + batchProgress + '）' : ''), detail: '退出会中止本次抓取；已抓到的元数据会保留，未完成的下次可继续。' });
   }

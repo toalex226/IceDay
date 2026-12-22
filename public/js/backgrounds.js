@@ -251,9 +251,7 @@ function currentBg() {
 }
 function applyReaderBg() {
   const st = $('#rStage'); if (!st) return;
-  const c = currentBg();
-  if (st.classList.contains('book-mode')) { st.style.background = ''; st.style.setProperty('--bk-tint', c); }
-  else { st.style.background = c; st.style.removeProperty('--bk-tint'); }
+  st.style.background = currentBg();
 }
 let bgHSV = hexToHsv(DEFAULT_READER_BG), bgSaveTimer = null;
 function paintColorPicker() {

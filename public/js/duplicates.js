@@ -31,7 +31,7 @@ async function showDupCompare(id) {
       const can = !!(x.exists && x.id);
       return `<div class="cmp-side ${x.exists ? '' : 'cmp-gone'}">
       <h4>${esc(x.label)}${tag ? ` <span class="cmp-tag">${tag}</span>` : ''}</h4>
-      <div class="cmp-cover">${x.coverUrl ? `<img src="${x.coverUrl}" alt="">` : `<div class="ph">${x.exists ? '无封面' : '正主已失联/不存在'}</div>`}</div>
+      <div class="cmp-cover ${can ? 'cmp-cover-link' : ''}" ${can ? `data-dupdcover="${esc(x.id)}" role="button" tabindex="0"` : ''} title="${can ? '点击查看该作品详情' : ''}">${x.coverUrl ? `<img src="${x.coverUrl}" alt="">` : `<div class="ph">${x.exists ? '无封面' : '正主已失联/不存在'}</div>`}${can ? '<span class="cmp-cover-open">查看详情 ›</span>' : ''}</div>
       <div class="cmp-fields">
         <div><span>作品名</span><b>${esc(x.title || '—')}</b></div>
         <div><span>禁漫号</span><b>${esc(x.code || '—')}</b></div>
@@ -60,10 +60,23 @@ async function showDupCompare(id) {
     })();
     const body = `<div class="hint" style="margin:0 0 12px">系统判定理由：<b>${esc(d.reason)}</b>。<br>
       这是两个<b>独立的文件夹</b>：正主仍留在原书库，另一份是被<b>移动</b>（不是复制）到检视库的实体文件，不额外占用图片副本。<br>${diff}<br>
-      拿不准时点「预览内容」<b>并排看两边的实际页面</b>；作品名贴错了可点「编辑信息」用禁漫号抓取正确名字，改动会同步到磁盘文件夹名。<br>
+      拿不准时点「预览内容」<b>并排看两边的实际页面</b>；想看完整信息可直接<b>点左侧或右侧的封面</b>进入该作品详情<span class="cmp-cover-note">（点击封面查看详情）</span>；作品名贴错了可点「编辑信息」用禁漫号抓取正确名字，改动会同步到磁盘文件夹名。<br>
       <b>方向不对也能反过来：</b>如果<b>正主才是坏的那份</b>，点「改用它」→ 正主进回收站，这份回到正主在书库里的位置，书评 / 进度 / 书签一并迁过来。</div>
       <div class="cmp-wrap">${side(k, '保留')}${side(it, '待确认')}</div>`;
     const done = () => { pendingConfirm = null; closeModal(); };
+    /** 比对弹窗两侧封面都可点：关掉弹窗并进入该作品自己的详情页（返回键回到检视库列表）。 */
+    const bindCoverDetail = () => {
+      document.querySelectorAll('#overlay [data-dupdcover]').forEach(el => {
+        const open = () => {
+          const cid = el.dataset.dupdcover;
+          if (!cid) return;
+          done();
+          go('detail', { comicId: cid });
+        };
+        el.onclick = open;
+        el.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); } };
+      });
+    };
     // 正主已失联/不存在：这份是唯一实体，根本不是重复。不弹判重框、不给删除/改用它按钮，
     // 只引导移回原书库，避免用户误以为要判重、甚至把唯一一份删掉。
     if (!k.exists) {
@@ -76,6 +89,7 @@ async function showDupCompare(id) {
       pendingConfirm = done;
       $('#cmpRestore').onclick = async () => { done(); await restoreDupItem(id); };
       document.querySelector('.modal-close').onclick = done;
+      bindCoverDetail();
       return;
     }
     // 名字相同却可能是同一系列的不同分册（第一部/第二部）——提供「制作合集」，两部都保留为分册。
@@ -84,6 +98,7 @@ async function showDupCompare(id) {
     const foot = `<span class="spacer"></span><button class="btn" data-close>关闭</button>${bundleBtn}<button class="btn" id="cmpRestore">移回原书库</button><button class="btn warn-solid" id="cmpReplace">改用它（正主进回收站）</button><button class="btn danger-solid" id="cmpDelete">确认重复，删除移出件</button>`;
     modal('重复作品比对', body, foot);
     pendingConfirm = done;
+    bindCoverDetail();
     $('#cmpRestore').onclick = async () => { done(); await restoreDupItem(id); };
     $('#cmpReplace').onclick = async () => { done(); await replaceDupItem(id); };
     $('#cmpDelete').onclick = async () => { done(); await deleteDupItem(id); };
@@ -287,10 +302,13 @@ async function dupToBundle(id) {
     '<b>不会删除任何文件</b>。若正主已在某个合集里，这份会作为下一分册追加进去。</div>', '做成合集');
   if (!yes) return;
   try {
-    const r = await api('/api/duplicates/to-bundle', { method: 'POST', body: { id } });
+    const r = await withBusy((async () => {
+      const out = await api('/api/duplicates/to-bundle', { method: 'POST', body: { id } });
+      await bootstrap(); await render();
+      return out;
+    })(), '正在移回并制作合集…', true);
     const b = r.bundle || {};
     toast((r.appended ? '已追加为合集分册：' : '已合成合集：') + (b.title || '') + (r.restored?.length ? `（移回 ${r.restored.length} 部）` : ''));
-    await bootstrap(); await render();
     if (b.id) go('detail', { comicId: b.id });
   } catch (e) { toast(e.message); }
 }
@@ -299,10 +317,13 @@ async function restoreDupItem(id) {
   const yes = await askConfirm('移回原书库', '<div style="font-size:13px;color:#666;line-height:1.9">确认这是误判？该作品文件夹会<b>移回它原本所属的书库</b>（原位置还在就放回原位置，原位置不在了就放到那个书库的根目录），并从检视库移除。正主不受影响。</div>', '移回原书库');
   if (!yes) return;
   try {
-    const r = await api('/api/duplicates/restore', { method: 'POST', body: { ids: [id] } });
+    const r = await withBusy((async () => {
+      const out = await api('/api/duplicates/restore', { method: 'POST', body: { ids: [id] } });
+      await bootstrap(); await render();
+      return out;
+    })(), '正在移回原书库…', true);
     const one = (r.restored || [])[0];
     toast(`已移回 ${r.restored.length} 部` + (one ? `到 ${pathName(one.root) || '原书库'}：${pathName(one.path)}` : '') + (r.failed.length ? `，${r.failed.length} 部失败` : ''));
-    await bootstrap(); await render();
   } catch (e) { toast(e.message); }
 }
 /** 反向替换：正主才是坏的那份 → 正主进回收站，检视库这份接管它在书库的位置。 */
@@ -314,9 +335,12 @@ async function replaceDupItem(id) {
      · 正主的书评 / 收藏 / 阅读进度 / 书签会一起迁到留下来的这份</div>`, '改用它');
   if (!yes) return;
   try {
-    const r = await api('/api/duplicates/replace', { method: 'POST', body: { id } });
+    const r = await withBusy((async () => {
+      const out = await api('/api/duplicates/replace', { method: 'POST', body: { id } });
+      await bootstrap(); await render();
+      return out;
+    })(), '正在改用它…', true);
     toast('已改用它' + (r.folderName ? '：' + r.folderName : '') + '，正主已移入回收站');
-    await bootstrap(); await render();
   } catch (e) { toast(e.message); }
 }
 /** 确认删除检视库里的这一份：有实体移入回收站（可还原），无实体的纯影子记录只清记录。
@@ -336,12 +360,15 @@ async function deleteDupItem(id) {
     noEntity ? '移除记录' : '移入回收站');
   if (!yes) return;
   try {
-    const r = await api('/api/duplicates/delete', { method: 'POST', body: { ids: [id] } });
+    const r = await withBusy((async () => {
+      const out = await api('/api/duplicates/delete', { method: 'POST', body: { ids: [id] } });
+      await bootstrap(); await render();
+      return out;
+    })(), noEntity ? '正在移除记录…' : '正在移入回收站…', true);
     const n = (r.deleted?.length || 0) + (r.removed?.length || 0);
     toast(n ? `已删除「${r.deleted?.[0]?.title || r.removed?.[0]?.title || ''}」` + (noEntity ? '（仅移除记录，未改动磁盘）' : '（可在回收站还原）')
       : '删除失败：' + (r.failed?.[0]?.error || '未知原因'));
     if (r.failed?.length) toast(`${r.failed.length} 部失败：` + r.failed.map(f => f.error).join('；'));
-    await bootstrap(); await render();
   } catch (e) { toast(e.message); }
 }
 function viewRecycle() {

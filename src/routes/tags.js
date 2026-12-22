@@ -4,6 +4,7 @@
  */
 'use strict';
 
+const { ignoredKey } = require('../tag-normalize');
 const {
   collectionsPayload,
   nowISO,
@@ -34,7 +35,10 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     let t = String(body.tag || '').trim();
     if (!t) return sendJson(res, 400, { error: '标签不能为空' });
     t = store.resolveAlias('tags', t);
-    if (store.isIgnoredTag('tags', t)) return sendJson(res, 400, { error: `「${t}」已设为无效标签，不能添加` });
+    if (store.isIgnoredTag('tags', t)) {
+      const hit = store.findIgnoredTag('tags', t);
+      return sendJson(res, 400, { error: `「${t}」已设为无效标签${hit && hit.name !== t ? `（命中无效标签库中的「${hit.name}」）` : ''}，不能添加` });
+    }
     store.addShelfTag(t);
     return sendJson(res, 200, { shelfTags: store.shelfTags });
   }
@@ -73,8 +77,8 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     }
     let comics = 0, removed = 0;
     for (const name of clean) {
-      const key = store.canonicalKey(field, name);
-      if (!store.ignoredTags.some(t => t.field === field && store.canonicalKey(field, t.name) === key)) {
+      const key = ignoredKey(name);
+      if (!store.ignoredTags.some(t => t.field === field && ignoredKey(t.name) === key)) {
         store.data.ignoredTags.push({ field, name, createdAt: nowISO() });
       }
       const r = store.purgeIgnoredTag(field, name);
@@ -93,7 +97,10 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const to = String(body.to || '').trim();
     if (!to) return sendJson(res, 400, { error: '目标标签不能为空' });
     if (to.length > 60) return sendJson(res, 400, { error: '标签过长（最多 60 字）' });
-    if (store.isIgnoredTag(field, to)) return sendJson(res, 400, { error: `「${to}」已设为无效标签，不能改名为它` });
+    if (store.isIgnoredTag(field, to)) {
+      const hit = store.findIgnoredTag(field, to);
+      return sendJson(res, 400, { error: `「${to}」已设为无效标签${hit && hit.name !== to ? `（命中无效标签库中的「${hit.name}」）` : ''}，不能改名为它` });
+    }
     const froms = Array.isArray(body.from) ? body.from : [body.from];
     const clean = [...new Set(froms.map(x => String(x || '').trim()).filter(Boolean))];
     if (!clean.length) return sendJson(res, 400, { error: '请先选择要修改的标签' });
@@ -104,14 +111,21 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
   }
 
   // 相似标签库：疑似重复分组（同 key 多种写法 / 编辑距离 / 包含关系）+ 当前字段的别名清单。
+  // 传 seed（主标签名）时只返回该标签的相似候选，供「合并标签」页右侧多选（合并页不传 seed 的旧分组已停用，接口保留）。
   if (p === '/api/tags/similar' && method === 'POST') {
     const field = String(body.field || 'tags').trim();
     const LABEL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
     if (!LABEL[field]) return sendJson(res, 400, { error: '字段类型无效' });
+    const seed = String(body.seed || '').trim();
+    if (seed) {
+      const items = store.similarTagsTo(field, seed);
+      return sendJson(res, 200, { field, label: LABEL[field], seed, items });
+    }
     const res1 = store.similarTagGroups(field);
     return sendJson(res, 200, {
       ...res1, field, label: LABEL[field],
-      aliases: store.tagAliases.filter(a => a.field === field)
+      aliases: store.tagAliases.filter(a => a.field === field),
+      equivalents: store.equivalentTags.filter(a => a.field === field)
     });
   }
 
@@ -120,10 +134,16 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const field = String(body.field || 'tags').trim();
     const LABEL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
     if (!LABEL[field]) return sendJson(res, 400, { error: '字段类型无效' });
+    if (field === 'authors') {
+      return sendJson(res, 400, { error: '作者标签不支持合并：同一作者常有社团名、笔名等多个写法，请在「相似标签」里维护搜索等同关系' });
+    }
     const to = String(body.to || '').trim();
     if (!to) return sendJson(res, 400, { error: '统一后的标签名不能为空' });
     if (to.length > 60) return sendJson(res, 400, { error: '标签过长（最多 60 字）' });
-    if (store.isIgnoredTag(field, to)) return sendJson(res, 400, { error: `「${to}」已设为无效标签，不能作为合并目标` });
+    if (store.isIgnoredTag(field, to)) {
+      const hit = store.findIgnoredTag(field, to);
+      return sendJson(res, 400, { error: `「${to}」已设为无效标签${hit && hit.name !== to ? `（命中无效标签库中的「${hit.name}」）` : ''}，不能作为合并目标` });
+    }
     const froms = Array.isArray(body.from) ? body.from : [body.from];
     const clean = [...new Set(froms.map(x => String(x || '').trim()).filter(Boolean))];
     if (!clean.length) return sendJson(res, 400, { error: '请先选择要合并的标签' });
@@ -140,6 +160,15 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const removed = store.removeTagAlias(field, alias);
     if (removed) store.save();
     return sendJson(res, 200, { removed, items: store.tagAliases });
+  }
+
+  // 解除等效标签（作者双名字搜索等同）：只删除等效关系，已补进作品的作者标签不回退。
+  if (p === '/api/tags/equivalents' && method === 'DELETE') {
+    const field = String(u.searchParams.get('field') || '').trim();
+    const name = String(u.searchParams.get('name') || '').trim();
+    const removed = store.removeEquivalentGroup(field, name);
+    if (removed) store.save();
+    return sendJson(res, 200, { removed, items: store.equivalentTags });
   }
 
   // 相关标签推荐：传了 q 时按当前输入搜索书库已有标签（避免自创/重复写法）；
