@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const ABOUT_APP_VERSION = '0.41'; // 与 package.json / CHANGELOG.md 当前版本保持一致
+const ABOUT_APP_VERSION = '0.42'; // 与 package.json / CHANGELOG.md 当前版本保持一致
 const ABOUT_REPO = 'toalex226/IceDay';
 const ABOUT_API = `https://api.github.com/repos/${ABOUT_REPO}`;
 const ABOUT_RELEASES_PAGE = `https://github.com/${ABOUT_REPO}/releases`;

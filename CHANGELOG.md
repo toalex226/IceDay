@@ -1,11 +1,11 @@
 # 更新日志
 
-IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.41**；v0.31 及以后各版发布于 2026-12-08 至 2026-12-22。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
+IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.42**；v0.31 及以后各版发布于 2026-12-08 至 2026-12-23。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
 本地 git tag 与 GitHub 上的 tag / Release 一一对应，详细功能说明见 [README.md](README.md)。
 
-## 未发布 — 作者标签拆分 · 完整原标题命名 · 数据安全加固 · 模块化重构
+## v0.42 — 作者标签拆分 · 完整原标题命名 · 数据安全加固 · 模块化重构 · 免责声明确认 · 本地开发历史
 
-> 收拢 v0.41 之后（2026-12-22 16:32–18:50）尚未发布的改动，版本号暂保持 v0.41。
+> 收拢 v0.41 之后的全部改动（2026-12-22 16:32 – 2026-12-23 17:15）：作者标签与命名规则收口、数据安全与模块化重构、合集连续阅读与进度续读、导航/书签/关于页修复、缓存清理、抓取插件三语免责声明确认、本地开发历史与流程门禁。
 
 **作者标签规则（新增 `src/author-tags.js`）**
 - 新增作者标签拆分唯一权威：`splitAuthorTag()` 把「社团 (作者)」拆成两个独立作者标签（如「ディオゲネスクラブ(灰川ヘムレン)」→「ディオゲネスクラブ」「灰川ヘムレン」）；整条作者名被成对括号包裹时去括号只留内部名；括号内并列多作者按 `、,，` 拆开；首尾孤立/残缺括号剥除；期号、纯数字、嵌套/并列等脏数据保守跳过。
@@ -40,8 +40,27 @@ IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.4
 - 合集详情新增与普通作品一致的阅读进度块与「继续阅读 · 第 N 部 · 第 X 页」主按钮：进度由各分册已有 `progress / lastRead` 派生（`api-shared.bundleReadingProgress`，详情接口附 `bundleProgress`），不新增持久化字段；「从头开始」从第 1 部第 1 页进入，「清空进度」把各分册进度归零。
 - `startBundlePlay()` 默认从上次读到的分册续读并沿用该分册自身页进度；仅从某个分册详情单独进入阅读时也会自动补上所属合集的顺序上下文，读到末页继续自动接下一部（`reader-ui.js` / `ui-events.js`）。
 
+**导航、书签与关于页**
+- 修复合集分册详情 → 点标签进标签搜索页 → 返回时的二次重定向与返回栈错位：`routing.js#goBack()` 恢复 `detail` 时补一次性 `fromBundle` 放行标记，`go()` 应用本次参数前清掉旧标记；`detail.js#refreshDetail()` 不再把带 `bundleInfo` 的成员重定向到合集，退出阅读/回焦后停留分册，返回栈不再堆积合集页。
+- 书签页每页容量与书库统一（`bookmarkCapacity()` 复用 `pageCapacity()`，大窗口 64、小窗口 32），卡片列模板与作品封面等宽；书签卡片标题两行省略并悬停显示全文。
+- 个人中心「我的书评」封面改为可点击按钮（复用 `data-detail` 委托），键盘可聚焦，缺记录书评不跳转。
+- 设置页「关于 IceDay」作为一级分类保留设置页壳（标题/保存栏/页脚与左侧分类），删除版本首页「返回设置」按钮与强制回顶，分类切换带滑入过渡。
+- 「关于 IceDay → 功能介绍」改为读取项目自带 `CHANGELOG.md`（新增 `src/changelog.js` 解析并按 mtime/size 缓存，新增 `GET /api/about/features`），不再请求 GitHub；「版本更新」的 GitHub 检查保持不变。
+
+**清理缓存**
+- 新增 `GET /api/cache` 与 `POST /api/cache/clear`（`src/thumbs.js` 补 `cacheStats()/clearCache()`，`src/routes/system.js` 聚合），统计并清理 `data/thumbs/` 封面缩略图与 `data/page-cache/` 阅读页降采样两类可再生缓存（仅白名单后缀，不删 `.tmp`、未知文件与用户数据）。
+- 「关于 IceDay」首页新增第三行「清理缓存」：展示占用与确认弹窗（说明不影响书库/收藏/书评/进度/原图与设置），确认后提示释放大小并刷新设置页阅读缓存显示。
+
+**抓取插件三语免责声明确认**
+- 新增 `src/plugin-disclaimer.js` 作为三语（中文 / 日本語 / English）正文与版本唯一来源：六条要点覆盖成年与合法使用（含部分地区的法律限制）、权利归属与非商业、爬虫与第三方站点风险（含凭据可能明文存本机）、网络安全、隐私、责任与确认；`plugins/JMComic-Tag-Skill/` 与 `plugins/Ehentai-Tag/` 各放入 `Disclaimer-ZH/JA/EN.txt` 并重建本地 zip（`JMComic-Tag-Skill.zip` 1.1.1、`Ehentai-Tag.zip` 1.0.0）。
+- 新增 `public/js/plugin-disclaimer.js` 与样式：下载或勾选加载 `JMComic-Tag-Skill` / `Ehentai-Tag` 时弹出「请阅读免责声明并确认」，正文固定高度可滚动，当前语言滚动到底部才可确认，切换未读语言重新置灰，取消/Esc/遮罩不启用；已加载旧用户与已同意用户不弹窗。
+- 同意记录存 `data/plugin-consent.json`（按插件记版本、语言、时间），`pluginManager.install()/setEnabled()` 未同意时返回 403 `DISCLAIMER_REQUIRED`，卸载清除记录；新增 `GET /api/plugins/disclaimer` 与 `POST /api/plugins/:id/consent`；插件包名称直接取 `plugin.json` 的 `id/name`（`JMComic-Tag-Skill` / `Ehentai-Tag`）。
+
+**流程门禁**
+- 新增 `tools/preflight-guard.js` 与 `AGENTS.md`：开工登记五步与允许文件白名单（`npm run guard:plan`），收工校验范围锁、语法/CSS 括号、单一真相与当天日志（`npm run guard:check`），并用 7 个真实历史错误回放验证检查有效（`npm run guard:prove`）。
+
 **验证**
-- 各专项隔离沙箱测试通过（作者标签 30/30、18/18、7/7；命名 11/11；批量 rename-only 10/10；数据备份与恢复 17/17；模块化 29/29 + 21/21；锁屏 14/14 等）；改动 JS 全部 `node --check` 通过，`git diff --check` 通过；零新增依赖。
+- 各专项隔离沙箱测试通过（作者标签 30/30、18/18、7/7；命名 11/11；批量 rename-only 10/10；数据备份与恢复 17/17；模块化 29/29 + 21/21；锁屏 14/14；返回栈 20/20；书签 96/96；书评封面 19/19；关于页一级分类 26/26；清理缓存 API 25/25 与界面 27/27；免责声明 API 36/36 与界面 51/51；本地开发历史 27/27 等）；改动 JS 全部 `node --check` 通过，`git diff --check` 通过；零新增依赖。
 
 ## v0.41 — Ehentai 双语抓取 · 作者别名与繁简等效 · 命名规则收紧 · 个人中心与设置页改版 · 重复检视库修复
 

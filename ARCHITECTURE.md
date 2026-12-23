@@ -1,6 +1,6 @@
 # IceDay 系统架构与接口文档
 
-> 适用版本：v0.41（`0.41.0`）。最后整理：2026-12-22。
+> 适用版本：v0.42（`0.42.0`）。最后整理：2026-12-23。
 >
 > 这份文档面向后续开发者与 AI 协作者：先讲**系统怎么分层**，再讲**数据长什么样**，然后按**业务链路**把功能串起来，最后给出**完整接口清单**与**开发约定**。
 > 不需要先读完全部源码；遇到某个功能时，从「功能链路」找到入口，再回到「接口表」查参数和副作用即可。
@@ -60,7 +60,7 @@ start.bat / npm start
 - Electron 仅用于桌面壳与原生能力；浏览器模式下相关接口返回「仅桌面客户端可用」。
 - 所有图片从本地磁盘读取；列表用 `/thumb` 缩略图，详情阅读用 `/media` 原图。
 - 本地 HTTP 服务虽然只绑 `127.0.0.1`，仍会被任意网页经 CSRF / DNS rebinding 打到本地端口；`server.js` 统一校验 `Host` 必须是回环、`Origin` 必须是回环且不接受 `null`、`Sec-Fetch-Site` 不接受 `cross-site`。桌面端与浏览器模式都是同源访问，主进程 Node fetch 不带这些头，不受影响。
-- 数据文件：`data/library.json`；用户数据/设置：`data/user.json`；缩略图缓存：`data/thumbs/`；回收站：`delete/`；重复检视库：`duplicates/`；失败库：`failed/`（具体以 `src/failed.js` 的 `FAILED_DIR` 为准）；自动备份快照：`Documents/IceDayBackups/YYYYMMDD-HHMMSS/`（含 `library.json` + `user.json` + `meta.json`，每天一份、保留最近 5 份，约 4.55MB/份、共约 22.7MB；可用环境变量 `ICEDAY_BACKUP_DIR` 覆盖目录，损坏件另存 `data/*.corrupt-*.bak`）。
+- 数据文件：`data/library.json`；用户数据/设置：`data/user.json`；缩略图缓存：`data/thumbs/`；阅读页降采样缓存：`data/page-cache/`；回收站：`delete/`；重复检视库：`duplicates/`；失败库：`failed/`（具体以 `src/failed.js` 的 `FAILED_DIR` 为准）；插件加载状态：`data/plugin-state.json`；免责声明同意记录：`data/plugin-consent.json`；自动备份快照：`Documents/IceDayBackups/YYYYMMDD-HHMMSS/`（含 `library.json` + `user.json` + `meta.json`，每天一份、保留最近 5 份，约 4.55MB/份、共约 22.7MB；可用环境变量 `ICEDAY_BACKUP_DIR` 覆盖目录，损坏件另存 `data/*.corrupt-*.bak`）。
 
 ### 1.4 分层数据流
 
@@ -227,7 +227,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `src/split.js` | 作品文件夹「切分」唯一实现（2026-12-23）：把平铺图片的作品目录按话拆进子文件夹（一话一个子目录），供 `scanner.collectPages` 直接派生 `chapters`。`planFolder(dir, {strategy:'firstPage'|'counts', …})` 只读生成计划：`firstPage` 按 `_001.<ext>` 后缀定位每话第一页（第 1 话前的封面等前置图归第 1 话），`counts` 按用户逐话报的页数累计（末项可写 `剩余`/`rest`，合计必须等于图片总数）；`executeSplit(plan)` 校验计划连续覆盖全部图片、目标子目录不存在/不重名/不越界，先写 `data/split-manifests/<id>.json` 移动清单再逐话 `mkdir + rename`（只动图片、保留原文件名、非图片文件留存原位），中途失败按逆序回滚已搬文件并清理新建空目录；`undoSplit(id)` 按清单还原图片回根目录、删空话目录并标记 `undone`。只改磁盘并返回结果，不读写书库记录（调用方切完调 `collectPages` 刷新该作品 `cover/pageCount/chapters`）。 |
 | `src/data-backup.js` | 数据自动备份（滚动快照轮转）唯一权威：`backupRoot()` 默认 `Documents/IceDayBackups`（`ICEDAY_BACKUP_DIR` 可覆盖）；`createSnapshot()` 把 `library.json` + `user.json` 复制到临时目录并校验 JSON 有效后才改名为 `YYYYMMDD-HHMMSS` 快照目录，保留最近 5 份（`DEFAULT_KEEP`），`pruneSnapshots()` 只删除匹配快照命名的自家目录；`hasSnapshotOn()` 供 store 判断当天是否已有快照；`latestValidSnapshot()` 供损坏恢复找最近一份有效备份。写盘本身（fsync + 回读校验 + Windows rename 重试/回落）与启动恢复接线归 `src/store.js`。 |
 
-`src/plugin-manager.js` 统一管理 `plugins/` 下的插件包：扫描 `plugin.json`、维护 `data/plugin-state.json` 的加载状态、读取前端资源、懒加载后端 handler，并把非 `/api/plugins*` 请求按「已加载插件」依次分发。已安装插件目录存在即存在；是否加载由 enabled 控制（缺省加载）。删除会移除整个插件目录、对应 zip 与状态记录。
+`src/plugin-manager.js` 统一管理 `plugins/` 下的插件包：扫描 `plugin.json`、维护 `data/plugin-state.json` 的加载状态、读取前端资源、懒加载后端 handler，并把非 `/api/plugins*` 请求按「已加载插件」依次分发。已安装插件目录存在即存在；是否加载由 enabled 控制（缺省加载）。删除会移除整个插件目录、对应 zip 与状态记录。`src/plugin-disclaimer.js` 是三语免责声明的唯一来源与同意记录（`data/plugin-consent.json`）读写方，`install()` 与 `setEnabled(id, true)` 在未同意时返回 403；`src/changelog.js` 解析项目根目录的 `CHANGELOG.md`（按 mtime/size 缓存），供「关于 IceDay → 功能介绍」离线读取。
 
 ### 3.2 响应约定
 
@@ -259,6 +259,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | --- | --- |
 | `core.js` | 基础层：`$`/`esc`/`api` 请求、Toast、耗时遮罩、SVG 图标、全局 `state`、`visibleMeta` 等共享工具 |
 | `plugins.js` | 插件运行时：拉取 `/api/plugins`、查询启停状态、按顺序加载启用插件的 frontend.js |
+| `plugin-disclaimer.js` | 抓取插件三语免责声明弹窗：`ensurePluginDisclaimer(id)` 按需拉取 `/api/plugins/disclaimer`，滚动到底检测、语言切换置灰、确认后 `POST /api/plugins/:id/consent`；下载（`ui-events.js`）与勾选加载（`settings-events.js`）入口接入，取消不发起后续请求 |
 | `routing.js` | bootstrap、hash 路由、返回栈、详情草稿离开确认、左侧导航与标签渲染 |
 | `appearance.js` | 窗口档位、每行列数、导航模式、两区背景（内容区/导航栏）应用、分页与首页数量、背景保存 |
 | `render.js` | 主渲染器、作品卡片、懒加载封面队列、缩略图回填 |
@@ -276,7 +277,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `nav.js` | 抓取失败库、书库右键菜单、文件夹导航动作、框选 |
 | `backgrounds.js` | 阅读背景与颜色选择器、历史背景、各区域背景预览 |
 | `settings.js` | 设置页：快捷键、标签库设置（无效/合并/相似三页）、插件包列表（加载/删除）、设置分类与二级页 |
-| `about.js` | 「关于 IceDay → 版本信息」浅色卡片页面（自有 `ver-row-*` 样式，不耦合设置页 `.set-row-*`）：版本展示、功能介绍（GitHub Releases）、版本更新检查 |
+| `about.js` | 「关于 IceDay → 版本信息」浅色卡片页面（自有 `ver-row-*` 样式，不耦合设置页 `.set-row-*`）：版本展示、功能介绍（读取本地 `CHANGELOG.md`）、版本更新检查（GitHub 最新 Release）、清理缓存（`/api/cache`） |
 | `reader.js` / `reader-crop.js` / `reader-ui.js` | 阅读器核心（习惯/自动阅读/缩放/滚动/翻页）、自动裁剪白边、界面与书签/顺序阅读 |
 | `ui-events.js` | 全局 UI 事件：焦点刷新、滚轮、全局点击事件委托 |
 | `fetch-tools.js` | 剪贴板导入、代理、禁漫账号、抓取窗口、批量抓取状态 |
@@ -456,17 +457,19 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 - `backStack` 记录视图、查询词、分组、页码与滚动位置；重复导航与绕圈导航会去重/截断，避免「返回」来回跳。
 - **连点两次左栏「首页」＝清空所有浏览页**：`navHome()` 第一次点击仍走 `go('home')` 正常压栈，已在首页时的第二次点击调 `clearBrowsePages()` 清掉 `backStack / pageMemory / pendingResume / recReturn`，重绘后顶部「返回上一页」条消失并保留当前滚动位置；只清界面浏览状态，不动作品数据、阅读历史（阅读记录）与磁盘文件。
 
-### 5.10 插件包（JMComic-Tag-Skill / harmony-mode / screen-lock）
+### 5.10 插件包（JMComic-Tag-Skill / Ehentai-Tag / harmony-mode / screen-lock）
 
 - 插件位于 `plugins/<目录>/`，必须包含 `plugin.json`（`id/name/version/backend/frontend`）；目录存在即已安装。`data/plugin-state.json` 按插件 id 记录 loaded 状态，缺省为加载。
 - 启动时前端 `bootstrap()` 调 `refreshPluginState()` 取列表，再 `loadPluginFrontends()` 逐个加载启用插件的 `frontend.js`（`/api/plugins/:id/asset` 只放行 `frontend.js/frontend.css`，且要求插件已加载）。后端由 `src/plugin-manager.js#dispatch()` 只把请求交给已加载插件；禁用的插件接口自然 404。
-- 目前内置三个插件包（都可独立加载/删除，删除后都可通过 `plugins/<id>.zip` 在线重新安装）：
+- 目前内置四个插件包（都可独立加载/删除，删除后都可通过 `plugins/<id>.zip` 在线重新安装）：
   - `JMComic-Tag-Skill` (`plugins/JMComic-Tag-Skill/`)：详情页禁漫号字段/编辑、按禁漫号抓取 tag 按钮、`Ctrl+Shift+F` 抓取当前作品、`/api/comics/:id/fetch-metadata` 后端；同时包含设置页的自动/批量抓取区块，以及 `/api/metadata/batch-*`、`/api/failed/retry` 后端。详情页通过 `window.IceDayJmTag.detailFieldHtml/detailActionHtml` 接入，设置页通过 `window.IceDayJmTag.fetchHtml/batchHtml` 接入；未加载时字段、按钮和设置区块都不出现。
+  - `Ehentai-Tag` (`plugins/Ehentai-Tag/`)：Ehentai 双语元数据抓取（英文/日文精确匹配 + 候选确认、`tags.zh.json` 中英词库）与批量抓取；与 `JMComic-Tag-Skill` 同为联网抓取插件，下载/加载前需通过免责声明确认。
   - 批量/自动抓取后端位于同插件的 `batch.js`，由 `backend.js` 统一分发；底层抓取引擎、抓取窗口、代理与登录设置仍由主程序共享。
   - `harmony-mode` (`plugins/harmony-mode/`)：可选和谐模式。启用时在顶栏插入「和谐」开关，在设置页安全分类的 `#setHarmonySlot` 中挂载和谐模式卡片，并注入 `frontend.css` 模糊样式；通过 `window.IceDayHarmony.init/mountSettings` 接入。`/api/harmony/verify` 与 `/api/harmony/security-check` 后端也随插件提供。未加载时上述界面、模糊样式与校验接口都不存在，但设置里的密码/密保/豁免标签保持原值，重新加载后可恢复。`/api/settings` 的和谐字段校验仍留在核心设置路由。
   - `screen-lock` (`plugins/screen-lock/`)：可选锁屏。启动时由 `window.IceDayScreenLock.init()` 读取 `/api/screen-lock/status`、在顶栏插入 `#screenLockTopBtn`，并在 `#setScreenLockSlot` 挂载设置卡片；任何状态下 `locked` 为真都会显示全屏 `#screenLockLayer`（未设密码时点击即可解锁，设置密码后需校验 PIN）（z-index 20000，覆盖 app / reader / 通用弹窗 / busy overlay，并把其它 body 子节点设为 inert）。数字密码为 4–12 位，后端用 scrypt 加盐哈希保存在 `data/screen-lock.json`（不下发 bootstrap）；无操作自动锁屏按 pointer/keyboard/wheel/touch 活动计时。接口 `/api/screen-lock/status|lock|verify|password|settings` 全由插件提供，停用即 404。
+- **免责声明确认**：`src/plugin-disclaimer.js` 是三语（中文 / 日本語 / English）正文与版本唯一来源，正文同源写入两个抓取插件目录的 `Disclaimer-ZH/JA/EN.txt`；同意记录存 `data/plugin-consent.json`（按插件 id 记 `{version, lang, acceptedAt}`，不写入 `plugin-state.json`）。`pluginManager.install()` 与 `setEnabled(id, true)` 对未同意的受管插件返回 403 `DISCLAIMER_REQUIRED`，已加载（enabled）的旧用户放行，`uninstall()` 清除记录；前端 `public/js/plugin-disclaimer.js` 弹窗要求当前语言滚动到底才能确认。
 - 插件的快捷键动作：`hotkeyHarmonyToggle`（默认 `Ctrl+Shift+KeyH`）与 `hotkeyScreenLock`（默认 `Ctrl+Shift+KeyL`）加入 `HOTKEY_ACTIONS`；`hotkeyActionVisible()` 只在对应插件已加载时显示这两行。全局 keydown 保持 `typing`/`hotkeyCapture` 守卫：和谐模式在主界面与阅读器内可用且有弹窗时不抢键；立即锁屏在阅读器、弹窗和输入中也可用，但录入快捷键时不触发。两项都支持录入、恢复默认、清除和冲突清理。
-- 设置 → 插件包管理列出已安装插件，每行「加载」复选框（切换后自动刷新页面）与「删除插件」按钮；删除会递归移除插件目录、同名 zip 与状态记录，并按实际删掉的目录与 zip 字节数在响应里返回 `freedBytes`（`src/util.js#pathBytes` 统计，删除失败不计入），前端删除成功后提示释放了多少空间，保留约 2 秒再刷新页面。在线安装支持 `JMComic-Tag-Skill`、`harmony-mode` 与 `screen-lock`（插件包地址分别为 `plugins/JMComic-Tag-Skill.zip`、`plugins/harmony-mode.zip`、`plugins/screen-lock.zip`），删除后可重新安装。
+- 设置 → 插件包管理列出已安装插件，每行「加载」复选框（切换后自动刷新页面）与「删除插件」按钮；删除会递归移除插件目录、同名 zip 与状态记录，并按实际删掉的目录与 zip 字节数在响应里返回 `freedBytes`（`src/util.js#pathBytes` 统计，删除失败不计入），前端删除成功后提示释放了多少空间，保留约 2 秒再刷新页面。在线安装支持 `JMComic-Tag-Skill`、`Ehentai-Tag`、`harmony-mode` 与 `screen-lock`（插件包地址分别为 `plugins/<id>.zip`），删除后可重新安装。
 - 单部抓取与批量/自动抓取接口都已由 `JMComic-Tag-Skill` 插件后端接管；`fetch-metadata` 和批量接口在插件禁用/卸载后返回 404，核心不再保留兜底实现。和谐校验接口同理，由 `harmony-mode` 插件接管；锁屏接口同理，由 `screen-lock` 插件接管。
 
 ---
@@ -651,15 +654,29 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | POST | `/api/metadata/clipboard` | 见 `importFromClipboard()` | 读剪贴板 HTML，识别作品并写回 |
 | POST | `/api/metadata/import` | `id, html` | 粘贴页面 HTML 离线导入到指定作品 |
 
+### 7.10 插件包、缓存与关于信息
+
+| 方法 | 路径 | 主要参数 | 返回 / 副作用 |
+| --- | --- | --- | --- |
+| GET | `/api/plugins` | — | 插件列表与安装/启用状态 |
+| GET | `/api/plugins/disclaimer` | — | 三语免责声明正文、版本与受管插件 id（`src/plugin-disclaimer.js`） |
+| POST | `/api/plugins/:id/consent` | `lang`（zh/ja/en） | 写入同意记录到 `data/plugin-consent.json`；非受管插件或非法语言返回 400 |
+| POST | `/api/plugins/:id/install` | — | 下载并安装插件包；受管抓取插件未同意返回 403 `DISCLAIMER_REQUIRED` |
+| POST | `/api/plugins/:id/toggle` | `enabled` | 加载/卸载插件；未同意的受管插件启用时返回 403 `DISCLAIMER_REQUIRED` |
+| DELETE | `/api/plugins/:id` | — | 删除插件目录、zip、状态与同意记录，返回 `freedBytes` |
+| GET | `/api/cache` | — | 返回 `{ thumbs:{count,bytes}, pages:{count,bytes}, totalBytes }`，不返回绝对路径 |
+| POST | `/api/cache/clear` | — | 清理 `data/thumbs` 与 `data/page-cache` 白名单缓存，返回 `removed/thumbsRemoved/pagesRemoved/freed` |
+| GET | `/api/about/features` | — | 读取本地 `CHANGELOG.md` 解析的版本列表 `{ items, source:'local', file, updatedAt }`；读取失败返回 500 |
+
 ---
 
 ## 8. 开发约定与已知边界
 
 ### 8.1 版本与发布
 
-- 当前 `package.json` 仍是 `0.33.0`；**只有用户明确说「升版本」时才升**。
+- 当前版本 `0.42.0`；**只有用户明确说「升版本」时才升**。
 - 日常改代码/修 bug：不改版本号、不写 CHANGELOG、不提交、不推送。
-- 升版本时统一同步 5 处版本串：`package.json`、`package-lock.json`（顶层与 `packages.""`）、`server.js` 启动日志、`public/app.js` 文件头与设置页、`README.md`；补 CHANGELOG → 跑相关专项验证 → 提交/打 tag/Release → 同步 GitHub。
+- 升版本时统一同步版本串与文档：`package.json`、`package-lock.json`（顶层与 `packages.""` 两处）、`server.js` 启动日志、`public/app.js` 文件头、`public/js/settings.js` 设置页页脚、`public/js/about.js` 的 `ABOUT_APP_VERSION`、`README.md`、`ARCHITECTURE.md` 适用版本、`CHANGELOG.md`（头部当前版本 + 新条目）；补 CHANGELOG → 跑相关专项验证 → 提交/打 tag/Release → 同步 GitHub。
 
 ### 8.2 测试纪律
 
