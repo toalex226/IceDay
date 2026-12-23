@@ -123,4 +123,29 @@ function queueThumbs(comics, urgent = false) {
   if (q.size) schedule();
 }
 
-module.exports = { THUMBS_DIR, thumbPath, hasThumb, thumbUrl, makeThumb, queueThumbs, thumbFresh, writeThumbMeta, readThumbMeta };
+/** 缩略图缓存占用统计：{ dir, count, bytes }。count 只数封面 jpg，bytes 含同目录 jpg/meta。 */
+function cacheStats() {
+  let count = 0, bytes = 0;
+  try {
+    for (const name of fs.readdirSync(THUMBS_DIR)) {
+      if (!/\.(jpg|meta)$/.test(name)) continue;
+      if (name.endsWith('.jpg')) count++;
+      try { bytes += fs.statSync(path.join(THUMBS_DIR, name)).size; } catch (_) {}
+    }
+  } catch (_) {}
+  return { dir: THUMBS_DIR, count, bytes };
+}
+
+/** 清空缩略图缓存（只删 data/thumbs 下自己的 jpg/meta，写入中的 .tmp 与其他文件保留）。返回实际删除文件数。 */
+function clearCache() {
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(THUMBS_DIR)) {
+      if (!/\.(jpg|meta)$/.test(name)) continue;
+      try { fs.unlinkSync(path.join(THUMBS_DIR, name)); removed++; } catch (_) {}
+    }
+  } catch (_) {}
+  return removed;
+}
+
+module.exports = { THUMBS_DIR, thumbPath, hasThumb, thumbUrl, makeThumb, queueThumbs, thumbFresh, writeThumbMeta, readThumbMeta, cacheStats, clearCache };

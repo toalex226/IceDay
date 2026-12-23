@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isImage, naturalCompare, idFrom, uniq, normalizePath, isAppDir, isUnder } = require('./util');
+const { toSimplified } = require('./zh-convert');
 
 const APP_ROOT = path.join(__dirname, '..');
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
@@ -81,6 +82,22 @@ const TRANSLATION_NOISE_RE = /汉化|漢化|翻译|翻譯|翻訳|中文|官中|�
 const BATCH_NOISE_RE = /^(?:c\d{2,3}[a-z]?|comic\s*1(?:☆\d*)?|例大祭\d*|紅楼夢\d*|红楼梦\d*|とらまつり\d*|サンクリ\d*|コミティア\d*|m3(?:[-−]?\d+)?|砲雷撃戦!?\d*)$/i;
 /** 分级 / 版本 / 类型噪音：R18、DL版、オリジナル、同人誌、全彩… 整段或独立词忽略。 */
 const META_NOISE_RE = /^(?:r-?18g?|r18\+?|18\+?|18禁|成年(?:向け)?|無修正|无修正|dl版|dl|デジタル版|オリジナル|原创|原創|同人誌|同人志|同人|単行本|单行本|新装版|完結|完结|連載(?:中)?|连载(?:中)?|全彩|フルカラー(?:版)?|カラー|モノクロ|白黒|無碼|无码|有碼|有码|高清|官中|中文|中国翻訳|中文翻訳|中國翻訳|漢化|汉化|中字|字幕)$/i;
+/** 刊物期号信息：标题括号里的「(COMIC X-EROS #37)」「(2024年3月号)」「(Vol.12)」等属于作品名的一部分（用户约定）。 */
+const ISSUE_INFO_RE = /#\s*\d+|vol\.?\s*\d+|no\.?\s*\d+|第\s*\d+\s*[号期]|\d{4}\s*年(?:\s*\d{1,2}\s*月)?|\d{1,2}\s*月号|(?:comic|コミック|アンソロジー|magazine|anthology)[^()（）\n]*\d/i;
+
+/** 是否只是刊物期号 / 日期信息（用于识别「作品名(杂志 #期号)」整段是作品名，不当作者段也不剥掉）。 */
+function isIssueInfo(s) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim();
+  return !!t && ISSUE_INFO_RE.test(t);
+}
+
+/** 显示名残留括号检查：允许「作品名(刊物期号)」这一种括号，其余括号都视为没清理干净。 */
+function hasResidualBrackets(text) {
+  const s = String(text || '');
+  if (/[\[\]【】{}〔〕]/.test(s)) return true;
+  const rest = s.replace(/[（(]([^()（）]*)[)）]/g, (m, inner) => (isIssueInfo(inner) ? '' : m));
+  return /[\[\]【】()（）{}〔〕]/.test(rest);
+}
 
 const OPEN_BRACKETS = new Set(['[', '【', '(', '（', '{', '〔']);
 const CLOSE_BRACKETS = new Set([']', '】', ')', '）', '}', '〕']);
@@ -94,35 +111,46 @@ function nameKey(s) {
 }
 
 /**
- * 把名字切成顶层段：括号块（支持嵌套与错配闭合，如 [1787 (作者)]、【中国翻訳]）与括号外文本。
+ * 把名字切成顶层段：括号块（支持嵌套与错配闭合，如 [1787 (作者)]、【中国翻訳]、[A (B]）与括号外文本。
+ * 用开括号栈处理：关闭符优先与栈顶配对；若只与外层配对（内层漏闭，如「[ドラムス元老院 (ドラムス]」），
+ * 则连同未闭合内层一起收掉该外层块，避免后续作品名被整串吞进块里；找不到配对开括号时同样收掉当前块
+ * （错配闭合，如「【中国翻訳]」）。
  */
 function splitNameSegments(raw) {
   const s = String(raw || '');
   const segs = [];
   let text = '';
-  let start = -1, depth = 0;
+  let start = -1;
+  let stack = [];
+  const PAIR = { ']': '[', '】': '【', ')': '(', '）': '（', '}': '{', '〕': '〔' };
+  const closeAt = i => {
+    segs.push({ type: 'block', text: s.slice(start + 1, i), raw: s.slice(start, i + 1) });
+    start = -1; text = ''; stack = [];
+  };
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (!depth) {
+    if (!stack.length) {
       if (OPEN_BRACKETS.has(ch)) {
         if (text.trim()) segs.push({ type: 'text', text });
         text = '';
-        start = i; depth = 1;
+        start = i; stack = [ch];
       } else {
         text += ch;
       }
       continue;
     }
-    if (OPEN_BRACKETS.has(ch)) { depth++; continue; }
+    if (OPEN_BRACKETS.has(ch)) { stack.push(ch); continue; }
     if (CLOSE_BRACKETS.has(ch)) {
-      depth--;
-      if (!depth) {
-        segs.push({ type: 'block', text: s.slice(start + 1, i), raw: s.slice(start, i + 1) });
-        start = -1; text = '';
+      if (stack[stack.length - 1] === PAIR[ch]) {
+        stack.pop();
+        if (!stack.length) closeAt(i);
+        continue;
       }
+      closeAt(i);
+      continue;
     }
   }
-  if (depth > 0 && start >= 0) {
+  if (stack.length && start >= 0) {
     segs.push({ type: 'block', text: s.slice(start + 1), raw: s.slice(start) });
   } else if (text.trim()) {
     segs.push({ type: 'text', text });
@@ -146,12 +174,17 @@ function escapeRe(s) {
   return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** 名字比较键（简繁归一版）：只用于匹配，不改写展示值（如 大槍葦人=大枪苇人、鬱村=郁村）。 */
+function simNameKey(s) {
+  return toSimplified(nameKey(s));
+}
+
 /** 作者名归一化后的键：支持数组与「A、B」写法，过短碎片丢弃。 */
 function authorKeys(authors) {
   const out = [];
   for (const a of Array.isArray(authors) ? authors : []) {
     for (const part of String(a || '').split(/[、,，]/)) {
-      const k = nameKey(part);
+      const k = simNameKey(part);
       if (k.length >= 2) out.push(k);
     }
   }
@@ -160,7 +193,7 @@ function authorKeys(authors) {
 
 /** 段落与抓取到的作者比对：完全相等，或（较长名字时）互相包含。 */
 function textMatchesAuthor(text, keys) {
-  const k = nameKey(text);
+  const k = simNameKey(text);
   if (!k) return false;
   for (const ak of keys) {
     if (k === ak) return true;
@@ -242,6 +275,11 @@ function pickTitleFromName(raw, code, opts = {}) {
   for (const seg of segs) {
     if (seg.type === 'text') {
       const t = cleanPlainPart(seg.text, c);
+      // 括号外的整段文本若正好等于作者名（如「NovemberRain 【警告】作品名」），它是作者不是作品名。
+      if (t && aKeys.length && aKeys.includes(simNameKey(t))) {
+        authorMatched = true;
+        continue;
+      }
       // 整段只剩数字（如括号后紧贴的「9519」编号）不算标题；标题里的「2」「2015」是词元，不受影响。
       if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t)) plain.push(t);
       continue;
@@ -249,12 +287,23 @@ function pickTitleFromName(raw, code, opts = {}) {
     const content = String(seg.text || '').replace(/\s+/g, ' ').trim();
     if (!content || /^\d+$/.test(content) || isNoiseSegment(content)) continue;
     const inners = blockInnerTexts(content);
-    if (inners.length && inners.every(x => isNoiseSegment(x))) continue;
-    if (aKeys.length && (textMatchesAuthor(content, aKeys) || inners.some(x => textMatchesAuthor(x, aKeys)))) {
+    // 「社团 (作者)」段里外层社团名与内层作者名任一命中作者都算作者段；
+    // 外层命中用「括号前文本」比对，避免「鬱村(鬱)」这种外简内异写法（郁村 vs 鬱村）漏判。
+    const outerText = content.split(/[（(]/)[0].trim();
+    if (aKeys.length && (textMatchesAuthor(content, aKeys) || (outerText.length >= 2 && textMatchesAuthor(outerText, aKeys))
+      || inners.some(x => textMatchesAuthor(x, aKeys)))) {
       authorMatched = true;
       continue;
     }
     if (inners.length) {
+      // 「作品名(刊物期号)」结构：如「[ヨゴレタカノジョ(COMIC X-EROS #37)]」，
+      // 刊物期号属于作品名的一部分，整段（连同期号括号）作为标题候选，不是「社团 (作者)」作者段。
+      if (inners.some(x => isIssueInfo(x)) && !inners.some(x => isNoiseSegment(x))) {
+        const t = cleanBlockPart(content, c);
+        if (t && t.length >= 2 && !isNoiseSegment(t)) blockTitles.push(stripLeadingIndexNumber(t));
+        continue;
+      }
+      if (inners.every(x => isNoiseSegment(x))) continue;
       // 「社团 (作者)」结构：有作者名时已精确命中；没有作者名时先按作者块降权。
       authorLike.push(cleanBlockPart(content, c));
       continue;
@@ -437,6 +486,17 @@ function dirHasPages(dir) {
 }
 
 /**
+ * 子文件夹名看起来是「一话 / 一卷」而不是独立作品（第01话、第1話、ch01、ep01、part 1…）。
+ * 作品目录下全是这种子目录时，应按「一部作品的分话」交给 collectPages 生成 chapters，
+ * 不能把每个分话文件夹都当成独立作品（否则扫描/抓取会按分话逐个去搜元数据）。
+ */
+function isChapterFolderName(name) {
+  const s = String(name || '').trim();
+  if (!s) return false;
+  return /^(?:第\s*[0-9０-９零一二三四五六七八九十百千]+\s*[话話集章回卷]|ch(?:apter)?[\s._-]*\d+|ep(?:isode)?[\s._-]*\d+|part[\s._-]*\d+)$/i.test(s);
+}
+
+/**
  * One level of sub folders under root; folders containing images count as a comic.
  * opts.scanIndex：传入后，签名未变且已有记录的目录直接复用上次的页数据，跳过 collectPages。
  *
@@ -515,7 +575,8 @@ function scanRoot(root, opts = {}) {
     } catch (_) { subNames = []; }
 
     // 大文件夹 + 多个含图片的小文件夹 = 合集容器：小文件夹各自成作品，大文件夹做合集名。
-    if (subNames.length >= 2) {
+    // 例外：子文件夹全是「第01话 / ch01 / ep01」这类分话命名时，是同一部作品的分话，不是多部作品。
+    if (subNames.length >= 2 && !subNames.every(isChapterFolderName)) {
       const workSubs = subNames.filter(sub => {
         const subFull = path.join(full, sub);
         return !isReservedAppPath(subFull) && dirHasPages(subFull);
@@ -641,4 +702,4 @@ function repairTitle(title, folderName) {
   return out;
 }
 
-module.exports = { parseFolderName, pickTitleFromName, repairTitle, stripLeadingIndexNumber, collectPages, collectPagesAsync, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, splitNameSegments, isNoiseSegment };
+module.exports = { parseFolderName, pickTitleFromName, repairTitle, stripLeadingIndexNumber, collectPages, collectPagesAsync, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, simNameKey, splitNameSegments, isNoiseSegment, isIssueInfo, hasResidualBrackets, isChapterFolderName };

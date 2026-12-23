@@ -47,6 +47,12 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     return sendJson(res, 200, { shelfTags: store.shelfTags });
   }
 
+  // 左栏「我的标签」拖动排序：保存芯片键顺序，新增/删除的标签在渲染时自然补到末尾或忽略。
+  if (p === '/api/tag-order' && method === 'POST') {
+    if (!store.setTagOrder(body.order)) return sendJson(res, 400, { error: '标签顺序无效' });
+    return sendJson(res, 200, { tagOrder: store.data.tagOrder || [] });
+  }
+
   // 左栏快捷标签：从详情页长按拖来，记住字段，点击按对应字段筛出所有作品。
   if (p === '/api/pin-tags' && method === 'POST') {
     const tag = String(body.tag || '').trim();

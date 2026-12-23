@@ -22,6 +22,50 @@ function inFailedDir(p) {
   return !!p && isUnder(p, FAILED_DIR);
 }
 
+/** 仅当所属书库根可访问、而作品文件夹已不在时才算缺失；外置盘/根离线一律不认（避免误清）。 */
+function isMissingFolder(c) {
+  if (!c || !c.path || !c.folderRoot) return false;
+  try {
+    if (!fs.existsSync(c.folderRoot) || !fs.statSync(c.folderRoot).isDirectory()) return false;
+    return !fs.existsSync(c.path);
+  } catch (_) { return false; }
+}
+
+/** 失败库可见口径：未失联且目录仍在（三处统一，保证徽标/列表/名单一致）。 */
+function failedVisible(c) {
+  return !!c && c.inFailed && !c.lost && !isMissingFolder(c);
+}
+
+/** 该作品是否带有需要保留的用户数据（收藏/书评/进度/阅读记录/书签/收藏夹归属）。 */
+function hasUserData(c) {
+  if (!c) return false;
+  if (c.favorite || c.progress || c.lastRead || c.collectionId) return true;
+  if ((c.reviews || []).length) return true;
+  const id = String(c.id);
+  return (store.bookmarks || []).some(b => String(b && b.comicId) === id);
+}
+
+/** 启动/刷新自愈：目录已不存在、却挂在失败库里的记录按用户数据分流。
+ *  无用户数据 → 直接移除记录；有用户数据 → 清失败标记并转失联保留（设置页可处理）。
+ *  返回 { removed, lost }；目录仍存在的正常失败件不动。 */
+function pruneMissing() {
+  const removeIds = new Set();
+  let lost = 0;
+  for (const c of store.comics) {
+    if (!c || !c.inFailed || c.lost) continue;
+    if (!isMissingFolder(c)) continue;
+    const keep = hasUserData(c);
+    clearFailedFlag(c);
+    if (keep) { c.lost = true; c.lostAt = nowISO(); lost++; }
+    else removeIds.add(c.id);
+  }
+  if (!removeIds.size && !lost) return { removed: 0, lost: 0 };
+  if (removeIds.size) store.data.comics = store.comics.filter(c => !removeIds.has(c.id));
+  store.save();
+  writeFailureList();
+  return { removed: removeIds.size, lost };
+}
+
 /**
  * 旧版本把失败件物理移进了 failed/。这里把它们搬回原书库原位置，
  * 但保留 inFailed 标记——它们仍归在左栏「抓取失败库」里，只是文件回到原处。
@@ -56,6 +100,8 @@ function ensureFolder() {
   store.data.folders = store.data.folders.filter(f => !f.isFailed);
   if (store.data.folders.length !== before) store.save();
   relocateLegacyFailed();
+  // 目录已被外部删除的失败件不再挂在失败库（无数据移除、有数据转失联）。
+  try { pruneMissing(); } catch (e) { console.error('清理失效失败件出错', e.message); }
   // 启动即保证名单文件存在（用户删掉后重启也会重建）。
   writeFailureList();
 }
@@ -63,7 +109,7 @@ function ensureFolder() {
 /** 生成人类可读的失败名单（每次失败/还原后重写，始终反映当前失败库）。 */
 function writeFailureList() {
   fs.mkdirSync(path.dirname(LIST_FILE), { recursive: true });
-  const items = store.comics.filter(c => c.inFailed && !c.lost);
+  const items = store.comics.filter(failedVisible);
   const lines = [
     'IceDay 批量抓取失败名单',
     '========================',
@@ -75,7 +121,7 @@ function writeFailureList() {
   items.forEach((c, i) => {
     lines.push(`${i + 1}. ${c.title || c.folderName || '(未命名)'}`);
     lines.push('   禁漫号  ：' + (c.code || '—'));
-    lines.push('   失败原因：' + (c.failedReason || '未知'));
+    lines.push('   失败原因：' + userFailReason(c.failedReason));
     lines.push('   失败时间：' + (c.failedAt || '—'));
     lines.push('   所在位置：' + (c.path || '—'));
     lines.push('   文件夹  ：' + (c.folderName || path.basename(c.path || '') || '—'));
@@ -96,7 +142,7 @@ function markFailed(ids, reason, opts = {}) {
       // 用户主动移出失败库并忽略的作品，不再被批量抓取/启动自愈自动标回。
       if (c.failedDismissed) continue;
       c.inFailed = true;
-      c.failedReason = String(reason || '抓取失败');
+      c.failedReason = userFailReason(reason);
       c.failedAt = nowISO();
       c.failedOriginalPath = c.path || '';
       c.failedOriginalRoot = c.folderRoot || path.dirname(c.path || '');
@@ -124,6 +170,7 @@ function clearFailedFlag(comic) {
 function isUnfetchedLocal(comic) {
   // failedDismissed：用户手动「移出失败栏」的作品，视为已处理，不再自动标回失败库。
   if (!comic || comic.isBundle || comic.lost || comic.inDuplicates || comic.inFailed || comic.inBundleId || comic.failedDismissed) return false;
+  if (isMissingFolder(comic)) return false; // 目录已不在（且书库根可读）：不该当失败件归进失败库
   if (String(comic.metaSource || 'local') !== 'local' || comic.metaFetchedAt) return false;
   for (const k of ['tags', 'authors', 'characters', 'works']) {
     if (Array.isArray(comic[k]) && comic[k].length) return false;
@@ -131,14 +178,27 @@ function isUnfetchedLocal(comic) {
   return true;
 }
 
+/** 失败原因统一对用户显示短句（幂等）：
+ *  无禁漫号 → 没有禁漫号，未抓取作品；网络/站点类（超时、拒绝、403/429/5xx、Cloudflare、熔断跳过）→ 网络错误；
+ *  其余抓取失败（站点没这部作品、页面异常、登录失败、空值）→ 未抓取到作品，可能需要登录。 */
+function userFailReason(reason) {
+  const s = String(reason || '').trim();
+  if (!s) return '未抓取到作品，可能需要登录';
+  if (/没有禁漫号|缺少禁漫号|无禁漫号|无编号/.test(s)) return '没有禁漫号，未抓取作品';
+  if (/网络|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|fetch failed|请求超时|超时|不可达|没拿到成品页|HTTP\s*403|HTTP\s*429|HTTP\s*5\d\d|Cloudflare|验证|被拦截|熔断|跳过抓取|未进行抓取|未再联网/i.test(s)) return '网络错误';
+  return '未抓取到作品，可能需要登录';
+}
+
 function unfetchedReason(comic, opts = {}) {
   const note = String(comic.ehNote || '').trim();
   const tail = note ? `（${note}）` : '';
-  if (opts.legacy) return '未抓取：历史入库时没有获取到元数据' + tail;
-  if (opts.onlineDisabled) return '未抓取：本次联网已熔断，未进行抓取' + tail;
-  if (!opts.onlineAllowed) return '未抓取：在线抓取未开启，未获取元数据' + tail;
-  if (!String(comic.code || '').trim()) return '未抓取：没有禁漫号，无法按禁漫号抓取' + tail;
-  return '抓取失败：没有获取到作品元数据' + tail;
+  let raw;
+  if (opts.legacy) raw = '未抓取：历史入库时没有获取到元数据';
+  else if (opts.onlineDisabled) raw = '未抓取：本次联网已熔断，未进行抓取';
+  else if (!opts.onlineAllowed) raw = '未抓取：在线抓取未开启，未获取元数据';
+  else if (!String(comic.code || '').trim()) raw = '未抓取：没有禁漫号，无法按禁漫号抓取';
+  else raw = '抓取失败：没有获取到作品元数据';
+  return userFailReason(raw + tail);
 }
 
 /**
@@ -215,11 +275,11 @@ function restoreFailed(ids, opts = {}) {
 function listFailed() {
   // 已移入回收站的作品（lost + recycledPath）不再出现在失败库：
   // 旧逻辑只认 inFailed，导致这类作品一处挂在两地，且文件夹已移走、封面读不到 → 空白页。
-  const items = store.comics.filter(c => c.inFailed && !c.lost).map(c => ({
+  const items = store.comics.filter(failedVisible).map(c => ({
     id: c.id, title: c.title || c.folderName || '', code: c.code || '', folderName: c.folderName || '',
     path: c.path || '', folderRoot: c.folderRoot || '', pageCount: c.pageCount || 0,
     coverUrl: c.cover ? '/thumb?id=' + encodeURIComponent(c.id) : '',
-    reason: c.failedReason || '抓取失败', failedAt: c.failedAt || '',
+    reason: userFailReason(c.failedReason), failedAt: c.failedAt || '',
     originalPath: c.failedOriginalPath || ''
   }));
   items.sort((a, b) => String(b.failedAt).localeCompare(String(a.failedAt)));
@@ -227,7 +287,7 @@ function listFailed() {
 }
 
 function failedStatus() {
-  return { count: store.comics.filter(c => c.inFailed && !c.lost).length, listFile: LIST_FILE };
+  return { count: store.comics.filter(failedVisible).length, listFile: LIST_FILE };
 }
 
-module.exports = { FAILED_DIR, LIST_FILE, FOLDER_NAME, inFailedDir, ensureFolder, writeFailureList, markFailed, clearFailedFlag, markUnfetched, markLegacyUnfetched, restoreFailed, listFailed, failedStatus };
+module.exports = { FAILED_DIR, LIST_FILE, FOLDER_NAME, inFailedDir, ensureFolder, writeFailureList, markFailed, clearFailedFlag, markUnfetched, markLegacyUnfetched, restoreFailed, listFailed, failedStatus, isMissingFolder, pruneMissing, userFailReason };

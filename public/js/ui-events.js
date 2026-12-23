@@ -37,6 +37,49 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 document.addEventListener('wheel', e => {
   if ((e.ctrlKey || e.metaKey) && reader) e.preventDefault();
 }, { passive: false, capture: true });
+/** 刷新完成汇总弹窗：大字显示成功入库/失败数量，明细非零才列；等用户关掉后返回。 */
+async function showRefreshSummaryModal(r) {
+  const a = r.archives || {};
+  const unfetched = r.unfetched || 0;
+  const scanOk = Math.max(0, (r.added || 0) - unfetched);
+  const archOk = a.ok || 0, archFail = a.failed || 0;
+  const okCount = scanOk + archOk;
+  const failCount = unfetched + archFail;
+  const details = [];
+  if (archOk) details.push(`压缩包入库 ${archOk} 部`);
+  if (archFail) details.push(`压缩包抓取失败 ${archFail} 部`);
+  if (a.duplicate) details.push(`压缩包重复跳过 ${a.duplicate} 部`);
+  if (a.nocode) details.push(`压缩包无禁漫号跳过 ${a.nocode} 部`);
+  if (a.error) details.push(`压缩包解压失败 ${a.error} 部`);
+  if (scanOk) details.push(`扫描新增 ${scanOk} 部`);
+  if (unfetched) details.push(`扫描未抓取入失败库 ${unfetched} 部`);
+  if (r.updated) details.push(`更新 ${r.updated} 部`);
+  if (r.restored) details.push(`恢复 ${r.restored} 部`);
+  if (r.lost) details.push(`失联 ${r.lost} 部`);
+  if (r.cached) details.push(`未变化略过 ${r.cached} 部`);
+  const ab = r.autoBundles || {};
+  const bundleN = (ab.created || 0) + (ab.migrated || 0) + (ab.updated || 0);
+  if (bundleN) details.push(`自动合集 ${bundleN} 个`);
+  if (ab.dissolved) details.push(`解散失效自动合集 ${ab.dissolved} 个`);
+  if (r.errors?.length) details.push(`书库扫描失败 ${r.errors.length} 个`);
+  const none = okCount === 0 && failCount === 0;
+  const body = `<div class="refresh-summary">
+    ${none ? '<div class="rs-empty">书库已是最新，没有新增或失败作品</div>' : `
+    <div class="rs-cols">
+      <div class="rs-col ok"><span class="rs-label">成功入库</span><b class="rs-num">${okCount} 部</b></div>
+      <div class="rs-col bad"><span class="rs-label">失败</span><b class="rs-num">${failCount} 部</b></div>
+    </div>
+    ${failCount > 0 ? '<div class="rs-note">失败作品已移入抓取失败库</div>' : ''}`}
+    ${details.length ? `<div class="rs-details">${details.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
+  </div>`;
+  await new Promise(resolve => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; pendingConfirm = null; closeModal(); resolve(); };
+    modal('刷新完成', body, '<span class="spacer"></span><button class="btn primary" id="refreshDoneBtn">知道了</button>', true);
+    pendingConfirm = finish;
+    const b = $('#refreshDoneBtn'); if (b) b.onclick = finish;
+  });
+}
 document.addEventListener('click', async e => {
   const t = e.target;
   // 点按钮/标签时清掉可能残留的文字选区，避免按钮文字留下灰底“被选中”的样子
@@ -79,7 +122,8 @@ document.addEventListener('click', async e => {
   if (btn.id === 'harmonyClearPass') return clearHarmonyPassword();
   if (btn.id === 'detailEditToggle') return toggleDetailEdit();
   if (btn.id === 'detailEditSave') return saveDetailEdit();
-  if (btn.id === 'detailPickAll') return togglePickAll();
+  if (btn.id === 'detailPickAll') return selectAllPicks();
+  if (btn.id === 'detailPickNone') return clearDetailPicks();
   if (btn.id === 'detailPickDelete') return deletePickedTags();
   if (d.picktag) return toggleDetailPick(d.pickfield, d.picktag);
   if (btn.id === 'detailEditCancel') return cancelDetailEdit();
@@ -165,7 +209,7 @@ document.addEventListener('click', async e => {
         const r = await api('/api/settings', { method: 'POST', body: { bookmarkLayout: d.bmlayout } });
         state.boot.settings = r.settings;
       } catch (e) { toast('保存排布失败：' + e.message); return; }
-      state.page = 1; // 两种布局每页容量不同，切回第 1 页避免空页
+      state.page = 1; // 切换排布后回到第 1 页，避免停在较深页码看不清当前布局
     }
     return render();
   }
@@ -232,6 +276,7 @@ document.addEventListener('click', async e => {
   if (d.fwddel) return deleteForwardItem(d.fwddel);
   if (btn.id === 'bundleSelected') return bundleFromSelection();
   if (btn.id === 'bundlePick') return startBundlePlay(state.detail);
+  if (d.bundlefromstart) return startBundlePlay(state.detail, 0);
   if (btn.id === 'bundleSelect') return openBundleEpisodePicker(state.detail);
   if (btn.id === 'bundleEdit') return openBundleEditor(state.detail?.id);
   if (btn.id === 'bundleDissolve') return dissolveCurrentBundle();
@@ -273,7 +318,12 @@ document.addEventListener('click', async e => {
   }
   if (d.chapter !== undefined) return openReader(state.detail.id, Number(d.chapter)).catch(x => toast(x.message));
   if (d.fav) return toggleFavorite(d.fav, e);
-  if (d.delreview) { await api(`/api/comics/${state.detail.id}/review/${d.delreview}`, { method: 'DELETE' }); state.reviewEditing = ''; return render(); }
+  if (d.delreview) {
+    await api(`/api/comics/${state.detail.id}/review/${d.delreview}`, { method: 'DELETE' });
+    state.reviewEditing = '';
+    await render();
+    return toast('删除成功：书评已删除');
+  }
   // 合集标签编辑：同步到合集内每一部分册（有旧值的改/删，没有的补上）。
   if (d.bundledel || d.bundleedit) {
     const kind = d.delkind || 'tags';
@@ -307,18 +357,22 @@ document.addEventListener('click', async e => {
     }
     const cur = (state.detail[kind] || []).filter(x => x !== d.deltag);
     await api(`/api/comics/${state.detail.id}/meta`, { method: 'POST', body: { [kind]: cur } });
-    await refreshBootMeta(); await render(); toast('已删除「' + d.deltag + '」');
+    await refreshBootMeta(); await render(); toast('删除成功：已删除「' + d.deltag + '」');
     return;
   }
   if (d.searchtag) return go('tag', { tag: d.searchtag, tagField: d.kind || 'tags' });
   if (d.unpin) {
     await api('/api/pin-tags?tag=' + encodeURIComponent(d.unpin) + '&field=' + encodeURIComponent(d.unpinf || ''), { method: 'DELETE' });
-    state.boot.pinTags = (await api('/api/bootstrap')).pinTags || []; return render();
+    state.boot.pinTags = (await api('/api/bootstrap')).pinTags || [];
+    await render();
+    return toast('删除成功：已移除快捷入口「' + d.unpin + '」');
   }
   if (d.tag && !d.del) return go('tag', { tag: d.tag, tagField: d.tagfield || 'shelfTags' });
   if (d.del) {
     await api('/api/shelf-tags?tag=' + encodeURIComponent(d.del), { method: 'DELETE' });
-    state.boot.shelfTags = (await api('/api/bootstrap')).shelfTags; return render();
+    state.boot.shelfTags = (await api('/api/bootstrap')).shelfTags;
+    await render();
+    return toast('删除成功：已删除标签「' + d.del + '」');
   }
   if (d.gotopage) return gotoPage(d.gotopage);
   if (btn.id === 'pageJumpBtn') return jumpToPage($('#pageJump').value);
@@ -369,6 +423,11 @@ document.addEventListener('click', async e => {
     const id = d.plugininstall;
     const msg = $('#extraPluginMsg');
     btn.disabled = true;
+    // 联网抓取插件下载前先阅读并确认免责声明；取消或读取失败时不发起下载。
+    if (typeof ensurePluginDisclaimer === 'function' && !(await ensurePluginDisclaimer(id))) {
+      btn.disabled = false;
+      return;
+    }
     if (msg) msg.textContent = '正在下载插件包…';
     try {
       const r = await api('/api/plugins/' + encodeURIComponent(id) + '/install', { method: 'POST', body: {} });
@@ -564,36 +623,20 @@ document.addEventListener('click', async e => {
     if (label) label.textContent = '刷新中…';
     try {
       state.randomRefresh = true;
-      const r = await withBusy(api('/api/library/refresh', { method: 'POST', body: {} }), '正在扫描书库…');
+      const token = makeCancelToken();
+      const r = await withBusy(api('/api/library/refresh', { method: 'POST', body: { cancelToken: token } }),
+        '正在扫描书库…', true, () => cancelOperation(token));
+      if (r.canceled) {
+        toast('已取消刷新，已扫到的作品已保存');
+        await bootstrap();
+        return;
+      }
       await withBusy(bootstrap(), '正在整理书库…');
-      const notes = [];
-      if (r.archives) {
-        const a = r.archives;
-        const bits = [];
-        if (a.ok) bits.push(`解压入库 ${a.ok}`);
-        if (a.failed) bits.push(`抓取失败 ${a.failed}（已解压，已入失败库，重抓成功会自动改名）`);
-        if (a.duplicate) bits.push(`已有跳过 ${a.duplicate}`);
-        if (a.nocode) bits.push(`无编号跳过 ${a.nocode}`);
-        if (a.error) bits.push(`解压失败 ${a.error}`);
-        notes.push(`压缩包 ${bits.join('、') || `${a.total} 个未处理`}`);
-      }
-      if (r.added) notes.push(`新增 ${r.added} 部${r.unfetched ? `（其中 ${r.unfetched} 部未抓取已入失败库）` : ''}`);
-      if (r.autoBundles && (r.autoBundles.created || r.autoBundles.migrated || r.autoBundles.updated)) {
-        notes.push(`自动合集 ${r.autoBundles.created + r.autoBundles.migrated + r.autoBundles.updated} 个`);
-      }
-      if (r.autoBundles && r.autoBundles.dissolved) notes.push(`解散失效自动合集 ${r.autoBundles.dissolved} 个`);
-      if (r.updated) notes.push(`更新 ${r.updated} 部`);
-      if (r.restored) notes.push(`恢复 ${r.restored} 部`);
-      if (r.lost) notes.push(`失联 ${r.lost} 部（已隐藏，可在设置页清理）`);
-      if (r.cached) notes.push(`略过未变化 ${r.cached} 部`);
-      if (r.errors?.length) {
-        notes.push(`${r.errors.length} 个书库扫描失败`);
-        console.warn('书库刷新错误', r.errors);
-      }
-      toast(notes.length ? `书库刷新：${notes.join('，')}` : '书库已是最新');
-      const missing = (state.boot?.folders || []).filter(f => !f.exists);
-      if (missing.length) { await render(); return askRemoveMissingFolders(missing); }
+      if (r.errors?.length) console.warn('书库刷新错误', r.errors);
       await render();
+      await showRefreshSummaryModal(r);
+      const missing = (state.boot?.folders || []).filter(f => !f.exists);
+      if (missing.length) return askRemoveMissingFolders(missing);
       await offerDuplicateCleanup();
     } catch (e) {
       toast('刷新失败：' + e.message);

@@ -29,6 +29,7 @@ const { applyWorksMeta } = require('../works-meta');
 const { syncAutoBundles, cleanupStaleAutoBundles } = require('../auto-bundles');
 const { markUnfetched } = require('../failed');
 const { createSession, getSession, cancelSession, releaseSession, runPipeline } = require('../import-pipeline');
+const { isCanceled, releaseToken } = require('../cancel');
 
 module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -103,6 +104,16 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
   /** 刷新书库：重新扫描已添加的根目录，发现新作品并同步已有作品的磁盘派生信息。 */
   if (p === '/api/library/refresh' && method === 'POST') {
+    const cancelId = String(body.cancelToken || '');
+    const isCanceledNow = () => isCanceled(cancelId);
+    let canceled = false;
+    // 取消时只落盘已完成的工作，跳过依赖「整轮扫完」的失联检测/自动合集清理，避免把未扫到的误标失联。
+    const finishRefresh = () => {
+      if (cancelId) releaseToken(cancelId);
+      if (changed) store.save();
+      result.canceled = canceled;
+      return sendJson(res, 200, result);
+    };
     const settings = { ...store.settings };
     // 刷新与添加同判定：在线开关 + 禁漫/Ehentai 任一插件启用；一次失控熔断本次剩余联网。
     const onlineAllowed = !!(settings.onlineMetadata
@@ -117,10 +128,12 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     // 抓到名字就用「作品名_禁漫号」入库，抓不到的归入失败库，原包按用户选择删除。
     const archiveRuns = [];
     for (const f of store.folders) {
+      if (canceled || isCanceledNow()) { canceled = true; break; }
       if (f.isDuplicates || f.isFailed) continue;
       if (!store.isFolderEnabled(f)) continue; // 停用的书库不扫描、不解压，作品记录原样保留
       const list = archive.listArchives(f.path);
       for (const a of list) {
+        if (canceled || isCanceledNow()) { canceled = true; break; }
         try {
           archiveRuns.push(await importArchive(a, f.path, settings, true, {
             onlineDisabled: !onlineAllowed || onlineDisabled,
@@ -128,6 +141,19 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
           }));
         } catch (e) { archiveRuns.push({ name: a.name, ok: false, status: 'error', reason: e.message || '解压失败' }); }
       }
+      if (canceled) break;
+    }
+    if (canceled) {
+      result.archives = archiveRuns.length ? {
+        total: archiveRuns.length,
+        ok: archiveRuns.filter(a => a.status === 'ok').length,
+        failed: archiveRuns.filter(a => a.status === 'failed').length,
+        duplicate: archiveRuns.filter(a => a.status === 'duplicate').length,
+        nocode: archiveRuns.filter(a => a.status === 'nocode').length,
+        error: archiveRuns.filter(a => a.status === 'error').length,
+        items: archiveRuns
+      } : null;
+      return finishRefresh();
     }
     if (archiveRuns.length) {
       result.archives = {
@@ -158,10 +184,15 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       if (code) keys.push('C:' + code);
       return keys;
     };
+    const isAutoBundle = c => !!(c && c.isBundle && c.autoBundleSource);
     const indexComic = c => {
       byId.set(c.id, c);
       if (c.path) byPath.set(pathKey(c.path), c);
       if (c.lost) { lostById.set(c.id, c); return; }
+      // 自动合集是扫描结构的派生记录：不参与「已是同一作品」判重。
+      // 否则同一容器从「多个小文件夹（合集）」变成「分话子目录（单部作品）」时，
+      // 新扫出的单部作品会因与旧自动合集同名被当成重复跳过，旧合集随后又被清理，作品整体消失。
+      if (isAutoBundle(c)) return;
       for (const k of keyOf(c)) {
         let arr = byKey.get(k);
         if (!arr) byKey.set(k, arr = []);
@@ -197,6 +228,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     let indexChanged = false;
 
     for (const f of store.folders) {
+      if (canceled || isCanceledNow()) { canceled = true; break; }
       if (f.isDuplicates || f.isFailed) continue; // 检视库/失败库由自身逻辑管理，不参与普通书库刷新
       if (!store.isFolderEnabled(f)) continue; // 停用的书库不扫描：既不新增作品，也不把里面的作品误标失联
       const root = f.path;
@@ -218,6 +250,12 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       if (bundles && bundles.length) scannedBundles.push(...bundles);
       const addedEntries = []; // 同一批扫描里的重复作品只收一部
       for (const e of entries) {
+        // 每 20 部让出事件循环，确保 /api/cancel 能被处理；取消立即停，不继续扫剩余作品
+        if (result.scanned % 20 === 0) {
+          if (isCanceledNow()) { canceled = true; break; }
+          await new Promise(r => setImmediate(r));
+          if (isCanceledNow()) { canceled = true; break; }
+        }
         result.scanned++;
         seenIds.add(e.id);
         seenEntries.push(e);
@@ -274,7 +312,12 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
         const comic = comicFromEntry(e);
         if (onlineAllowed && !onlineDisabled) {
           const beforePath = comic.path;
-          await enrich(comic, { settings, onBlocked, deferSave: true });
+          try {
+            await enrich(comic, { settings, onBlocked, deferSave: true, cancelToken: cancelId });
+          } catch (e) {
+            if (e && e.canceled) { canceled = true; break; } // 正在抓的这一部立刻中断，不入库、不标失败
+            throw e;
+          }
           // 禁漫抓取成功会把目录改名为「作品名_禁漫号」：同步扫描条目，后续重复/失联检测与返回值都用新路径。
           if (comic.path && comic.path !== beforePath) {
             e.path = comic.path; e.folderPath = comic.path;
@@ -291,7 +334,9 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
         store.comics.push(comic); indexComic(comic);
         addedEntries.push(e); result.added++; changed = true;
       }
+      if (canceled) break;
     }
+    if (canceled) return finishRefresh();
 
     // 自动合集：大文件夹下多个含图小文件夹，各自作为作品，大文件夹名做合集名。
     // 必须在失联检测前执行：旧版把大文件夹当单部作品的记录会原地迁成合集，避免被误标失联。
@@ -306,13 +351,18 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
     // 失联检测：本次成功扫描的书库里，库中有记录但磁盘没见到的作品 → 标记失联（保留数据，隐藏，回来可自动恢复）。
     for (const c of store.comics) {
-      if (c.isBundle || c.lost || c.inDuplicates || c.inFailed) continue;
+      if (c.isBundle || c.lost || c.inDuplicates) continue;
       const fr = String(c.folderRoot || '').toLowerCase();
       if (!fr || !successRoots.includes(fr)) continue; // 不属于本次成功扫描的库，跳过
       if (seenIds.has(c.id)) continue;
       // id 因文件夹改名/移动而变化时，按名称或禁漫号兜底认领，避免真身被误标失联
       if (seenEntries.some(e => sameWork(e, c))) continue;
       c.lost = true; c.lostAt = nowISO(); result.lost++; changed = true;
+      // 失败件目录已不存在：标失联时一并清掉失败标记，避免失败库/徽标继续挂着空壳。
+      if (c.inFailed) {
+        delete c.inFailed; delete c.failedReason; delete c.failedAt;
+        delete c.failedOriginalPath; delete c.failedOriginalRoot;
+      }
     }
 
     // 刷新时一并自愈检视库：修裂图封面、把失去正主的孤儿转正、清理已消失的失联记录。
@@ -331,6 +381,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     if (onlineDisabled) { result.onlineDisabled = true; result.blockReason = blockReason; }
     result.cached = result.unchanged; // 命中签名缓存、跳过逐页读取的作品数
     if (result.unfetched) { try { require('../failed').writeFailureList(); } catch (_) {} }
+    if (cancelId) releaseToken(cancelId);
     if (changed) store.save(); // 整批只写一次盘
     // 刷新扫描出新作品（或首次放入作品数据包）后，再按 data/works-meta.json 补一次元数据与合集。
     result.worksMeta = applyWorksMeta(store);

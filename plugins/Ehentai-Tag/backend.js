@@ -18,7 +18,7 @@ const { japaneseTitleOf } = require('../../src/title-jpn');
 const { toSimplified } = require('../../src/zh-convert');
 const { tagKey } = require('../../src/tag-normalize');
 const { nowISO } = require('../../src/util');
-const { parseFolderName } = require('../../src/scanner');
+const { parseFolderName, collectPages, isChapterFolderName } = require('../../src/scanner');
 const { clearFailedFlag, writeFailureList } = require('../../src/failed');
 
 const API_URL = process.env.ICEDAY_EH_API_BASE || 'https://api.e-hentai.org/api.php';
@@ -285,10 +285,71 @@ function localNamesOf(comic) {
   const add = v => { const s = String(v || '').trim(); if (s && !names.includes(s)) names.push(s); };
   add(comic.title);
   add(comic.folderName);
+  add(comic.altTitle);
   if (comic.folderName) {
     try { add(parseFolderName(comic.folderName).title); } catch (_) {}
   }
   return names;
+}
+
+/** 候选的「标题键」（英文名 / 日文名各自归一），用来和本地作品名做 1:1 精确比对。 */
+function candidateTitleKeys(c) {
+  const out = [];
+  for (const v of [c && c.title, c && c.title_jpn]) {
+    const k = normTitle(v);
+    if (k && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+/** 候选作品名是否与本地作品名完全同名（归一化后相等，不用模糊/包含关系）。 */
+function isSameTitleCandidate(c, localKeys) {
+  return candidateTitleKeys(c).some(k => localKeys.has(k));
+}
+
+/** 结构上不该再拿去 Ehentai 搜索的作品（返回原因；空串表示可以搜）。 */
+function structuralSkipReason(comic) {
+  if (!comic) return '作品不存在';
+  const names = [comic.title, comic.folderName].map(x => String(x || '').trim()).filter(Boolean);
+  if (names.length && names.every(isChapterFolderName)) return '是作品的分话目录，只按所属作品搜一次';
+  if (comic.inBundleId) return '是合集里的分册，不单独搜';
+  const p = String(comic.path || '');
+  // 自身带禁漫号（record.code / 文件夹名 / 路径末级目录）：这是禁漫作品，禁漫没抓到也只能按禁漫逻辑处理，
+  // 不能转去 Ehentai 按名字碰运气（如「美丽新世界（全）_1114754」本身就是按禁漫号入库的）。
+  let ownCode = String(comic.code || '').trim();
+  if (!ownCode) {
+    const candidates = [comic.folderName, p ? path.basename(p) : ''].filter(Boolean);
+    for (const n of candidates) {
+      try {
+        const c = String(parseFolderName(n).code || '').trim();
+        if (c) { ownCode = c; break; }
+      } catch (_) {}
+    }
+  }
+  if (ownCode) return `自带禁漫号（${ownCode}），按禁漫逻辑处理，不搜 Ehentai`;
+  if (p) {
+    const parent = path.basename(path.dirname(p));
+    let parentCode = '';
+    try { parentCode = parent ? String(parseFolderName(parent).code || '') : ''; } catch (_) {}
+    if (parentCode) return `上级目录已带禁漫号（${parentCode}），属于禁漫抓取过的目录`;
+  }
+  return '';
+}
+
+/** 记录「已判定跳过」：持久化到作品记录，后续批量/刷新不再重复搜索这个作品；手动重抓仍可重试。 */
+function markEhSkip(comic, reason) {
+  const text = String(reason || '').trim() || '未找到同名作品';
+  comic.ehSkipped = true;
+  comic.ehSkippedAt = nowISO();
+  comic.ehSkipReason = text;
+  comic.ehNote = 'Ehentai 跳过：' + text;
+}
+
+function clearEhSkip(comic) {
+  delete comic.ehSkipped;
+  delete comic.ehSkippedAt;
+  delete comic.ehSkipReason;
+  delete comic.ehNote;
 }
 
 function searchQueriesOf(comic) {
@@ -319,13 +380,25 @@ function pickExact(candidates, localNames, field, comic) {
   return null;
 }
 
+/**
+ * 三级匹配规则（严格同名，1:1 才认）：
+ *  ① 英文名完全同名 + 页数一致 → 自动绑定；
+ *  ② 日文名完全同名 + 页数一致 → 自动绑定；
+ *  ③ 只把「作品名和本地完全同名 + 页数一致」的候选交给人工确认；
+ *  ④ 搜到的结果里没有同名作品（或同名但页数不一致）→ 跳过（tier 0），绝不把无关作品塞进弹窗。
+ */
 function matchCandidates(comic, candidates) {
   const locals = localNamesOf(comic);
   const en = pickExact(candidates, locals, 'title', comic);
   if (en) return { tier: 1, gallery: en };
   const jp = pickExact(candidates, locals, 'title_jpn', comic);
   if (jp) return { tier: 2, gallery: jp };
-  return { tier: 3, gallery: null, candidates: candidates.slice(0, MAX_CANDIDATES) };
+  const localKeys = new Set(locals.map(normTitle).filter(Boolean));
+  const titled = candidates.filter(c => isSameTitleCandidate(c, localKeys));
+  if (!titled.length) return { tier: 0, reason: 'noTitleMatch', gallery: null, candidates: [] };
+  const bindable = titled.filter(c => pagesMatch(c, comic));
+  if (!bindable.length) return { tier: 0, reason: 'pageMismatch', gallery: null, candidates: [] };
+  return { tier: 3, gallery: null, candidates: bindable.slice(0, MAX_CANDIDATES) };
 }
 
 function ensureAlias(field, alias, canonical) {
@@ -375,23 +448,19 @@ function saveBinding(comic, gallery, via) {
   };
 }
 
-/** 命中后写元数据 + 日文标题改名 + 绑定关系。改名失败只记日志，不影响元数据。 */
+/** 命中后只写元数据 + 日文标题 + 绑定关系；不改本地文件夹名（用户要求 Ehentai 流程不重命名本地文件）。 */
 function applyGallery(comic, gallery, via, options = {}) {
   const api = require('../../src/api-shared');
   const meta = buildMeta(gallery);
   api.applyFetched(comic, meta, 'ehentai', { replaceLists: true });
 
-  // 日文标题：只产出名字，命中校验后才改名；不绕过 renameComicFolderToTitle。
+  // 日文标题：只更新记录中的标题与别名，不动本地目录。
   const prevTitle = String(comic.title || '').trim();
   const jp = japaneseTitleOf(gallery.title_jpn || '', { code: comic.code, fallbackTitle: prevTitle || comic.folderName || '' });
   if (jp.changed && jp.title && jp.title !== prevTitle) {
     // 原中文/英文名保留到 altTitle 供搜索；不覆盖用户已有的中文别名数据。
     if (prevTitle && !comic.altTitle) comic.altTitle = prevTitle;
     comic.title = jp.title;
-    if (!comic.isBundle) {
-      try { api.renameComicFolderToTitle(comic, jp.title); }
-      catch (e) { console.error('[Ehentai-Tag] 重命名文件夹失败（元数据已保留）：', e && e.message); }
-    }
   }
   comic.metaSource = 'ehentai';
   comic.ehGid = String(gallery.gid);
@@ -399,7 +468,7 @@ function applyGallery(comic, gallery, via, options = {}) {
   comic.ehMatchedBy = via;
   if (gallery.title_jpn) comic.ehTitleJpn = gallery.title_jpn;
   comic.metaFetchedAt = nowISO();
-  delete comic.ehNote;
+  clearEhSkip(comic);
   // 之前因未抓取/抓取失败进了失败库，Ehentai 命中后自动移出失败栏。
   const clearedFailed = clearFailedFlag(comic);
   saveBinding(comic, gallery, via);
@@ -436,12 +505,21 @@ function addPending(comic, candidates) {
   const existing = pendingForComic(comic.id);
   if (existing) return existing;
   const id = crypto.randomBytes(8).toString('hex');
+  // 候选确认弹窗要给人看「本地原作品」：封面大图 + 前几页预览，方便和候选缩略图对照。
+  let previewPages = [];
+  try { if (comic.path) previewPages = (collectPages(comic.path).pages || []).slice(0, 4); } catch (_) {}
+  const coverFull = String(comic.cover || '').trim() || previewPages[0] || '';
+  const local = {
+    coverFullUrl: coverFull ? '/media?p=' + encodeURIComponent(coverFull) : '',
+    pageUrls: previewPages.map(p => '/media?p=' + encodeURIComponent(p))
+  };
   const entry = {
     id,
     comicId: comic.id,
     comicTitle: comic.title || comic.folderName || comic.id,
     pageCount: Number(comic.pageCount) || 0,
     createdAt: Date.now(),
+    local,
     candidates: candidates.slice(0, MAX_CANDIDATES).map(c => ({
       gid: String(c.gid), token: String(c.token || ''),
       title: c.title || '', title_jpn: c.title_jpn || '',
@@ -454,12 +532,15 @@ function addPending(comic, candidates) {
 }
 
 function publicPending(p) {
+  const local = p.local || {};
   return {
     id: p.id,
     comicId: p.comicId,
     comicTitle: p.comicTitle,
     pageCount: p.pageCount,
     coverUrl: '/thumb?id=' + encodeURIComponent(p.comicId),
+    localCoverFullUrl: local.coverFullUrl || '',
+    localPageUrls: Array.isArray(local.pageUrls) ? local.pageUrls : [],
     candidates: p.candidates.map((c, i) => ({
       index: i,
       gid: c.gid,
@@ -474,7 +555,7 @@ function publicPending(p) {
 
 /* ---------------- 批量抓取（设置页「批量抓取元数据 Ehentai」） ---------------- */
 const batchState = {
-  running: false, total: 0, done: 0, updated: 0, pendingConfirm: 0, notFound: 0, failed: 0,
+  running: false, total: 0, done: 0, updated: 0, pendingConfirm: 0, notFound: 0, skipped: 0, failed: 0,
   errors: [], recent: [], startedAt: '', startedMs: 0, aborted: '', canceled: false,
   cancelRequested: false, scope: 'pending', current: ''
 };
@@ -483,11 +564,12 @@ function manualTagged(comic) {
   return comic && comic.metaSource === 'manual' && (comic.tags || []).length > 0;
 }
 /** 可参与批量匹配的作品：未失联、不在检视库、非合集（含合集成员）、有页数、禁漫已抓取成功的不碰。
- *  抓取失败库里的作品也纳入（尤其是没有禁漫号、只能靠 Ehentai 补全的作品），成功后自动移出失败栏。 */
+ *  抓取失败库里的作品也纳入（尤其是没有禁漫号、只能靠 Ehentai 补全的作品），成功后自动移出失败栏。
+ *  已被判定「没有同名作品」而跳过（ehSkipped）或结构上就不该搜的（分话目录 / 禁漫目录下的分册）不再重复搜。 */
 function batchEligible(comic) {
   return !!comic && !comic.lost && !comic.inDuplicates && !comic.isBundle
     && !comic.inBundleId && !manualTagged(comic) && Number(comic.pageCount) > 0
-    && comic.metaSource !== 'online';
+    && comic.metaSource !== 'online' && !comic.ehSkipped && !structuralSkipReason(comic);
 }
 /** 待抓取：本地/未联网且没有 Ehentai 结果的作品。 */
 function batchPendingTargets() {
@@ -506,7 +588,7 @@ function batchStatus() {
   return {
     running: batchState.running, total: batchState.total, done: batchState.done,
     updated: batchState.updated, pendingConfirm: batchState.pendingConfirm,
-    notFound: batchState.notFound, failed: batchState.failed,
+    notFound: batchState.notFound, skipped: batchState.skipped || 0, failed: batchState.failed,
     errors: batchState.errors.slice(-5), recent: batchState.recent.slice(-6),
     startedAt: batchState.startedAt, aborted: batchState.aborted || '', canceled: batchState.canceled,
     scope: batchState.scope || 'pending', current: batchState.current || '',
@@ -540,7 +622,8 @@ async function runBatchFetch(targets) {
       const queries = searchQueriesOf(c);
       if (!queries.length) {
         batchState.notFound++;
-        pushRecent({ ok: false, title: label, ms: Date.now() - startedMs, detail: '没有可检索的作品名' });
+        markEhSkip(c, '没有可检索的作品名');
+        pushRecent({ ok: false, title: label, ms: Date.now() - startedMs, detail: '没有可检索的作品名，已跳过（不再重搜）' });
       } else {
         let candidates = [];
         for (const q of queries) {
@@ -549,7 +632,8 @@ async function runBatchFetch(targets) {
         }
         if (!candidates.length) {
           batchState.notFound++;
-          pushRecent({ ok: false, title: label, ms: Date.now() - startedMs, detail: 'Ehentai 未找到匹配作品' });
+          markEhSkip(c, '未找到同名作品');
+          pushRecent({ ok: false, title: label, ms: Date.now() - startedMs, detail: 'E-Hentai 未找到作品，已跳过（不再重搜）' });
         } else {
           const match = matchCandidates(c, candidates);
           if (match.tier === 1 || match.tier === 2) {
@@ -557,13 +641,21 @@ async function runBatchFetch(targets) {
             batchState.updated++;
             pushRecent({ ok: true, title: label, ms: Date.now() - startedMs,
               detail: `已匹配（${match.tier === 1 ? '英文全名' : '日文全名'}）：${match.gallery.title || match.gallery.gid}` });
-          } else if (pendingForComic(c.id)) {
-            batchState.pendingConfirm++;
-            pushRecent({ ok: true, title: label, ms: Date.now() - startedMs, detail: '候选已在待确认队列中' });
+          } else if (match.tier === 3) {
+            if (pendingForComic(c.id)) {
+              batchState.pendingConfirm++;
+              pushRecent({ ok: true, title: label, ms: Date.now() - startedMs, detail: '候选已在待确认队列中' });
+            } else {
+              addPending(c, match.candidates);
+              batchState.pendingConfirm++;
+              pushRecent({ ok: true, title: label, ms: Date.now() - startedMs, detail: `已加入候选确认（${match.candidates.length} 部同名作品），等待你点选` });
+            }
           } else {
-            addPending(c, match.candidates);
-            batchState.pendingConfirm++;
-            pushRecent({ ok: true, title: label, ms: Date.now() - startedMs, detail: '已加入候选确认，等待你在弹窗里点选' });
+            // 搜到的结果里没有同名作品（或同名但页数不一致）：判定为本地作品，跳过且不再重复搜。
+            const why = match.reason === 'pageMismatch' ? '同名作品页数不一致' : '没有同名作品';
+            markEhSkip(c, why);
+            batchState.skipped++;
+            pushRecent({ ok: false, title: label, ms: Date.now() - startedMs, detail: `已跳过：${why}（不再重搜）` });
           }
         }
       }
@@ -586,7 +678,7 @@ async function runBatchFetch(targets) {
 
 function startBatchFetch(targets, scope) {
   Object.assign(batchState, {
-    running: true, total: targets.length, done: 0, updated: 0, pendingConfirm: 0, notFound: 0, failed: 0,
+    running: true, total: targets.length, done: 0, updated: 0, pendingConfirm: 0, notFound: 0, skipped: 0, failed: 0,
     errors: [], recent: [], startedAt: nowISO(), startedMs: Date.now(),
     aborted: '', canceled: false, cancelRequested: false, scope, current: ''
   });
@@ -608,71 +700,81 @@ function create(ctx = {}) {
     // 已绑定过的不重复搜索；已有 Ehentai 元数据也不重复。
     if (bindingOf(comic) || comic.metaSource === 'ehentai') return false;
     if (pendingForComic(comic.id)) return false;
+    // 之前已判定「没有同名作品 / 结构上不该搜」的作品不再反复搜（手动点详情页抓取仍可重试）。
+    if (comic.ehSkipped) return false;
+    const structural = structuralSkipReason(comic);
+    if (structural) { markEhSkip(comic, structural); return false; }
     const queries = searchQueriesOf(comic);
-    if (!queries.length) {
-      comic.ehNote = 'Ehentai 跳过：没有可检索的作品名';
-      return false;
-    }
+    if (!queries.length) { markEhSkip(comic, '没有可检索的作品名'); return false; }
     let candidates = [];
-    let lastErr = null;
     try {
       for (const q of queries) {
         candidates = await searchGalleries(q);
         if (candidates.length) break;
       }
     } catch (e) {
-      lastErr = e;
+      // 网络失败是临时的，不写「跳过」标记，下次仍可重试。
+      delete comic.ehSkipped; delete comic.ehSkippedAt; delete comic.ehSkipReason;
       comic.ehNote = 'Ehentai 网络失败已跳过：' + ((e && e.message) || '请求失败');
       if (e && e.hard && typeof ec.onBlocked === 'function') {
         try { ec.onBlocked('ehentai:' + ((e && e.message) || 'network')); } catch (_) {}
       }
       return false;
     }
-    if (!candidates.length) {
-      comic.ehNote = 'Ehentai 未找到匹配作品';
-      return false;
-    }
+    if (!candidates.length) { markEhSkip(comic, '未找到同名作品'); return false; }
     const match = matchCandidates(comic, candidates);
     if (match.tier === 1 || match.tier === 2) {
       applyGallery(comic, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: !ec.deferSave });
       return true;
     }
-    // 三级：只登记候选，不改作品任何字段；用户点选后才绑定，取消零写入。
-    addPending(comic, match.candidates);
+    if (match.tier === 3) {
+      // 三级：只登记「同名且页数一致」的候选，不改作品任何字段；用户点选后才绑定，取消零写入。
+      addPending(comic, match.candidates);
+      return false;
+    }
+    markEhSkip(comic, match.reason === 'pageMismatch' ? '同名作品页数不一致' : '未找到同名作品');
     return false;
   }
 
   /**
    * 详情页「Ehentai 抓取」单部入口：与 enrichFallback 共用匹配逻辑，但忽略
-   * 「已绑定 / 已抓过 / 已在候选队列」的跳过保护——用户在详情页显式点抓取，
-   * 就是要求对这一部重新检索。返回结构化结果，供前端提示；三级候选只登记、
-   * 不写字段，弹窗由既有轮询负责。
+   * 「已绑定 / 已抓过 / 已在候选队列 / 之前已跳过」的保护——用户在详情页显式点抓取，
+   * 就是要求对这一部重新检索。规则同样严格：只认完全同名的作品；搜不到或不同名就跳过。
+   * 返回结构化结果，供前端提示；三级候选只登记、不写字段，弹窗由既有轮询负责。
    */
   async function fetchOneForDetail(comic, ec = {}) {
     if (!comic || !comic.id) return { ok: false, reason: '作品不存在' };
     if (comic.lost) return { ok: false, reason: '作品已失联，无法写入元数据' };
     const settings = ec.settings || store.settings || {};
     if (!settings.onlineMetadata) return { ok: false, reason: '请先在设置里开启在线抓取元数据' };
+    const prevSkip = comic.ehSkipped
+      ? { ehSkipped: true, ehSkippedAt: comic.ehSkippedAt, ehSkipReason: comic.ehSkipReason, ehNote: comic.ehNote }
+      : null;
+    // 手动点抓取：清掉之前的跳过标记重新检索一次。
+    clearEhSkip(comic);
     const queries = searchQueriesOf(comic);
-    if (!queries.length) return { ok: false, reason: '没有可检索的作品名（标题为空）' };
+    if (!queries.length) {
+      markEhSkip(comic, '没有可检索的作品名');
+      return { ok: false, reason: '没有可检索的作品名（标题为空）' };
+    }
 
     let candidates = [];
-    let lastErr = null;
     try {
       for (const q of queries) {
         candidates = await searchGalleries(q);
         if (candidates.length) break;
       }
     } catch (e) {
-      lastErr = e;
+      // 网络失败：恢复原来的跳过标记（不能把上一次的「已跳过」误清掉），下次仍可重试。
+      if (prevSkip) Object.assign(comic, prevSkip);
       if (e && e.hard && typeof ec.onBlocked === 'function') {
         try { ec.onBlocked('ehentai:' + ((e && e.message) || 'network')); } catch (_) {}
       }
       return { ok: false, reason: 'Ehentai 网络失败：' + ((e && e.message) || '请求失败') };
     }
     if (!candidates.length) {
-      // 网络本身报错但被 searchGalleries 吞成空时，给出更准确的提示。
-      return { ok: false, reason: lastErr ? ('Ehentai 检索失败：' + (lastErr.message || '请求失败')) : 'Ehentai 未找到匹配作品' };
+      markEhSkip(comic, '未找到同名作品');
+      return { ok: false, reason: 'E-Hentai 未找到同名作品，已跳过' };
     }
 
     const match = matchCandidates(comic, candidates);
@@ -680,9 +782,19 @@ function create(ctx = {}) {
       applyGallery(comic, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: true });
       return { ok: true, updated: true, via: match.tier === 1 ? 'en' : 'jp', title: comic.title, comic: apiPublic(comic) };
     }
-    // 三级：登记候选，交给既有轮询弹窗；返回 pendingId 方便前端立即弹。
-    const entry = addPending(comic, match.candidates);
-    return { ok: true, updated: false, pending: true, pendingId: entry.id, candidates: entry.candidates.length };
+    if (match.tier === 3) {
+      // 三级：登记「同名且页数一致」的候选，交给既有轮询弹窗；返回 pendingId 方便前端立即弹。
+      const entry = addPending(comic, match.candidates);
+      return { ok: true, updated: false, pending: true, pendingId: entry.id, candidates: entry.candidates.length };
+    }
+    const why = match.reason === 'pageMismatch' ? '同名作品页数不一致' : '未找到同名作品';
+    markEhSkip(comic, why);
+    return {
+      ok: false,
+      reason: why === '同名作品页数不一致'
+        ? 'E-Hentai 同名作品页数不一致，已跳过'
+        : 'E-Hentai 未找到同名作品，已跳过'
+    };
   }
 
   function apiPublic(c) {
@@ -724,6 +836,8 @@ function create(ctx = {}) {
       if (!comic) { sendJson(res, 404, { error: '作品不存在' }); return true; }
       try {
         const r = await fetchOneForDetail(comic, { settings: store.settings });
+        // 跳过标记 / 匹配结果都要落盘，重启后不重复搜同一个作品。
+        try { store.save(); } catch (_) {}
         sendJson(res, 200, r);
       } catch (e) {
         sendJson(res, 400, { ok: false, reason: 'Ehentai 抓取失败：' + ((e && e.message) || '未知错误') });
@@ -837,6 +951,8 @@ function create(ctx = {}) {
     debug: {
       translateTag, buildMeta, matchCandidates, normTitle, pagesMatch,
       fieldForNamespace, japaneseTitleOf, searchGalleries, applyGallery, fetchOneForDetail, fetchSearchPage,
+      enrichFallback, structuralSkipReason, isSameTitleCandidate, batchEligible, batchPendingTargets,
+      publicPending, pendingList: () => [...pending.values()],
       dictionarySize: () => Object.values(loadDictionary()).reduce((n, m) => n + Object.keys(m || {}).length, 0),
       pendingSize: () => pending.size,
       clearPending: () => pending.clear()

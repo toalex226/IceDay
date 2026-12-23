@@ -67,49 +67,42 @@ document.addEventListener('click', e => {
     const q = item.dataset.shterm, si = $('#searchInput');
     si.value = q;
     hideSearchHistory();
-    clearTimeout(searchTimer);
+    if (!(state.view === 'search' && state.q === q)) state.searchPulse = true;
     go('search', { q });
     pushSearchHistory(q);
   }
 }, true);
 
-let searchTimer;
+/* 搜索是显式确认操作：输入期间一律处于「待准备」状态，不自动请求、不写历史、不改视图/hash。
+ * 只有按 Enter（非输入法组词态）或点历史项才真正发起搜索。 */
 let searchComposing = false;
 const searchInput = $('#searchInput');
-function scheduleSearch() {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    const q = (searchInput?.value || '').trim();
-    // 已经停在搜索结果页：只换关键词，不重复压栈（否则每敲一个字都进一次历史）。
-    if (state.view === 'search') {
-      if (!q) return go('library'); // 清空关键词 = 退出搜索
-      state.q = q; updateHash(); renderNav(); render();
-      pushSearchHistory(q); // 记录搜索词（含换词）
-      return;
-    }
-    if (!q) return; // 不在搜索页又没有关键词：什么都不做
-    // 必须走 go()：压入导航历史、清掉推荐阅读链、更新 hash。
-    // 之前这里直接改 state.view，导致详情→另一部→搜索→再点作品后，
-    // 「返回」会跳过搜索界面（栈里没有它）并残留上一条阅读链。
-    go('search', { q });
-    pushSearchHistory(q);
-  }, 220);
-}
-$('#searchInput').addEventListener('compositionstart', () => {
-  // 输入法开始组词：input 里是尚未确认的预编辑文本（如拼音），不能触发搜索或写入历史。
-  searchComposing = true;
-  clearTimeout(searchTimer);
-});
-$('#searchInput').addEventListener('compositionend', () => {
-  // 候选词已确认，按最终提交的文本走正常的防抖搜索。
-  searchComposing = false;
-  scheduleSearch();
-});
-$('#searchInput').addEventListener('input', e => {
-  if (searchComposing || e.isComposing) {
-    // 组词期间的 input 事件不能当成搜索词；同时取消此前已排队的搜索。
-    clearTimeout(searchTimer);
+function submitSearch() {
+  const q = (searchInput?.value || '').trim();
+  hideSearchHistory();
+  if (!q) {
+    if (state.view === 'search') go('library'); // 在搜索页确认空词 = 退出搜索
     return;
   }
-  scheduleSearch();
+  if (state.view === 'search' && state.q === q) return; // 同词重复确认不重复压栈/请求
+  state.searchPulse = true; // 刚确认搜索：渲染完成后结果区淡入一次
+  // 走 go()：压入导航历史、清掉推荐阅读链、更新 hash。
+  go('search', { q });
+  pushSearchHistory(q);
+}
+searchInput.addEventListener('keydown', e => {
+  // 输入法组词中的 Enter 是选词，不能当作确认搜索；keyCode 229 兼容旧内核。
+  if (e.key !== 'Enter' || e.isComposing || searchComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  submitSearch();
+});
+searchInput.addEventListener('compositionstart', () => { searchComposing = true; });
+searchInput.addEventListener('compositionend', () => { searchComposing = false; });
+// 放大镜图标点击 = 按 Enter 确认搜索（同一 submitSearch 入口，不改图样，仅赋能）。
+// 命中层 .search-go 透明覆盖图标；先回焦输入框再提交：提交后焦点留在输入框可继续编辑，
+// focus 触发的历史面板由 submitSearch 统一收起。
+const searchGo = $('.search-go');
+searchGo?.addEventListener('click', () => {
+  searchInput?.focus();
+  submitSearch();
 });

@@ -491,9 +491,9 @@ function viewRecycle() {
       <button class="btn small" id="restoreAll" ${r.items.some(x => !x.orphan) ? '' : 'disabled'}>全部还原</button>
       <button class="btn small danger-solid" id="emptyRecycle" ${r.count ? '' : 'disabled'}>清空回收站</button></div>${body}${pager()}`;
 }
-/** 书签每页容量：网格卡片更高，按每行列数 × 2 行；列表沿用普通整行容量。 */
+/** 书签每页容量与书库一致：大窗口 64 条（8 列 × 8 行）、小窗口 32 条（4 列 × 8 行），卡片墙与列表布局相同。 */
 function bookmarkCapacity() {
-  return bookmarkLayout() === 'grid' ? Math.max(1, pageCols()) * 2 : pageCapacity();
+  return pageCapacity();
 }
 function viewBookmarks() {
   const all = state.bookmarks?.items || [];
@@ -518,7 +518,7 @@ function viewBookmarks() {
     const cover = img
       ? `<img src="${img}" alt="" loading="lazy">`
       : `<div class="bm-cover-none">${c?.lost ? '已失联' : '该页无图'}</div>`;
-    const title = c ? esc(c.title) : '作品记录已移除';
+    const fullTitle = c ? c.title : '作品记录已移除';
     const reason = b.reason ? esc(b.reason)
       : '<span class="bm-quote-empty">未填写原因 · 点「写想法」补充</span>';
     const meta = `${esc((b.createdAt || '').slice(0, 10))}${b.updatedAt ? ' · 编辑于 ' + esc(b.updatedAt.slice(0, 10)) : ''}${c ? ' · 共 ' + c.pageCount + ' 页' : ''}`;
@@ -528,7 +528,7 @@ function viewBookmarks() {
         ${c?.lost ? '<span class="bm-cover-lost">关联漫画已失联</span>' : ''}
       </div>
       <div class="bm-card-body">
-        <div class="bm-card-title ${canRead ? 'bm-title-read' : ''}" data-bmread="${esc(b.id)}" ${canRead ? '' : 'aria-disabled="true"'}>${title}</div>
+        <div class="bm-card-title ${canRead ? 'bm-title-read' : ''}" data-bmread="${esc(b.id)}" title="${esc(fullTitle)}" ${canRead ? '' : 'aria-disabled="true"'}>${esc(fullTitle)}</div>
         <blockquote class="bm-quote">${reason}</blockquote>
         <div class="bm-card-meta">${meta}</div>
         <div class="bm-card-actions">

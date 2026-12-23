@@ -15,6 +15,7 @@ const {
   sendJson,
   store
 } = require('../api-shared');
+const { isCanceled, releaseToken } = require('../cancel');
 
 module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -61,7 +62,8 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
     const f = folderEntry(root);
     if (!f) return sendJson(res, 404, { error: '书库不存在' });
     const exists = fs.existsSync(root);
-    const stats = exists ? folderStats(root) : { bytes: 0, files: 0, dirs: 0, truncated: false, error: '' };
+    const token = String(body.cancelToken || '');
+    const stats = exists ? await folderStats(root, () => isCanceled(token)) : { bytes: 0, files: 0, dirs: 0, truncated: false, canceled: false, error: '' };
     return sendJson(res, 200, {
       path: root,
       name: f.name || path.basename(root),
@@ -72,6 +74,7 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
       comics: store.comics.filter(c => !c.lost && inFolder(c, root)).length,
       ...stats
     });
+    releaseToken(token);
   }
 
   /** 右键菜单：在系统文件管理器中定位书库文件夹。 */

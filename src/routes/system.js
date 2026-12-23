@@ -16,7 +16,10 @@ const {
   store,
   thumbPath
 } = require('../api-shared');
-const { thumbFresh, writeThumbMeta } = require('../thumbs');
+const { cacheStats: thumbCacheStats, clearCache: clearThumbCache, thumbFresh, writeThumbMeta } = require('../thumbs');
+const readerPages = require('../reader-pages');
+const changelog = require('../changelog');
+const { cancelToken, releaseToken } = require('../cancel');
 
 module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -25,6 +28,18 @@ module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
 
   if (p === '/api/bootstrap' && method === 'GET') {
     return sendJson(res, 200, bootstrapPayload());
+  }
+
+  // 关于页「功能介绍」：直接读取项目自带的 CHANGELOG.md，不访问 GitHub，离线可用。
+  if (p === '/api/about/features' && method === 'GET') {
+    try { return sendJson(res, 200, changelog.readFeatures()); }
+    catch (e) { return sendJson(res, 500, { error: '读取开发历史失败：' + (e.message || '文件不可用') }); }
+  }
+
+  // 前端点加载页「取消」时调用：标记该 token 对应的操作取消；耗时循环分片让出事件循环后即可感知。
+  if (p === '/api/cancel' && method === 'POST') {
+    const token = String(body.token || '');
+    return sendJson(res, 200, { ok: !!token, canceled: cancelToken(token) });
   }
 
   // 关闭阅读器时调用：把节流中的进度立即落盘。
@@ -63,6 +78,29 @@ module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
       } catch (e) { return sendJson(res, 500, { error: '写入缩略图失败：' + e.message }); }
     }
     return sendJson(res, 200, { ok: true });
+  }
+
+  // 关于页「清理缓存」：只统计/清理两类可自动重建的缓存——封面缩略图（data/thumbs）与阅读页降采样（data/page-cache）。
+  // 书库、收藏、书评、进度、原图、设置与凭据等用户数据一律不动；删除后浏览/阅读时按需重建。
+  if (p === '/api/cache' && method === 'GET') {
+    const t = thumbCacheStats();
+    const g = readerPages.cacheStats();
+    const thumbs = { count: t.count, bytes: t.bytes };
+    const pages = { count: g.count, bytes: g.bytes };
+    return sendJson(res, 200, { thumbs, pages, totalBytes: thumbs.bytes + pages.bytes });
+  }
+  if (p === '/api/cache/clear' && method === 'POST') {
+    const before = thumbCacheStats().bytes + readerPages.cacheStats().bytes;
+    const thumbsRemoved = clearThumbCache();
+    const pagesRemoved = readerPages.clearCache();
+    const after = thumbCacheStats().bytes + readerPages.cacheStats().bytes;
+    return sendJson(res, 200, {
+      ok: true,
+      removed: thumbsRemoved + pagesRemoved,
+      thumbsRemoved,
+      pagesRemoved,
+      freed: Math.max(0, before - after)
+    });
   }
 
   if (p === '/api/reader-themes' && method === 'GET') {

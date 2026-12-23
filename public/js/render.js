@@ -5,6 +5,9 @@
 'use strict';
 
 /** 列表重绘后恢复滚动：立刻设一次，再在布局稳定前补两次，避免闪回顶部。 */
+document.addEventListener('animationend', e => {
+  if (e.target && e.target.id === 'content' && e.animationName === 'searchPulse') e.target.classList.remove('search-pulse');
+});
 function applyContentScroll(content, top) {
   if (!content) return;
   const put = () => { if (content.isConnected) content.scrollTop = top; };
@@ -13,8 +16,29 @@ function applyContentScroll(content, top) {
   requestAnimationFrame(put);
   setTimeout(put, 120);
 }
+/** 同视图就地重绘（窗口跨档等）时复用已存在的卡片 DOM：
+ *  已解码的 <img> 保持 src 不变，不重新排队、不重发 /thumb，只增删新档位差额卡片。
+ *  节点移动与整树替换在同一 JS 任务内完成，浏览器不会绘制中间空白帧。 */
+function paintContent(content, html, reuseDom) {
+  if (!content) return;
+  if (!reuseDom) { content.innerHTML = html; return; }
+  const tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  const oldCards = new Map();
+  for (const el of content.querySelectorAll('.card[data-card-id]')) {
+    const id = el.dataset.cardId;
+    if (!oldCards.has(id)) oldCards.set(id, []);
+    oldCards.get(id).push(el);
+  }
+  for (const el of tmp.querySelectorAll('.card[data-card-id]')) {
+    const pool = oldCards.get(el.dataset.cardId);
+    if (pool && pool.length) el.replaceWith(pool.shift());
+  }
+  content.replaceChildren(...tmp.childNodes);
+}
 let renderToken = 0;
-async function render() {
+async function render(opts = {}) {
+  const reuseDom = !!opts.reuseDom;
   const token = ++renderToken;
   const fresh = () => token === renderToken; // 快速切换时丢弃过期的异步结果
   // 重绘会替换整块 DOM：只从「当前这部作品」的 textarea 收拢草稿，避免切标签时丢字。
@@ -50,9 +74,9 @@ async function render() {
   // 检视库同理：只有仍在这个重复检视库文件夹视图里才保留 dup 选择模式。
   if (state.selectMode && state.selectKind === 'dup' && !isDupFolder()) { state.selectMode = false; state.selected.clear(); }
   try {
-    if (v === 'home') { await loadHome(); if (!fresh()) return; content.innerHTML = viewHome(); }
-    else if (v === 'recycle') { state.recycle = await api('/api/recycle'); if (!fresh()) return; setListPage(state.recycle?.items?.length || 0); content.innerHTML = viewRecycle(); }
-    else if (v === 'bookmarks') { state.bookmarks = await api('/api/bookmarks'); if (!fresh()) return; setListPage(state.bookmarks?.items?.length || 0, bookmarkCapacity()); content.innerHTML = viewBookmarks(); }
+    if (v === 'home') { await loadHome(); if (!fresh()) return; paintContent(content, viewHome(), reuseDom); }
+    else if (v === 'recycle') { state.recycle = await api('/api/recycle'); if (!fresh()) return; setListPage(state.recycle?.items?.length || 0); paintContent(content, viewRecycle(), reuseDom); }
+    else if (v === 'bookmarks') { state.bookmarks = await api('/api/bookmarks'); if (!fresh()) return; setListPage(state.bookmarks?.items?.length || 0, bookmarkCapacity()); paintContent(content, viewBookmarks(), reuseDom); }
     else if (v === 'history') {
       const r = await api('/api/history');
       if (!fresh()) return;
@@ -62,12 +86,12 @@ async function render() {
       setListPage(state.total, HISTORY_PAGE_SIZE);
       const cap = pageCapacity();
       state.comics = items.slice((state.page - 1) * cap, state.page * cap);
-      content.innerHTML = viewGrid();
+      paintContent(content, viewGrid(), reuseDom);
     }
     else if (v === 'forward') {
       const r = await api('/api/forward/list');
       if (!fresh()) return;
-      content.innerHTML = viewForward(r.items || []);
+      paintContent(content, viewForward(r.items || []), reuseDom);
     }
     else if (v === 'failed') {
       const r = await api('/api/failed/list');
@@ -80,7 +104,7 @@ async function render() {
       state.failedReasons = new Map(r.items.map(it => [it.id, it.reason]));
       state.comics = r.items.slice((state.page - 1) * pageCapacity(), state.page * pageCapacity());
       state.total = r.items.length;
-      content.innerHTML = viewGrid();
+      paintContent(content, viewGrid(), reuseDom);
     }
     else if (v === 'detail') {
       if (state.recommendFor !== state.comicId) state.recommendFor = state.comicId;
@@ -106,14 +130,14 @@ async function render() {
       if (!fresh()) return;
       state.detail = detail;
       state.recommend = { items: recEntry.items, total: recEntry.pool.length, fallback: !!recEntry.fallback };
-      content.innerHTML = viewDetail();
+      paintContent(content, viewDetail(), reuseDom);
       state.reviewDraftFor = state.comicId; // 这份 DOM（含 textarea）属于当前作品
     }
     else if (v === 'profile' || v === 'settings') {
       // 历史背景列表只在首次进入设置页拉取；之后由各操作直接更新 state.bgHistory。
       if (v === 'settings' && !state.bgHistory) { await loadBgHistory(); if (!fresh()) return; }
       state.profile = await api('/api/profile'); if (!fresh()) return;
-      content.innerHTML = v === 'profile' ? viewProfile() : viewSettings();
+      paintContent(content, v === 'profile' ? viewProfile() : viewSettings(), reuseDom);
       if (v === 'settings') {
       // 先等批量抓取状态取回再挂插件卡片：否则它的异步回包会晚到，把重抓失败写进
       // #batchStatus 的提示盖回旧状态（如「待抓取 N 部」）。
@@ -154,7 +178,7 @@ async function render() {
         state.dupInfo = new Map();
         for (const it of (dupData?.items || [])) if (it.keeper) state.dupInfo.set(it.id, it.keeper);
       }
-      content.innerHTML = viewGrid();
+      paintContent(content, viewGrid(), reuseDom);
     }
   } catch (e) { if (!fresh()) return; content.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
   const globalRefresh = $('#refreshBtn');
@@ -180,6 +204,8 @@ async function render() {
   setupBundleCarousel();
   adaptWideCover();
   setupDetailEdit();
+  setupChapterPanel();
+  setupDetailInfoRow();
   if (v === 'profile') setupProfileEdit(); // 编辑态的事件绑定（非编辑态直接返回）
   syncKbFocus(); // 键盘选择模式：重绘后按语义 id 恢复选中高亮；当前页没有该项则退出模式
   // 顶部一行：询问是否回到上次翻到的那一页（用户主动点左侧导航进来时才出现）
@@ -207,6 +233,16 @@ async function render() {
     content.insertAdjacentHTML('afterbegin', `<div class="rec-return-hint" id="recReturnHint">
       <span>刚才阅读《<b>${esc(rr.title || '该作品')}</b>》${rr.page ? `，读到第 ${rr.page + 1} 页` : ''}。是否返回刚才阅读的页面？</span>
       <button class="lnk" id="recReturnYes">返回</button><button class="lnk" id="recReturnNo">忽略</button></div>`);
+  }
+  // 刚确认搜索的一次性反馈：只在确认搜索后的那次渲染生效，随即清标记；
+  // 翻页/排序/重绘/后退因标记已清不会重播。仅透明度淡入，不改布局。
+  if (state.searchPulse) {
+    state.searchPulse = false;
+    if (v === 'search') {
+      content.classList.remove('search-pulse');
+      void content.offsetWidth; // 强制回流，保证连续两次搜索都能重新播放
+      content.classList.add('search-pulse');
+    }
   }
   renderTags();
 }
@@ -238,7 +274,7 @@ function card(c, subText, subTitle, fromRec = false) {
     : `<button class="card-fav ${c.favorite ? 'on' : ''}" data-fav="${c.id}" title="${c.favorite ? '取消收藏' : '收藏'}">${c.favorite ? '♥' : '♡'}</button>
       <button class="card-del" data-delcomic="${c.id}" title="删除作品">×</button>
       <button class="card-detail" data-detail="${c.id}">详情</button>`;
-  return `<div class="card ${coverClass(c)} ${c.lost ? 'lost' : ''} ${c.isBundle ? 'bundle' : ''} ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''} ${c.harmonyExempt ? 'harmony-exempt' : ''}" style="${coverStyle(c)}" ${attrs}>
+  return `<div class="card ${coverClass(c)} ${c.lost ? 'lost' : ''} ${c.isBundle ? 'bundle' : ''} ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''} ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-card-id="${esc(c.id)}" style="${coverStyle(c)}" ${attrs}>
     <div class="card-cover">${cover}${controls}${c.inFailed ? '<span class="card-flag">抓取失败</span>' : ''}</div>
     <div class="card-title" title="${esc(c.fullTitle || c.title)}">${esc(c.title)}</div>
     ${c.altTitle ? `<div class="card-alt" title="${esc(c.altTitle)}">${esc(c.altTitle)}</div>` : ''}
@@ -260,7 +296,7 @@ function section(title, list, extra = '', foot = '', gridId = '') {
  * 改成「进入视口附近才排队、同时在途最多 3 张」，首屏不会被几十张原图同时解码卡住。 */
 let coverQueue = [], coverActive = 0, coverObserver = null, coverInFlight = new Set();
 const COVER_MAX_ACTIVE = 3;
-const COVER_LOAD_TIMEOUT = 20000;
+const COVER_LOAD_TIMEOUT = 8000;
 /** 释放一个在途名额；load / error / 超时 / 节点被重绘摘掉都会走到这里，靠 Set 保证只算一次。 */
 function releaseCover(img) {
   if (!coverInFlight.delete(img)) return;
@@ -294,7 +330,7 @@ function setupCoverLoading(root = document) {
         coverQueue.push(en.target);
       }
       pumpCovers();
-    }, { root: $('#content'), rootMargin: '400px 400px' }); // 相似推荐的横向轮播也提前预载
+    }, { root: $('#content'), rootMargin: '200px 200px' }); // 相似推荐的横向轮播也提前预载
   }
   root.querySelectorAll('img[data-src]').forEach(img => coverObserver.observe(img));
   pumpCovers();
@@ -352,9 +388,9 @@ async function fillThumb({ id, img }) {
 document.addEventListener('load', e => {
   const img = e.target;
   if (!img || img.tagName !== 'IMG') return;
-  // 横版封面在竖卡片里靠高度撑开，220px 缩略图高度不够会糊：检测到横图就换原图。
-  // 竖图保持缩略图（尺寸刚好匹配、省流量）。换过一次即打标，避免原图 load 再触发时反复替换。
-  if (img.dataset.full && !img.dataset.fullDone && img.src.includes('/thumb?') &&
+  // 详情页仍按原逻辑可把横图换原图；列表卡片保持 220px 缩略图，不再把 /thumb 换成 /media 原图。
+  // 列表横图仍走下面的 scheduleThumbFill（缺缓存时回填 220px 缩略图）与 applyAutoCrop。
+  if (img.closest('.detail') && img.dataset.full && !img.dataset.fullDone && img.src.includes('/thumb?') &&
       img.naturalWidth > 0 && img.naturalWidth > img.naturalHeight * 1.06) {
     img.dataset.fullDone = '1';
     img.src = img.dataset.full;

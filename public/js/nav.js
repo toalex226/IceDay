@@ -134,7 +134,11 @@ async function navAction(action, p) {
     return;
   }
   if (action === 'info') {
-    const r = await api('/api/library/info', { method: 'POST', body: { path: p } });
+    // 占用体积分片遍历磁盘：立刻显示转圈加载页与「取消」，点取消立即中断统计，不弹属性窗。
+    const token = makeCancelToken();
+    const r = await withBusy(api('/api/library/info', { method: 'POST', body: { path: p, cancelToken: token } }),
+      '正在统计占用空间…', true, () => cancelOperation(token));
+    if (r.canceled) { toast('已取消统计占用空间'); return; }
     const row = (k, v) => `<div class="pv-row"><span>${k}</span><b>${v}</b></div>`;
     const body = `<div class="hint" style="margin:-4px 0 12px">书库「${esc(r.name)}」的属性（显示名可改，真实文件夹名不变）</div>` +
       row('软件显示名', esc(r.name)) + row('真实文件夹名', esc(r.realName)) +

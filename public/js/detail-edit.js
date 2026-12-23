@@ -40,7 +40,10 @@ function maxCoverWidth() {
   // 合集是三栏（封面 + 分册 + 信息栏），旧公式只按普通作品两栏预留 280px，
   // 合集会被多挤出 280px + 一道 gap，信息栏压到很窄，进而触发下游的降宽回拉造成闪烁。
   const bundle = !!(detail?.classList.contains('has-bundle') || state.detail?.isBundle);
-  const reserve = bundle ? gap * 2 + 280 + 340 : gap + 280;
+  // 多话作品宽屏右侧有常驻章节目录栏（252px + gap），编辑拉封面宽度时一并预留；
+  // ≤1280px 时目录栏已折到整行，不再占用列宽。
+  const chapterSide = !bundle && !!detail?.classList.contains('has-chapters') && window.innerWidth > 1280;
+  const reserve = bundle ? gap * 2 + 280 + 340 : gap + 280 + (chapterSide ? 252 + gap : 0);
   return Math.max(160, Math.min(1200, Math.floor(content.clientWidth - pad - reserve)));
 }
 /** 超宽封面 / 旋转态尺寸：按「当前封面列实际宽度」重算 --cov-rot-w 与比例。
@@ -154,19 +157,26 @@ function toggleDetailPick(field, name) {
 }
 function updateDetailPickCount() {
   const n = DETAIL_PICK_FIELDS.reduce((s, f) => s + (state.detailPicked?.[f]?.size || 0), 0);
-  const el = $('#detailPickCount'), btn = $('#detailPickDelete');
-  if (el) el.textContent = String(n);
+  const btn = $('#detailPickDelete');
   if (btn) btn.disabled = n === 0;
 }
-/** 全选 / 取消当前作品四类字段的全部标签。 */
-function togglePickAll() {
+/** 清空当前勾选的标签（不修改书库数据）。 */
+function clearDetailPicks() {
+  if (!state.detailEditing || !state.detailPicked) return;
+  for (const f of DETAIL_PICK_FIELDS) state.detailPicked[f] = new Set();
+  document.querySelectorAll('#content [data-picktag]').forEach(chip => {
+    chip.classList.remove('on');
+    const box = chip.querySelector('.pick-box');
+    if (box) box.textContent = '';
+  });
+  updateDetailPickCount();
+}
+/** 勾选当前作品四类字段的全部标签（清空由「清空」按钮负责）。 */
+function selectAllPicks() {
   if (!state.detailEditing || !state.detailPicked || !state.detail) return;
   const c = state.detail;
-  const all = DETAIL_PICK_FIELDS.flatMap(f => visibleMeta(c[f], f));
-  const picked = DETAIL_PICK_FIELDS.reduce((s, f) => s + state.detailPicked[f].size, 0);
-  const shouldSelect = picked < all.length;
   for (const f of DETAIL_PICK_FIELDS) {
-    state.detailPicked[f] = new Set(shouldSelect ? visibleMeta(c[f], f) : []);
+    state.detailPicked[f] = new Set(visibleMeta(c[f], f));
   }
   document.querySelectorAll('#content [data-picktag]').forEach(chip => {
     const on = state.detailPicked[chip.dataset.pickfield]?.has(chip.dataset.picktag);
@@ -245,16 +255,37 @@ async function deletePickedTags() {
     await refreshBootMeta(); // 标签库候选来自启动快照，删完要立刻同步
     await go('detail', { comicId: c.id }, true); // 重绘后回到编辑态（state.detailEditing 仍为 true）
     toast(choice.ignore
-      ? `已标记 ${total} 个无效标签：全库 ${affected.comics} 部作品共清除 ${affected.removed} 处`
-      : `已删除 ${total} 个${jobs.length === 1 ? label[jobs[0].field] : '标签'}`);
+      ? `删除成功：已标记 ${total} 个无效标签，全库 ${affected.comics} 部作品共清除 ${affected.removed} 处`
+      : `删除成功：已删除 ${total} 个${jobs.length === 1 ? label[jobs[0].field] : '标签'}`);
   } catch (e) { toast('删除失败：' + (e.message || '未知错误')); }
 }
 /** 绑定编辑模式的封面拖拽手柄（每次 render 后调用）；宽度仅通过封面右侧手柄调整。 */
 function setupDetailEdit() {
   const titleInput = $('#detailTitleInput');
-  if (titleInput) titleInput.oninput = () => {
-    if (state.detailEditing && state.detailDraft) state.detailDraft.title = titleInput.value;
-  };
+  if (titleInput) {
+    // 作品名输入框随内容伸缩：输入多少就长多少，不横跨整条信息栏。
+    const fitTitle = () => {
+      const cs = getComputedStyle(titleInput);
+      const canvas = fitTitle._canvas || (fitTitle._canvas = document.createElement('canvas'));
+      const ctx = canvas.getContext('2d');
+      ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+        + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+      const text = titleInput.value || '';
+      const measured = Math.ceil(ctx.measureText(text).width) + pad + 6;
+      // 上限取标题行可用宽度（减去右侧按钮组），而不是当前 .detail-title 的宽度（会随输入一起变小）
+      const head = titleInput.closest('.detail-head');
+      const actions = head?.querySelector('.detail-head-actions');
+      const avail = head ? head.clientWidth - (actions ? actions.getBoundingClientRect().width : 0) - 36 : 600;
+      const maxW = Math.max(160, avail);
+      titleInput.style.width = Math.min(maxW, Math.max(120, measured)) + 'px';
+    };
+    fitTitle();
+    titleInput.oninput = () => {
+      fitTitle();
+      if (state.detailEditing && state.detailDraft) state.detailDraft.title = titleInput.value;
+    };
+  }
   const detail = document.querySelector('#content .detail.editing');
   const handle = $('#coverResizeHandle');
   if (!detail || !handle) return;

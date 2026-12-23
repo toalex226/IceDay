@@ -1,6 +1,6 @@
 /* IceDay 前端 · about.js
- * 「关于 IceDay → 版本信息」统一页面：版本展示、功能介绍（GitHub Releases 开发历史）、
- * 版本更新检查（GitHub 最新 Release）。只读网络请求，结果全部经 esc() 输出。
+ * 「关于 IceDay → 版本信息」统一页面：版本展示、功能介绍（读取本地 CHANGELOG.md 开发历史）、
+ * 版本更新检查（GitHub 最新 Release）。本地内容与网络结果全部经 esc() 输出。
  * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
 'use strict';
@@ -10,20 +10,14 @@ const ABOUT_REPO = 'toalex226/IceDay';
 const ABOUT_API = `https://api.github.com/repos/${ABOUT_REPO}`;
 const ABOUT_RELEASES_PAGE = `https://github.com/${ABOUT_REPO}/releases`;
 const ABOUT_FETCH_TIMEOUT = 12000;
-const ABOUT_RELEASES_TTL = 5 * 60 * 1000;
 const ABOUT_UPDATE_TTL = 60 * 1000;
 
-/** 进入「关于」前的设置分类；点版本信息页左上角返回时回到这里。 */
-let aboutPrevCat = 'security';
-/** 页面缓存与当前子页：sub 为 '' | 'features' | 'update'。 */
-const aboutState = { sub: '', releases: null, releasesAt: 0, latest: null, latestAt: 0 };
+/** 当前子页与版本更新缓存：sub 为 '' | 'features' | 'update'。 */
+const aboutState = { sub: '', latest: null, latestAt: 0 };
 
 function versionPageHtml() {
   return `<section class="version-page" id="versionPage" aria-label="版本信息">
   <div class="ver-home" id="verHome">
-    <button type="button" class="ver-back" id="verBack" aria-label="返回设置" title="返回设置">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span>返回设置</span>
-    </button>
     <div class="ver-hero">
       <img class="ver-icon" src="/icon.png" alt="IceDay">
       <div class="ver-hero-text">
@@ -40,6 +34,11 @@ function versionPageHtml() {
       <button type="button" class="ver-row" id="verUpdate">
         <span class="ver-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
         <span class="ver-row-text"><span class="ver-row-title">版本更新</span><small class="ver-row-desc">检查 GitHub 上是否有新版本</small></span>
+        <svg class="ver-row-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <button type="button" class="ver-row" id="verCache">
+        <span class="ver-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg></span>
+        <span class="ver-row-text"><span class="ver-row-title">清理缓存</span><small class="ver-row-desc">清理封面缩略图与阅读页面缓存</small></span>
         <svg class="ver-row-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
       </button>
     </div>
@@ -62,18 +61,46 @@ function setupAboutPage() {
   if (!page) return;
   aboutState.sub = '';
   showAboutHome();
-  const back = $('#verBack'); if (back) back.onclick = leaveAboutPage;
   const feat = $('#verFeatures'); if (feat) feat.onclick = () => openAboutSub('features');
   const upd = $('#verUpdate'); if (upd) upd.onclick = () => openAboutSub('update');
+  const cache = $('#verCache'); if (cache) cache.onclick = clearAboutCache;
   const subBack = $('#verSubBack'); if (subBack) subBack.onclick = showAboutHome;
 }
 
-/** 从设置分类切到「关于」时调用：记下来时分类，并把版本信息页重置回首页。 */
-function noteAboutEnter(prevCat) {
-  if (prevCat && prevCat !== 'about') aboutPrevCat = prevCat;
+/** 关于页「清理缓存」：只清理可自动重建的缩略图与阅读页缓存，不动书库、收藏、书评、进度、原图与设置。 */
+let aboutCacheBusy = false;
+async function clearAboutCache() {
+  if (aboutCacheBusy) return;
+  aboutCacheBusy = true;
+  try {
+    let stats;
+    try { stats = await api('/api/cache'); } catch (e) { return toast(e.message); }
+    const th = stats.thumbs || { count: 0, bytes: 0 };
+    const pg = stats.pages || { count: 0, bytes: 0 };
+    if (!th.count && !pg.count && !(stats.totalBytes > 0)) return toast('当前没有可清理的缓存');
+    const rows = [];
+    if (th.count) rows.push(`封面缩略图：${th.count} 张（约 ${fmtBytes(th.bytes)}）`);
+    if (pg.count) rows.push(`阅读页面缓存：${pg.count} 页（约 ${fmtBytes(pg.bytes)}）`);
+    if (!rows.length) rows.push(`缓存文件（约 ${fmtBytes(stats.totalBytes)}）`);
+    const ok = await askConfirm('清理缓存',
+      `<div style="font-size:13px;color:#666;line-height:1.9">将清理以下可自动重建的缓存：<br>${rows.map(esc).join('<br>')}<br><br>只清理缓存文件，<b>不影响书库、收藏、书评、阅读进度、原图与设置</b>；之后浏览封面或阅读时会按需重新生成。</div>`,
+      '清理缓存');
+    if (!ok) return;
+    let r;
+    try { r = await api('/api/cache/clear', { method: 'POST', body: {} }); } catch (e) { return toast(e.message); }
+    if (typeof refreshReaderCache === 'function') refreshReaderCache();
+    if (!r.removed) return toast('没有可清理的缓存文件');
+    const freed = Number(r.freed) || 0;
+    toast(freed > 0 ? `已清理缓存，释放 ${fmtBytes(freed)}` : `已清理 ${r.removed} 个缓存文件`);
+  } finally {
+    aboutCacheBusy = false;
+  }
+}
+
+/** 从设置分类切到「关于」时调用：仅把版本信息页重置回首页，与其它一级分类一致，不强制滚动。 */
+function noteAboutEnter() {
   aboutState.sub = '';
   showAboutHome();
-  const c = $('#content'); if (c) c.scrollTop = 0;
 }
 
 function resetAboutPage() {
@@ -87,13 +114,6 @@ function showAboutHome() {
   if (home) home.hidden = false;
   if (sub) sub.hidden = true;
   if (body) body.innerHTML = '';
-}
-
-function leaveAboutPage() {
-  showAboutHome();
-  state.harmonySettingCat = aboutPrevCat || 'security';
-  if (typeof applySettingsCategory === 'function') applySettingsCategory(true);
-  const c = $('#content'); if (c) c.scrollTop = 0;
 }
 
 function openAboutSub(kind) {
@@ -148,49 +168,35 @@ function aboutCmpVer(a, b) {
   return 0;
 }
 
-/* ---------------- 功能介绍：GitHub Releases 开发历史 ---------------- */
+/* ---------------- 功能介绍：本地 CHANGELOG.md 开发历史 ---------------- */
 async function loadAboutFeatures(body) {
-  const now = Date.now();
-  if (aboutState.releases && now - aboutState.releasesAt < ABOUT_RELEASES_TTL) {
-    renderAboutFeatures(body);
-    return;
-  }
-  body.innerHTML = aboutLoadingHtml('正在从 GitHub 获取开发历史…');
+  body.innerHTML = aboutLoadingHtml('正在读取本地开发历史…');
   try {
-    const list = await aboutFetchJson(`${ABOUT_API}/releases?per_page=100`);
-    if (!Array.isArray(list) || !list.length) throw new Error('GitHub 上还没有发布记录');
-    aboutState.releases = list;
-    aboutState.releasesAt = Date.now();
-    if (aboutState.sub === 'features') renderAboutFeatures(body);
+    const r = await api('/api/about/features');
+    const list = Array.isArray(r && r.items) ? r.items : [];
+    if (!list.length) throw new Error('本地开发历史为空');
+    if (aboutState.sub === 'features') renderAboutFeatures(body, list);
   } catch (e) {
     if (aboutState.sub !== 'features') return;
-    body.innerHTML = aboutErrorHtml('获取开发历史失败', e.message, 'verRetryFeatures');
+    body.innerHTML = aboutErrorHtml('读取开发历史失败', e.message, 'verRetryFeatures', false);
     const retry = $('#verRetryFeatures');
     if (retry) retry.onclick = () => loadAboutFeatures(body);
   }
 }
 
-function renderAboutFeatures(body) {
-  const list = aboutState.releases || [];
-  body.innerHTML = `<div class="ver-releases">${list.map((r, i) => {
-    const tag = String(r.tag_name || r.name || '').trim();
-    const date = String(r.published_at || r.created_at || '').slice(0, 10);
+function renderAboutFeatures(body, list) {
+  body.innerHTML = `<div class="ver-releases">${list.map((it, i) => {
+    const tag = String(it.tag || '').trim();
+    const name = String(it.name || '').trim();
     return `<details class="ver-rel"${i === 0 ? ' open' : ''}>
       <summary>
         <span class="ver-rel-tag">${esc(tag)}</span>
-        <span class="ver-rel-name">${esc(aboutReleaseTitle(r))}</span>
-        <span class="ver-rel-date">${esc(date)}</span>
+        <span class="ver-rel-name"${name ? ` title="${esc(name)}"` : ''}>${esc(name)}</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
       </summary>
-      <div class="ver-rel-body ver-md">${aboutMdToHtml(r.body || '（该版本暂无附加说明）')}</div>
+      <div class="ver-rel-body ver-md">${aboutMdToHtml(it.body || '（该版本暂无附加说明）')}</div>
     </details>`;
   }).join('')}</div>`;
-}
-
-function aboutReleaseTitle(r) {
-  const first = String(r.body || '').split('\n').find(l => l.trim() && !/^>/.test(l.trim())) || '';
-  const t = first.replace(/^#+\s*/, '').replace(/^v?\d+(?:\.\d+)*\s*[—–-]\s*/, '').trim();
-  return t || String(r.name || r.tag_name || '');
 }
 
 /** 极简 Markdown → HTML：只支持 Release 说明里用到的标题、引用、列表、粗体、行内代码与链接。 */
@@ -279,12 +285,15 @@ function renderAboutUpdate(body, info) {
 function aboutLoadingHtml(text) {
   return `<div class="ver-state"><div class="ver-spinner" aria-hidden="true"></div><p>${esc(text)}</p></div>`;
 }
-function aboutErrorHtml(title, msg, retryId) {
+function aboutErrorHtml(title, msg, retryId, showGitHub = true) {
+  const github = showGitHub
+    ? `<a class="ver-link" href="${esc(ABOUT_RELEASES_PAGE)}" target="_blank" rel="noopener">在 GitHub 上查看</a>`
+    : '';
   return `<div class="ver-state">
     <div class="ver-state-icon warn"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 17h.01"/></svg></div>
     <h3>${esc(title)}</h3>
     <p>${esc(msg || '请稍后重试')}</p>
     <button type="button" class="ver-btn ghost" id="${retryId}">重试</button>
-    <a class="ver-link" href="${esc(ABOUT_RELEASES_PAGE)}" target="_blank" rel="noopener">在 GitHub 上查看</a>
+    ${github}
   </div>`;
 }

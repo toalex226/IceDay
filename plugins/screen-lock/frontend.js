@@ -98,10 +98,10 @@
     const label = layer.querySelector('.screen-lock-label');
     const input = layer.querySelector('#screenLockPinInput');
     const foot = layer.querySelector('.screen-lock-foot');
-    if (sub) sub.textContent = hasPass ? '输入锁屏密码，继续使用 IceDay' : '点击解锁，继续使用 IceDay';
+    if (sub) { sub.textContent = hasPass ? '输入锁屏密码，继续使用 IceDay' : ''; sub.style.display = hasPass ? '' : 'none'; }
     if (label) label.style.display = hasPass ? '' : 'none';
     if (input) input.style.display = hasPass ? '' : 'none';
-    if (foot) foot.textContent = hasPass ? '锁定状态下内容不会显示。忘记密码可在关闭 IceDay 后删除 data/screen-lock.json 重置。' : '未设置锁屏密码，点击即可解锁；可在设置中设置密码。';
+    if (foot) { foot.textContent = hasPass ? '锁定状态下内容不会显示。忘记密码可在关闭 IceDay 后删除 data/screen-lock.json 重置。' : ''; foot.style.display = hasPass ? '' : 'none'; }
   }
 
   function applyLock(locked) {

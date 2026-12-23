@@ -6,6 +6,7 @@ const path = require('path');
 const { start } = require('../server.js');
 const store = require('../src/store');
 const { applyProxy } = require('../src/proxy');
+const { startMaximized } = require('./window-bounds');
 
 let win = null;
 let server = null;
@@ -54,32 +55,27 @@ async function createWindow() {
   // 端口 0 = 由系统分配空闲端口，避免与已运行的服务/浏览器模式冲突
   const { port, server: srv } = await start(0);
   server = srv;
-  // 启动即最大化（保留标题栏）。关键：用屏幕工作区尺寸做初始尺寸，让页面首帧就按全屏渲染。
-  // 若先用 1180x800 建窗、ready-to-show 再 maximize，页面会先按小窗口画一遍（4 列/32 本），
-  // resize 后才重绘成全屏数量（8 列/64 本），用户就看到「先窗口化、再跳全屏」的闪烁。
-  // 用工作区尺寸初始化既不破坏 ready-to-show 的无闪烁显示，也让首帧档位一次到位。
-  let initW = 1180, initH = 800;
+  // 启动即最大化（全屏工作区，保留标题栏，大窗口 8 本/行）。用工作区尺寸做初始尺寸，
+  // 让页面首帧就按大档渲染，避免「先窗口化、再跳全屏」的闪烁。
+  let initW = 1180, initH = 800, waW = 0, waH = 0;
   try {
     const wa = screen.getPrimaryDisplay().workAreaSize;
-    if (wa && wa.width > 0 && wa.height > 0) { initW = wa.width; initH = wa.height; }
+    if (wa && wa.width > 0 && wa.height > 0) {
+      waW = wa.width; waH = wa.height;
+      initW = waW; initH = waH;
+    }
   } catch (_) { /* 无屏幕信息时退回默认尺寸 */ }
   win = new BrowserWindow({
-    width: initW, height: initH, minWidth: 760, minHeight: 520,
+    x: 0, y: 0, width: initW, height: initH, minWidth: 760, minHeight: 520,
     title: 'IceDay', backgroundColor: '#ffffff', show: false,
     icon: path.join(__dirname, '..', 'public', 'icon.png'),
     webPreferences: { nodeIntegration: false, contextIsolation: true, spellcheck: false }
   });
-  // 置为最大化状态；页面首帧已是全屏尺寸，不会再跳档。
-  // 用 setNormalBounds 把「还原」后的尺寸设回原来的 1180x800（居中），保留原来的窗口语义。
+  // 隐藏状态下设置「向下还原」默认尺寸（一行 4 部）并最大化，再显示窗口：
+  // 首帧即最大化的工作区大档，且系统记住 4 部还原尺寸。规则全部在 desktop/window-bounds.js。
   win.once('ready-to-show', () => {
     if (!win || win.isDestroyed()) return; // 窗口在显示前已被销毁（例如很快退出）时不要再操作它
-    try {
-      const wa = screen.getPrimaryDisplay().workAreaSize;
-      const nx = Math.max(0, Math.round((wa.width - 1180) / 2));
-      const ny = Math.max(0, Math.round((wa.height - 800) / 2));
-      win.setNormalBounds({ x: nx, y: ny, width: 1180, height: 800 });
-    } catch (_) {}
-    win.maximize();
+    startMaximized(win, { width: waW, height: waH }, msg => console.log(msg));
     win.show();
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -147,7 +143,11 @@ async function createWindow() {
   } catch (e) { console.error('应用网络代理失败：' + e.message); }
 }
 
-app.whenReady().then(createWindow).catch(e => {
+app.whenReady().then(async () => {
+  // 启动先把上次保存的禁漫登录 Cookie 恢复到会话，避免重启/次日打开软件后登录态丢失。
+  try { await require('../src/fetch-window').restoreSessionCookies(); } catch (_) {}
+  await createWindow();
+}).catch(e => {
   console.error(e);
   dialog.showErrorBox('IceDay 启动失败', String(e.message || e));
   app.quit();
@@ -158,6 +158,7 @@ let backgroundStopped = false;
 function stopBackground() {
   if (backgroundStopped) return;
   backgroundStopped = true;
+  try { require('../src/fetch-window').flushSessionCookies(); } catch (_) {}
   try { require('../src/fetch-window').close(); } catch (_) {}
   try { require('../src/browser-cdp').releaseWorker(); } catch (_) {}
   try { require('../src/metadata').stopJmWorker('应用退出'); } catch (_) {}

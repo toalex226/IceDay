@@ -15,8 +15,15 @@ function habitList() { return state.boot?.readerHabits || []; }
 function habitById(id) { return habitList().find(h => h.id === id) || habitList()[0] || { id: '1-ltr', pages: 1, direction: 'ltr', name: '单页 · 从左到右' }; }
 /** 作品单独设置优先，否则跟随设置页的默认习惯。 */
 function currentHabitId() { return reader?.comic.habitId || state.boot?.settings?.defaultHabitId || '1-ltr'; }
-function habit() { return habitById(currentHabitId()); }
-function habitStep() { return habit().pages || 1; }
+function habit() {
+  const h = habitById(currentHabitId());
+  // 向下阅读固定单页（连续长卷），旧数据里的 2-down 也按单页渲染
+  if (h.direction !== 'down' || h.pages === 1) return h;
+  const single = habitList().find(x => x && x.id === '1-down');
+  return single && single.direction === 'down' && single.pages === 1
+    ? single : { id: '1-down', pages: 1, direction: 'down', name: '单页 · 向下阅读' };
+}
+function habitStep() { const h = habit(); return h.direction === 'down' ? 1 : (h.pages || 1); }
 function groupStart(i) {
   const step = habitStep(), last = Math.floor((reader.comic.pageUrls.length - 1) / step) * step;
   return Math.max(0, Math.min(Math.floor(i / step) * step, last));
@@ -52,6 +59,22 @@ function startAutoRead() {
   updateAutoBtn();
   autoRead.timer = setInterval(() => {
     if (!reader) return stopAutoRead();
+    if (habit().direction === 'down') {
+      const s = scrollEl();
+      // 已滚到底：顺序播放接下一部，否则停止
+      if (!s || s.scrollTop >= maxScroll() - 1) {
+        if (seqMode && seqMode.idx < seqMode.items.length - 1) { seqGo(1); return; }
+        return stopAutoRead('已读到最后一页，自动阅读已停止');
+      }
+      autoRead.left--;
+      if (autoRead.left <= 0) {
+        autoRead.left = autoInterval();
+        // 向下阅读是连续长卷：每次往下一屏（按像素滚动），不再整页跳
+        animateTo(Math.min(maxScroll(), s.scrollTop + s.clientHeight), 360);
+      }
+      updateAutoBtn();
+      return;
+    }
     const step = habitStep(), last = Math.floor((reader.comic.pageUrls.length - 1) / step) * step;
     if (reader.index >= last) {
       // 顺序播放中读到本作最后一页：自动接下一部，不打断阅读。
@@ -112,13 +135,11 @@ function habitDirHint(dir) {
     : dir === 'down' ? '↓ 平滑下滚 · ↑ 平滑上滚（滚轮 / 长按）'
       : '→ 下一页 · ← 上一页 · 滚轮翻页';
 }
-/* ----- 向下阅读：连续纵向滚动 + 平滑过渡 ----- */
-const WHEEL_MERGE = 90;      // 同一手势内连续 wheel 的合并窗口（远短于原先 350ms 硬冷却）
-const WHEEL_UNIT = 100;      // 累积多少像素的 delta 算再滚一屏
+/* ----- 向下阅读：连续长卷，浏览器原生滚动 + 翻页/自动阅读平滑过渡 ----- */
 const KEY_HOLD_DELAY = 220;  // 按住方向键多久后进入缓慢连续滚动（等首次过渡动画走完）
 const KEY_HOLD_SPEED = 14;   // 连续滚动每帧像素（约 1.2~1.5 秒过一屏）
-const scr = { raf: 0, driving: false, group: 0, tops: [], from: 0, to: 0, t0: 0, dur: 0 };
-const wheelState = { last: 0, accum: 0, steps: 0 };
+// snap：本次滚动动画的目标是否为某一页页首；-1 表示按像素滚动（如自动阅读每次一屏）
+const scr = { raf: 0, driving: false, group: 0, tops: [], from: 0, to: 0, t0: 0, dur: 0, snap: -1 };
 const flipWheelState = { last: 0, accum: 0, pages: 0 }; // 左右翻页习惯下的滚轮状态
 /* ---- Ctrl + 滚轮缩放漫画：以鼠标为锚点，放大后可拖动平移 ---- */
 const ZOOM_MIN = 0.5, ZOOM_MAX = 5;
@@ -195,7 +216,7 @@ function bindZoomDrag() {
   }
 }
 const hold = { dir: 0, raf: 0, start: 0, last: 0 };
-let progressAt = 0, lastProgressPage = -1, topRefreshRaf = 0;
+let progressAt = 0, lastProgressPage = -1;
 
 /* ---- 阅读统计：阅读时长（秒）与翻页数 ----
  * 开阅读器开始计时，页面隐藏时暂停，关阅读器/定时把增量上报后端累加。
@@ -260,24 +281,53 @@ function refreshTops() {
   const base = p.offsetTop;
   scr.tops = [...p.children].map(el => el.offsetTop - base);
 }
-function scheduleTopRefresh() {
-  if (topRefreshRaf) return;
-  topRefreshRaf = requestAnimationFrame(() => {
-    topRefreshRaf = 0;
-    if (habit().direction !== 'down' || !scrollEl()) return;
-    refreshTops();
-    if (scr.raf) scr.to = Math.min(scr.tops[scr.group] ?? 0, maxScroll());
-  });
+/** 连续长卷里某页图片加载完成（或失败）：撤掉一屏占位高度；
+ *  整页在视口上方时按高度变化补偿 scrollTop，当前阅读内容不跳动。 */
+function settleScrollPage(rgroup, rpage) {
+  if (!rgroup || !rpage || rpage.classList.contains('loaded')) return;
+  const s = scrollEl(), p = $('#rPages');
+  if (habit().direction !== 'down' || !s || !p) { rpage.classList.add('loaded'); return; }
+  const beforeScroll = s.scrollTop;
+  const beforeTop = rgroup.offsetTop - p.offsetTop;
+  const beforeH = rgroup.offsetHeight;
+  rpage.classList.add('loaded');
+  // 先读 offsetTop 触发布局，再读 scrollTop：内容变短时浏览器会先把 scrollTop 钳到新底部
+  const afterTop = rgroup.offsetTop - p.offsetTop;
+  const afterScroll = s.scrollTop;
+  const clamped = Math.abs(afterScroll - beforeScroll) > 0.5;
+  const ahead = beforeTop + beforeH <= beforeScroll + 1;
+  const d = afterTop - beforeTop;
+  if (!clamped) {
+    if (ahead) {
+      if (d) {
+        s.scrollTop = Math.max(0, beforeScroll + d);
+        if (scr.raf) scr.from += d;
+      }
+    } else if (beforeTop <= beforeScroll && beforeScroll < beforeTop + beforeH) {
+      // 占位期间正滚到本页空白区，图片加载后变矮：回到本页页首而不是直接跳到下一页
+      if (beforeScroll > afterTop + rgroup.offsetHeight) s.scrollTop = afterTop;
+    }
+  }
+  refreshTops();
+  if (scr.raf) {
+    if (scr.snap >= 0) scr.to = Math.min(scr.tops[scr.snap] ?? scr.to, maxScroll());
+    else if (ahead && !clamped && d) scr.to = Math.min(scr.to + d, maxScroll());
+    else scr.to = Math.min(scr.to, maxScroll());
+  } else syncVisibleGroup();
 }
 function cancelScrollAnim() {
   if (scr.raf) { cancelAnimationFrame(scr.raf); scr.raf = 0; }
-  scr.driving = false;
+  scr.driving = false; scr.snap = -1;
 }
 function visibleGroup() {
   const s = scrollEl(); if (!s) return 0;
-  const mid = s.scrollTop + s.clientHeight * .5;
+  if (!scr.tops.length) return 0;
+  // 已滚到底：最后一页比一屏矮时也判为最后一页
+  if (s.scrollTop > 0 && s.scrollTop >= maxScroll() - 1) return clampGroup(scr.tops.length - 1);
+  // 连续长卷以视口顶部边缘所在页为当前页：短页不会因视口中心落到下一页而误判
+  const edge = s.scrollTop + 4;
   let g = 0;
-  for (let k = 0; k < scr.tops.length; k++) { if (scr.tops[k] <= mid + 1) g = k; else break; }
+  for (let k = 0; k < scr.tops.length; k++) { if (scr.tops[k] <= edge) g = k; else break; }
   return clampGroup(g);
 }
 function maybeProgress(page, force = false) {
@@ -416,26 +466,29 @@ function updatePageInfo(index) {
 function syncVisibleGroup() {
   if (!reader || habit().direction !== 'down') return;
   const g = visibleGroup();
+  // 平滑滚动动画进行中 scr.group 保持目标页，避免中途翻页的目标被视口中途位置改写
+  if (!scr.raf) scr.group = g;
   if (reader.index !== g * habitStep()) { reader.index = g * habitStep(); updatePageInfo(reader.index); }
   else if (lastProgressPage === -1) updatePageInfo(reader.index);
 }
-function animateTo(to, dur) {
+function animateTo(to, dur, snap) {
   cancelScrollAnim();
   const s = scrollEl(); if (!s) return;
   to = Math.max(0, Math.min(to, maxScroll()));
   const from = s.scrollTop;
   if (dur === 0 || Math.abs(to - from) < 1) { s.scrollTop = to; syncVisibleGroup(); flushProgress(); return; }
   scr.from = from; scr.to = to; scr.t0 = performance.now(); scr.dur = dur; scr.driving = true;
+  scr.snap = typeof snap === 'number' ? snap : -1;
   const tick = now => {
     const s2 = scrollEl();
-    if (!s2) { scr.raf = 0; scr.driving = false; return; }
+    if (!s2) { scr.raf = 0; scr.driving = false; scr.snap = -1; return; }
     const p = Math.min(1, (now - scr.t0) / scr.dur);
     const e = p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
     scr.driving = true;
     s2.scrollTop = scr.from + (scr.to - scr.from) * e;
     syncVisibleGroup();
     if (p < 1) scr.raf = requestAnimationFrame(tick);
-    else { scr.raf = 0; scr.driving = false; syncVisibleGroup(); flushProgress(); }
+    else { scr.raf = 0; scr.driving = false; scr.snap = -1; syncVisibleGroup(); flushProgress(); }
   };
   scr.raf = requestAnimationFrame(tick);
 }
@@ -447,27 +500,12 @@ function scrollToGroup(g, dur) {
   scr.group = g;
   const to = Math.min(scr.tops[g] ?? 0, maxScroll());
   const d = dur === 0 ? 0 : (dur ?? Math.min(700, Math.max(260, 260 + Math.abs(to - s.scrollTop) / Math.max(1, s.clientHeight) * 150)));
-  animateTo(to, d);
+  animateTo(to, d, g);
 }
 function scrollByGroups(d) {
   hideSeqTip(); // 翻页就让「已自动切换」提示消失
   if (seqMode && seqAtEdge(d)) { seqGo(d); return; }
   return scrollToGroup(scr.group + d);
-}
-/** 滚轮：首下立即响应，同手势内的小 delta 合并，独立两次滚轮叠加成两屏。 */
-function onReaderWheel(e) {
-  const now = performance.now();
-  const fresh = now - wheelState.last > WHEEL_MERGE;
-  if (fresh) { wheelState.accum = 0; wheelState.steps = 0; scrollByGroups(e.deltaY > 0 ? 1 : -1); }
-  wheelState.last = now;
-  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? ($('#rScroll')?.clientHeight || 800) : 1;
-  wheelState.accum += Math.abs(e.deltaY) * unit;
-  const want = Math.min(3, Math.max(1, Math.round(wheelState.accum / WHEEL_UNIT)));
-  if (want > wheelState.steps) {
-    if (fresh) wheelState.steps = 1;
-    for (let k = wheelState.steps; k < want; k++) scrollByGroups(e.deltaY > 0 ? 1 : -1);
-    wheelState.steps = want;
-  } else if (fresh) wheelState.steps = 1;
 }
 /** 左右翻页习惯的滚轮：下滚=下一页，上滚=上一页；同一手势惯性最多翻两页。 */
 const FLIP_WHEEL_MERGE = 90;

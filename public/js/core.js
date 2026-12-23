@@ -7,9 +7,11 @@
 const $ = s => document.querySelector(s);
 const pathName = p => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-/** 文件体积的紧凑展示（设置页占用空间、转发压缩包大小等共用）。 */
+/** 文件体积的紧凑展示（设置页占用空间、转发压缩包大小等共用）：KB / MB / GB 三级。 */
 function fmtBytes(n) {
-  return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  const v = Number(n) || 0;
+  if (v >= 1073741824) return (v / 1073741824).toFixed(2) + ' GB';
+  return v >= 1048576 ? (v / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(v / 1024)) + ' KB';
 }
 const api = async (url, opts = {}) => {
   const r = await fetch(url, {
@@ -27,6 +29,19 @@ function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 2200);
 }
+/** 生成一次可中断操作的取消令牌，随请求体送给后端；点取消时 POST /api/cancel {token}。 */
+function makeCancelToken() {
+  const a = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a);
+  else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
+  return [...a].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+/** 告知后端中断指定令牌对应的操作。 */
+async function cancelOperation(token) {
+  if (!token) return;
+  try { await api('/api/cancel', { method: 'POST', body: { token } }); } catch (_) {}
+}
+
 /* 耗时操作遮罩：超过 400ms 才出现，小库瞬时完成不会闪；文件量大时模糊整页 + 中心转圈。 */
 let busyTimer = null, busyDepth = 0;
 function busyOn(text, immediate = false, onCancel = null) {

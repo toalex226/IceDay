@@ -45,8 +45,17 @@ async function applyCardDrag(id, collectionId) {
 }
 let navDrag = null;
 let tagPinDrag = null; // 详情页标签长按拖到左栏「我的标签」
+let tagSortDrag = null; // 左栏「我的标签」内部长按拖动排序
 document.addEventListener('mousedown', e => {
   if (e.button !== 0 || state.selectMode) return;
+  // 左栏「我的标签」芯片：长按 0.1 秒拖动排序（避开 × 删除按钮）。
+  const tagChip = e.target.closest('#tagList .tag-chip[data-tagkey]');
+  if (tagChip && !e.target.closest('.x')) {
+    const d = { key: tagChip.dataset.tagkey, x: e.clientX, y: e.clientY, active: false, over: '', after: false, moved: false };
+    d.timer = setTimeout(() => startTagSortDrag(d), 100);
+    tagSortDrag = d;
+    return;
+  }
   // 详情页标签：长按 0.1 秒后可拖到左栏做快捷入口（避开删除 × 与编辑态勾选 chip）。
   const chip = e.target.closest('.chip[data-searchtag]');
   if (chip && !e.target.closest('.chip-del,.chip-edit,.chip.pick')) {
@@ -105,8 +114,8 @@ document.addEventListener('mouseup', () => {
   setTimeout(() => { suppressClick = false; }, 90);
   if (target) applyCardDrag(d.id, target);
 });
-document.addEventListener('dragstart', e => { if (cardDrag || navDrag) e.preventDefault(); });
-window.addEventListener('blur', () => { cancelCardDrag(); cancelNavDrag(); });
+document.addEventListener('dragstart', e => { if (cardDrag || navDrag || tagSortDrag) e.preventDefault(); });
+window.addEventListener('blur', () => { cancelCardDrag(); cancelNavDrag(); cancelTagSortDrag(); });
 
 /* ---------- 左侧书库导航项：长按 0.1 秒拖动排序 ---------- */
 function clearNavDropMarks() {
@@ -226,6 +235,7 @@ document.addEventListener('mouseup', () => {
 
 /* ---------- 详情页标签 → 左栏快捷入口 / 其它标签字段（长按拖动） ---------- */
 // 四个可互相拖放的标签字段（详情页 .field[data-tagfield]）；禁漫号等非标签字段不参与。
+// 拖到其它标签字段＝移动（来源字段移除）；拖到左栏「我的标签」＝固定快捷入口（不影响作品字段）。
 const TAG_FIELD_FULL = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' };
 function startTagPinDrag(d) {
   d.active = true;
@@ -233,7 +243,7 @@ function startTagPinDrag(d) {
   const kind = PIN_FIELD_LABEL[d.field] || '标签';
   const ghost = document.createElement('div');
   ghost.className = 'drag-ghost nav-drag-ghost tag-pin-ghost';
-  ghost.innerHTML = `<em>${kind}</em><span>${esc(d.tag)}</span><small>拖到左栏「我的标签」或其它标签字段</small>`;
+  ghost.innerHTML = `<em>${kind}</em><span>${esc(d.tag)}</span><small>拖到「我的标签」固定；拖到其它字段移动</small>`;
   document.body.appendChild(ghost);
   d.ghost = ghost;
   document.body.classList.add('tag-pin-dragging');
@@ -273,35 +283,64 @@ document.addEventListener('mousemove', e => {
   if (target && fieldEl) fieldEl.classList.add('tag-field-target');
   $('#tagSection')?.classList.toggle('tag-pin-target', d.over);
   const small = d.ghost?.querySelector('small');
-  if (small) small.textContent = target ? `松手添加到「${TAG_FIELD_FULL[target] || target}」`
-    : d.over ? '松手即建立快捷入口' : '拖到左栏「我的标签」或其它标签字段';
+  if (small) small.textContent = target ? `松手从「${TAG_FIELD_FULL[d.field] || d.field}」移到「${TAG_FIELD_FULL[target] || target}」`
+    : d.over ? '松手即建立快捷入口' : '拖到「我的标签」固定；拖到其它字段移动';
 });
-/** 把标签从来源字段添加到另一个标签字段（保留原字段，可在原字段点 × 删除）。
- *  普通作品走 /meta 整字段保存；合集走 /bundleMeta 的 add，同步到所有分册。 */
-async function addTagToField(toField, tag) {
-  const label = TAG_FIELD_FULL[toField] || toField;
+/** 把标签从来源字段剪切到另一个标签字段（来源字段不再保留）。
+ *  先加进目标字段，确认成功（未被无效标签库拦截）后才从来源字段移除；
+ *  目标已有同名标签时跳过添加、只移除来源；目标拒绝/失败时来源保持不动。
+ *  普通作品走 /meta 整字段保存（来源被删值自动登记 excludedMeta）；
+ *  合集走 /bundleMeta 的 add → remove，同步到所有分册。 */
+async function moveTagToField(toField, tag, fromField) {
+  const toLabel = TAG_FIELD_FULL[toField] || toField;
+  const fromLabel = TAG_FIELD_FULL[fromField] || fromField || '原字段';
   const c = state.detail;
   if (!c || state.view !== 'detail') return;
   const key = x => String(x).trim().toLowerCase();
+  const k = key(tag);
+  const src = Array.isArray(c[fromField]) ? c[fromField] : [];
   const cur = Array.isArray(c[toField]) ? c[toField] : [];
-  if (cur.some(x => key(x) === key(tag))) { toast(`这部作品已经有这个${label}了：${tag}`); return; }
+  const inSource = src.some(x => key(x) === k);
+  const alreadyTo = cur.some(x => key(x) === k);
+  if (alreadyTo && !inSource) { toast(`这部作品已经有这个${toLabel}了：${tag}`); return; }
   try {
-    if (c.isBundle) {
-      const r = await api(`/api/comics/${encodeURIComponent(c.id)}/bundleMeta`, { method: 'POST', body: { op: 'add', field: toField, value: tag } });
-      if (!r.changed) { toast(`这个合集已经有这个${label}了：${tag}`); return; }
-      await refreshDetail();
-      toast(`已把「${tag}」添加到合集 ${r.changed} 部分册的${label}`);
-    } else {
-      const done = await api(`/api/comics/${encodeURIComponent(c.id)}/meta`, { method: 'POST', body: { [toField]: [...cur, tag] } });
-      // 新值被无效标签库拦截时，后端会放进 ignoredDropped 并丢弃，不能假装添加成功。
-      if (Array.isArray(done?.ignoredDropped) && done.ignoredDropped.length) {
-        toast(`「${tag}」已设为无效标签，不能添加`);
+    // 1) 目标字段还没有：先加到目标（失败或按无效标签丢弃则来源不动）。
+    if (!alreadyTo) {
+      if (c.isBundle) {
+        await api(`/api/comics/${encodeURIComponent(c.id)}/bundleMeta`, { method: 'POST', body: { op: 'add', field: toField, value: tag } });
+      } else {
+        const done = await api(`/api/comics/${encodeURIComponent(c.id)}/meta`, { method: 'POST', body: { [toField]: [...cur, tag] } });
+        if (Array.isArray(done?.ignoredDropped) && done.ignoredDropped.length) {
+          toast(`「${tag}」已设为无效标签，不能移到${toLabel}（仍保留在${fromLabel}）`);
+          return;
+        }
+      }
+    }
+    // 2) 目标已确认加上：从来源字段移除（剪切）。
+    if (inSource) {
+      try {
+        if (c.isBundle) {
+          await api(`/api/comics/${encodeURIComponent(c.id)}/bundleMeta`, { method: 'POST', body: { op: 'remove', field: fromField, value: tag } });
+        } else {
+          const rest = src.filter(x => key(x) !== k);
+          const done2 = await api(`/api/comics/${encodeURIComponent(c.id)}/meta`, { method: 'POST', body: { [fromField]: rest } });
+          if (Array.isArray(done2?.ignoredDropped) && done2.ignoredDropped.length) {
+            toast(`已移到${toLabel}，但从${fromLabel}移除时被拦截：${tag}`);
+            await refreshDetail();
+            return;
+          }
+        }
+      } catch (err) {
+        toast(`已加到${toLabel}，但从${fromLabel}移除失败：` + (err.message || '未知错误'));
+        await refreshDetail();
         return;
       }
-      await refreshDetail();
-      toast(`已把「${tag}」添加为${label}`);
     }
-  } catch (e) { toast('添加失败：' + (e.message || '未知错误')); }
+    await refreshDetail();
+    if (alreadyTo) toast(`已从${fromLabel}移除「${tag}」（${toLabel}已有）`);
+    else if (c.isBundle) toast(`已把「${tag}」移到合集所有分册的${toLabel}（从${fromLabel}移除）`);
+    else toast(`已把「${tag}」从${fromLabel}移到${toLabel}`);
+  } catch (e) { toast('移动失败：' + (e.message || '未知错误')); }
 }
 document.addEventListener('mouseup', async () => {
   const d = tagPinDrag;
@@ -311,7 +350,7 @@ document.addEventListener('mouseup', async () => {
   endTagPinDragVisuals(d);
   if (!d.moved) { suppressClick = false; return; } // 长按后原地松手：仍按普通点击
   setTimeout(() => { suppressClick = false; }, 90);
-  if (d.overField) { await addTagToField(d.overField, d.tag); return; }
+  if (d.overField) { await moveTagToField(d.overField, d.tag, d.field); return; }
   if (!d.over) return;
   try {
     const r = await api('/api/pin-tags', { method: 'POST', body: { tag: d.tag, field: d.field } });
@@ -322,3 +361,87 @@ document.addEventListener('mouseup', async () => {
 });
 window.addEventListener('blur', cancelTagPinDrag);
 document.addEventListener('dragstart', e => { if (tagPinDrag?.active) e.preventDefault(); });
+
+/* ---------- 左栏「我的标签」：长按 0.1 秒拖动排序 ---------- */
+function clearTagSortMarks() {
+  document.querySelectorAll('#tagList .tag-chip.drop-before,#tagList .tag-chip.drop-after')
+    .forEach(el => el.classList.remove('drop-before', 'drop-after'));
+}
+function endTagSortDragVisuals(d) {
+  d.ghost?.remove();
+  document.body.classList.remove('tag-sort-dragging');
+  clearTagSortMarks();
+  document.querySelectorAll('#tagList .tag-chip.dragging').forEach(el => el.classList.remove('dragging'));
+}
+function cancelTagSortDrag() {
+  const d = tagSortDrag;
+  if (!d) return;
+  clearTimeout(d.timer); tagSortDrag = null;
+  if (!d.active) return;
+  endTagSortDragVisuals(d);
+  setTimeout(() => { suppressClick = false; }, 90);
+}
+function startTagSortDrag(d) {
+  d.active = true;
+  suppressClick = true;
+  const chip = document.querySelector(`#tagList .tag-chip[data-tagkey="${CSS.escape(d.key)}"]`);
+  const name = chip?.dataset.tag || d.key;
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost nav-drag-ghost tag-sort-ghost';
+  ghost.innerHTML = `<span>${esc(name)}</span><em>拖动调整顺序</em>`;
+  document.body.appendChild(ghost);
+  d.ghost = ghost;
+  document.body.classList.add('tag-sort-dragging');
+  chip?.classList.add('dragging');
+  Object.assign(ghost.style, { left: (d.x + 14) + 'px', top: (d.y + 14) + 'px' });
+}
+async function applyTagSortDrag(d) {
+  const chips = [...document.querySelectorAll('#tagList .tag-chip[data-tagkey]')];
+  const keys = chips.map(el => el.dataset.tagkey);
+  const from = keys.indexOf(d.key), over = keys.indexOf(d.over);
+  if (from < 0 || over < 0 || from === over) return;
+  const rest = keys.filter(k => k !== d.key);
+  const at = rest.indexOf(d.over);
+  if (at < 0) return;
+  rest.splice(at + (d.after ? 1 : 0), 0, d.key);
+  if (rest.every((k, i) => k === keys[i])) return;
+  try {
+    const r = await api('/api/tag-order', { method: 'POST', body: { order: rest } });
+    state.boot.tagOrder = r.tagOrder || rest;
+    renderTags();
+    toast('标签顺序已保存');
+  } catch (e) { toast(e.message || '标签排序失败'); renderTags(); }
+}
+document.addEventListener('mousemove', e => {
+  const d = tagSortDrag;
+  if (!d) return;
+  if (!d.active) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 14) { clearTimeout(d.timer); tagSortDrag = null; }
+    return;
+  }
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) d.moved = true;
+  Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
+  clearTagSortMarks();
+  d.over = ''; d.after = false;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const el = under?.closest?.('#tagList .tag-chip[data-tagkey]');
+  if (el) {
+    const r = el.getBoundingClientRect();
+    d.over = el.dataset.tagkey;
+    // 芯片可能换行：同一行按水平中点判左右，跨行按垂直中点判上下
+    const sameRow = e.clientY >= r.top && e.clientY <= r.bottom;
+    d.after = sameRow ? (e.clientX > r.left + r.width / 2) : (e.clientY > r.top + r.height / 2);
+    if (d.over !== d.key) el.classList.add(d.after ? 'drop-after' : 'drop-before');
+  }
+});
+document.addEventListener('mouseup', () => {
+  const d = tagSortDrag;
+  if (!d) return;
+  clearTimeout(d.timer); tagSortDrag = null;
+  if (!d.active) return;
+  endTagSortDragVisuals(d);
+  if (!d.moved && !d.over) { suppressClick = false; return; }
+  setTimeout(() => { suppressClick = false; }, 90);
+  if (d.over && d.over !== d.key) applyTagSortDrag(d);
+});
+document.addEventListener('dragstart', e => { if (tagSortDrag?.active) e.preventDefault(); });

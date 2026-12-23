@@ -233,7 +233,7 @@ function gotoPage(n) {
   // 批量操作按页进行，翻页时清空选择，避免选中不可见卡片
   if (state.selectMode) state.selected.clear();
   closeMenus(); $('#content').scrollTop = 0;
-  return render();
+  return render({ reuseDom: true });
 }
 /** 首页每行本数：与窗口档位、后端 /api/home 共用同一派生规则。 */
 function homePerRow() { return pageCols(); }

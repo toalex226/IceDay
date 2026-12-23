@@ -9,7 +9,139 @@
  * 窗口与主界面同一个 session，因此自动继承「设置 → 网络代理」里配好的代理。
  */
 
+const fs = require('fs');
+const path = require('path');
+
 const CHALLENGE_RE = /Just a moment|cf-challenge|challenge-platform|cf-browser-verification|turnstile|Verifying you are human|Attention Required|安全检查|正在验证/i;
+
+/**
+ * 禁漫登录 Cookie 持久化（2026-12-23 新增）：
+ * 禁漫的 ipb_member_id / ipb_pass_hash 等登录 Cookie 是「会话 Cookie」（没有过期时间），
+ * Chromium 默认只在内存里保存、不写盘，软件一退出登录态就没了，下次要重新登录。
+ * 这里把 18comic / jmcomic 域名的 Cookie 存到 data/jm-session-cookies.json（data/*.json 已在 .gitignore），
+ * 启动时恢复到同一个默认 session；只作用于抓取窗口/直连网络共用的 Electron 会话。
+ */
+const SESSION_COOKIE_FILE = path.join(__dirname, '..', 'data', 'jm-session-cookies.json');
+const JM_COOKIE_HOST_RE = /(?:^|\.)(?:18comic(?:\.[a-z]+)*|jmcomic\d*)$/i;
+const jmCookies = new Map(); // domain|path|name -> 序列化 Cookie
+let jmCookiesLoaded = false;
+let jmCookieTimer = null;
+let jmCookiesWatching = false;
+let restorePromise = null;
+
+function isJmHost(host) {
+  return JM_COOKIE_HOST_RE.test(String(host || '').replace(/^\./, '').trim());
+}
+
+function cookieKey(c) {
+  return String(c.domain || '') + '|' + String(c.path || '/') + '|' + String(c.name || '');
+}
+
+function serializeCookie(c) {
+  const out = {
+    name: c.name, value: c.value, domain: c.domain, path: c.path || '/',
+    secure: !!c.secure, httpOnly: !!c.httpOnly, sameSite: c.sameSite || 'unspecified'
+  };
+  if (!c.session && typeof c.expirationDate === 'number') out.expirationDate = c.expirationDate;
+  return out;
+}
+
+function loadJmCookies() {
+  if (jmCookiesLoaded) return;
+  jmCookiesLoaded = true;
+  try {
+    const arr = JSON.parse(fs.readFileSync(SESSION_COOKIE_FILE, 'utf8'));
+    for (const c of (Array.isArray(arr) ? arr : [])) {
+      if (!c || !c.name || !c.domain || !isJmHost(c.domain)) continue;
+      jmCookies.set(cookieKey(c), c);
+    }
+  } catch (_) { /* 首次或损坏：按空继续 */ }
+}
+
+function saveJmCookies() {
+  try {
+    const arr = [...jmCookies.values()].filter(c => !(c.expirationDate && c.expirationDate * 1000 <= Date.now()));
+    fs.mkdirSync(path.dirname(SESSION_COOKIE_FILE), { recursive: true });
+    const tmp = SESSION_COOKIE_FILE + '.tmp.' + process.pid;
+    const json = JSON.stringify(arr);
+    fs.writeFileSync(tmp, json, 'utf8');
+    try { fs.renameSync(tmp, SESSION_COOKIE_FILE); } catch (_) {
+      fs.writeFileSync(SESSION_COOKIE_FILE, json, 'utf8');
+      try { fs.unlinkSync(tmp); } catch (_e) { /* 已清理 */ }
+    }
+  } catch (e) {
+    console.error('保存禁漫会话 Cookie 失败', e && e.message);
+  }
+}
+
+function scheduleSaveJmCookies() {
+  if (jmCookieTimer) return;
+  jmCookieTimer = setTimeout(() => { jmCookieTimer = null; saveJmCookies(); }, 400);
+  if (jmCookieTimer.unref) jmCookieTimer.unref();
+}
+
+function watchJmCookies(ses) {
+  if (jmCookiesWatching || !ses || !ses.cookies || typeof ses.cookies.on !== 'function') return;
+  jmCookiesWatching = true;
+  try {
+    ses.cookies.on('changed', (_e, cookie, _cause, removed) => {
+      if (!cookie || !isJmHost(cookie.domain)) return;
+      const key = cookieKey(cookie);
+      if (removed) jmCookies.delete(key);
+      else jmCookies.set(key, serializeCookie(cookie));
+      scheduleSaveJmCookies();
+    });
+  } catch (_) { jmCookiesWatching = false; }
+}
+
+/** 启动时把上次保存的禁漫 Cookie 恢复到默认 session（同一进程只做一次，失败不影响启动）。 */
+async function restoreSessionCookies() {
+  if (restorePromise) return restorePromise;
+  restorePromise = (async () => {
+    const el = parts();
+    if (!el) return false;
+    const ses = el.session && el.session.defaultSession;
+    if (!ses) return false;
+    loadJmCookies();
+    watchJmCookies(ses);
+    let restored = 0;
+    for (const c of [...jmCookies.values()]) {
+      if (c.expirationDate && c.expirationDate * 1000 <= Date.now()) continue;
+      const host = String(c.domain || '').replace(/^\./, '');
+      if (!host) continue;
+      const url = (c.secure === false ? 'http://' : 'https://') + host + (c.path || '/');
+      const details = { url, name: c.name, value: c.value, path: c.path || '/', secure: !!c.secure, httpOnly: !!c.httpOnly };
+      if (c.domain) details.domain = c.domain;
+      if (typeof c.expirationDate === 'number') details.expirationDate = c.expirationDate;
+      if (c.sameSite && c.sameSite !== 'unspecified') details.sameSite = c.sameSite;
+      try { await ses.cookies.set(details); restored++; } catch (_) { /* 单条失败不阻断其它 Cookie */ }
+    }
+    try { await ses.cookies.flushStore(); } catch (_) {}
+    return restored > 0;
+  })().catch(() => false);
+  return restorePromise;
+}
+
+/** 把 session 里当前所有禁漫 Cookie 立刻存一份（登录确认成功时调用，双保险）。 */
+async function snapshotJmCookies() {
+  const el = parts();
+  if (!el) return;
+  const ses = el.session && el.session.defaultSession;
+  if (!ses || typeof ses.cookies.get !== 'function') return;
+  try {
+    const all = await ses.cookies.get({});
+    loadJmCookies();
+    for (const c of (Array.isArray(all) ? all : [])) {
+      if (c && isJmHost(c.domain)) jmCookies.set(cookieKey(c), serializeCookie(c));
+    }
+    saveJmCookies();
+  } catch (_) { /* 读取失败时仍有 changed 事件兜底 */ }
+}
+
+/** 退出前同步落盘一次（changed 事件已更新内存表，这里只负责写文件）。 */
+function flushSessionCookies() {
+  saveJmCookies();
+}
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
@@ -136,6 +268,7 @@ function ensureWindow({ show = true } = {}) {
 async function open(url) {
   const el = parts();
   if (!el) throw new Error('当前是浏览器/命令行模式，不能打开软件内抓取窗口');
+  await restoreSessionCookies();
   const w = ensureWindow({ show: true });
   const target = String(url || '').trim();
   lastError = '';
@@ -155,21 +288,22 @@ function pathOf(u) {
 
 /**
  * 在抓取窗口里加载 url 并取回 HTML。
- * 首次几秒没拿到页面就把窗口显示出来，让用户可能需要在里面点一下验证。
+ * 自动抓取全程在后台隐藏运行：新建窗口不显示，卡验证或超时也不自动亮窗（失败作品会进抓取失败库，
+ * 用户需要时可从设置页手动打开抓取窗口完成验证后到失败库重抓）。用户已手动打开的可见窗口保持原样。
  * 任一时刻只允许一个调用（批量抓取本来就是串行的）。
  */
 async function fetchHtml(url, { waitMs = 30000 } = {}) {
   if (!parts()) throw new Error('当前环境不能使用软件内抓取窗口');
   if (busy) throw new Error('抓取窗口正忙，请稍后再试');
+  await restoreSessionCookies();
   busy = true;
   lastError = '';
   lastRedirect = '';
   try {
-    // 窗口本来没开：直接亮出来让用户看到（可能需要在里面过验证）；
-    // 已经开着且可见：不打扰，按原样复用。开始时不可见的，抓完再藏回去。
+    // 抓取窗口始终在后台运行：新建窗口不显示，已存在则沿用（用户手动打开的可见窗口不隐藏、不抢焦点）。
     const existed = alive();
     const wasVisible = existed && (() => { try { return win.isVisible(); } catch (_) { return false; } })();
-    const w = ensureWindow({ show: !existed });
+    const w = ensureWindow({ show: false });
     const wantPath = pathOf(url);
     // 请求的就是作品页时，站点可能把旧编号跳到新编号（/album/1167470 → /album/1167288）。
     // 页面本身是作品页就该收下，否则会被误判成「抓不到 / 搜不到」。
@@ -187,7 +321,6 @@ async function fetchHtml(url, { waitMs = 30000 } = {}) {
 
     const startedAt = Date.now();
     const deadline = startedAt + waitMs;
-    let revealed = false;
     while (Date.now() < deadline) {
       await sleep(700);
       // 页面正在跳转/过验证时 executeJavaScript 可能一直不返回，必须带上界，否则循环停不下来。
@@ -219,16 +352,10 @@ async function fetchHtml(url, { waitMs = 30000 } = {}) {
         if (!wasVisible) { try { w.hide(); } catch (_) {} }
         return s.h;
       }
-      // 卡在验证页：把窗口亮出来让用户点一下（只提醒一次）。复用的隐藏窗口也一样要亮。
-      if (!revealed && Date.now() - startedAt > 3500 && CHALLENGE_RE.test(String(s.h || '').slice(0, 8000))) {
-        revealed = true;
-        try { if (win.isMinimized()) win.restore(); win.showInactive(); } catch (_) {}
-      }
     }
-    // 超时：留下窗口，用户可以在里面继续验证，下次抓取直接复用
-    try { if (win.isMinimized()) win.restore(); win.showInactive(); } catch (_) {}
+    // 超时也不亮窗：保持后台隐藏，失败作品交给上层记入抓取失败库。
     throw new Error(`抓取窗口在 ${Math.round(waitMs / 1000)} 秒内没拿到成品页${lastTitle ? '（当前标题：' + lastTitle + '）' : ''}。`
-      + '窗口已留给你，在里面完成验证后重试即可。');
+      + '未抓取到作品，已入失败库；可在设置→打开抓取窗口完成验证后到失败库重抓。');
   } finally {
     busy = false;
   }
@@ -285,46 +412,44 @@ function judgeLoginCookie(cookies) {
  * 判断抓取窗口所在会话在某个站点是否已登录。
  * 这条路不依赖 Python/jmcomic：用户在抓取窗口里登录过，Cookie 就留在本机 session 里，
  * 抓取时窗口请求会自动带上，所以「登录态」在这里同样成立。
- * 返回 { available, loggedIn, via, url, error, note }；只读，不改窗口状态（没开就用隐藏窗口读一次）。
+ * 严格只读：不新建/不关闭窗口、不调用 loadURL 刷新或跳转；只读当前 session Cookie，
+ * 窗口已打开且正停在该站点时才读取当前页面 HTML，绝不打断用户正在进行的登录。
+ * 返回 { available, loggedIn, via, url, error, note }。
  */
 async function loginState(baseUrl) {
   const el = parts();
   if (!el) {
     return { available: false, loggedIn: false, via: '', url: '', error: '当前不是桌面客户端，读不到浏览器登录态' };
   }
+  await restoreSessionCookies();
   const target = String(baseUrl || '').trim();
   if (!target) return { available: true, loggedIn: false, via: '', url: '', error: '没有可用的站点地址' };
-  // 正在为抓取加载页面：这时候再导航会打断那一次抓取，直接让调用方稍后再试。
+  // 正在为抓取加载页面：不要插手，直接让调用方稍后再测。
   if (busy) {
     return { available: true, loggedIn: false, via: '', url: currentUrl(), error: '抓取窗口正在抓取，稍后再测登录态' };
   }
-
-  const created = !alive();
-  const w = ensureWindow({ show: false });
-  const wasVisible = (() => { try { return w.isVisible(); } catch (_) { return false; } })();
+  const ses = alive() ? win.webContents.session : (el.session && el.session.defaultSession);
+  if (!ses) {
+    return { available: true, loggedIn: false, via: '', url: currentUrl(), error: '读不到浏览器会话' };
+  }
   let cookies = [];
-  try { cookies = await w.webContents.session.cookies.get({ url: target }); } catch (_) {}
+  try { cookies = await ses.cookies.get({ url: target }); } catch (_) {}
   const ck = judgeLoginCookie(cookies);
   const hasLoginCookie = ck.ok;
 
   let html = '';
-  try {
-    // 窗口当前就在这个站上（用户刚登录完）：直接读当前页，不重载、不打断他。
-    let sameHost = false;
-    try { const cur = currentUrl(); sameHost = !!cur && new URL(cur).host === new URL(target).host; } catch (_) {}
-    if (!sameHost) {
-      w.loadURL(target).catch(() => {});
-      const deadline = Date.now() + 12000;
-      while (Date.now() < deadline) {
-        await sleep(400);
-        if ((await jsEval(w, 'document.readyState', 2500)) === 'complete') break;
-      }
-    }
-    html = (await jsEval(w, 'document.documentElement?document.documentElement.outerHTML:""', 4000)) || '';
-  } catch (_) { /* 页面没加载出来就退回 Cookie 判断 */ }
-  finally {
-    // 只是为了判定而新建的隐藏窗口：读完关掉，别留在后台。
-    if (created && !wasVisible) { try { w.close(); } catch (_) {} }
+  let quietNote = '';
+  if (alive()) {
+    try {
+      let sameHost = false;
+      const cur = currentUrl();
+      try { sameHost = !!cur && new URL(cur).host === new URL(target).host; } catch (_) {}
+      // 窗口在别的页面时不跳转、不刷新：保留用户当前页面与登录操作。
+      if (sameHost) html = (await jsEval(win, 'document.documentElement?document.documentElement.outerHTML:""', 4000)) || '';
+      else quietNote = '抓取窗口当前不在该站点页面（不会主动跳转或刷新，避免打断登录操作）';
+    } catch (_) { /* 页面读不到就退回 Cookie 判断 */ }
+  } else {
+    quietNote = '抓取窗口尚未打开（这里只读本机会话 Cookie，不会新建或关闭窗口）';
   }
 
   const signOut = SIGN_OUT_RE.test(html);
@@ -334,10 +459,12 @@ async function loginState(baseUrl) {
   let via = signOut ? 'page' : '';
   // 页面能读到、并且明确是「登录/注册」入口：以页面为准，不看 Cookie（登出后 Cookie 可能残留）。
   if (!loggedIn && html && hasLoginCookie && !signIn) { loggedIn = true; via = 'cookie'; }
-  // 页面没读到（站点被墙/一直跳转）：只有 IPB 登录凭据才敢断定，反爬签名 Cookie 不算。
+  // 页面没读到（未开窗 / 不在站点页 / 加载中）：只有 IPB 登录凭据才敢断定，反爬签名 Cookie 不算。
   if (!loggedIn && !html && hasLoginCookie) { loggedIn = true; via = 'cookie'; }
   // 只有 igneous / avs 这类反爬签名：说明不了登录态，明确告诉用户去窗口里登录。
   const antiBotOnly = !ck.ok && ck.names.some(n => /^(igneous|avs)$/i.test(n));
+  // 确认已登录就立刻把会话 Cookie（含禁漫登录 Cookie）存盘，避免下次退出丢登录态。
+  if (loggedIn) { try { await snapshotJmCookies(); } catch (_) {} }
 
   return {
     available: true, loggedIn, via, url: currentUrl(),
@@ -353,7 +480,7 @@ async function loginState(baseUrl) {
         ? '页面里仍是「登录/注册」入口，说明这个窗口还没登录禁漫'
         : (html
           ? '页面里没看到登录状态，请确认抓取窗口里已登录禁漫'
-          : '抓取窗口没能加载站点页面')))
+          : (quietNote || '抓取窗口没能加载站点页面'))))
       + (antiBotOnly ? '（本机只有 igneous/avs 这类反爬签名 Cookie，它们不等于已登录）' : ''),
   };
 }
@@ -364,6 +491,7 @@ async function hasLogin(baseUrl) {
   if (!el) return false;
   const target = String(baseUrl || '').trim();
   if (!target) return false;
+  await restoreSessionCookies();
   try {
     const ses = alive() ? win.webContents.session : (el.session && el.session.defaultSession);
     if (!ses) return false;
@@ -381,4 +509,4 @@ function close() {
   return { closed: wasAlive };
 }
 
-module.exports = { status, open, fetchHtml, close, peek, loginState, hasLogin, chromeUA };
+module.exports = { status, open, fetchHtml, close, peek, loginState, hasLogin, chromeUA, restoreSessionCookies, snapshotJmCookies, flushSessionCookies };

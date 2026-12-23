@@ -6,7 +6,7 @@ const { nowISO, idFrom } = require('./util');
 const { parseFolderName, repairTitle, nameKey } = require('./scanner');
 const { DEFAULT_HABIT_ID, HABIT_IDS } = require('./habits');
 const { tagKey, ignoredKey, findSimilarGroups, similarity } = require('./tag-normalize');
-const { normalizeAuthorTags, fillAuthorsFromTitle } = require('./author-tags');
+const { normalizeAuthorTags, fillAuthorsFromTitle, mergeSplitSymbolAuthors } = require('./author-tags');
 const { detachByIds } = require('./bundles');
 const dataBackup = require('./data-backup');
 
@@ -54,7 +54,7 @@ function renameWithRetry(from, to) {
 }
 
 /** 属于用户数据的顶层字段：只写 user.json，library.json 里不再保存。 */
-const USER_TOP_KEYS = ['collections', 'shelfTags', 'pinTags', 'ignoredTags', 'tagAliases', 'equivalentTags', 'readerThemes', 'bookmarks', 'readStats', 'ehBindings', 'user', 'settings'];
+const USER_TOP_KEYS = ['collections', 'shelfTags', 'pinTags', 'tagOrder', 'ignoredTags', 'tagAliases', 'equivalentTags', 'readerThemes', 'bookmarks', 'readStats', 'ehBindings', 'user', 'settings'];
 /** 属于用户数据的作品关联字段：按 comicId 存到 user.json 的 comics 映射，加载时合并回作品对象。 */
 const USER_COMIC_KEYS = ['favorite', 'collectionId', 'liked', 'rating', 'reviews', 'views', 'progress', 'lastRead', 'excludedMeta'];
 
@@ -93,6 +93,7 @@ const DEFAULT = () => ({
   collections: [{ id: 'default', name: '默认收藏夹', builtin: true }], // 收藏夹（default 为内置）
   shelfTags: [],     // 左栏用户自建的筛选标签
   pinTags: [],       // 左栏快捷入口：从详情页拖来的标签 [{ tag, field }]，field 决定按哪个字段筛
+  tagOrder: [],      // 左栏「我的标签」自定义显示顺序（标签芯片的稳定键列表）
   ignoredTags: [],   // 无效标签库：[{ field, name, createdAt }]，添加后立刻从全库对应字段里清除
   tagAliases: [],    // 相似标签库别名：[{ field, alias, canonical, createdAt }]，合并后写入，搜索/筛选/写入统一走 canonical
   equivalentTags: [], // 等效标签（搜索等同，不折叠写入）：[{ field, names:[a,b], createdAt }]；相似标签页查看/解除
@@ -319,9 +320,32 @@ class Store {
   normalizeLegacyAuthorTags() {
     const list = Array.isArray(this.data.comics) ? this.data.comics : [];
     let changed = false;
+    // 两处已确认等价的作者写法：只保留规范写法一个标签（别名供未来抓取 canonicalizeList 折叠）。
+    // 仅当库内某部作品同时存在两种写法时才补记别名，清理干净后不再重复补，尊重用户以后手动删别名。
+    const dupPairs = [['烧肉食べたい', '焼肉食べたい'], ['Dramus', 'ドラムス']];
+    for (const [alias, canonical] of dupPairs) {
+      const ka = tagKey(alias), kc = tagKey(canonical);
+      const bothSeen = list.some(c => Array.isArray(c && c.authors)
+        && c.authors.some(x => tagKey(x) === ka) && c.authors.some(x => tagKey(x) === kc));
+      if (bothSeen && !this.tagAliases.some(a => a && a.field === 'authors' && tagKey(a.alias) === ka)) {
+        this.data.tagAliases = [...this.tagAliases, { field: 'authors', alias, canonical, createdAt: nowISO() }];
+        this._aliasRev = -1;
+        changed = true;
+      }
+    }
     for (const c of list) {
       if (!c || !Array.isArray(c.authors) || !c.authors.length) continue;
       const next = normalizeAuthorTags(c.authors, 10);
+      if (next.length === c.authors.length && next.every((x, i) => x === c.authors[i])) continue;
+      c.authors = next;
+      changed = true;
+    }
+    // 旧版把名字自带符号旁的顿号也当并列拆开（如 ごん。、黒斎 → ごん。 + 黒斎）：按标题作者段合并回整名。
+    for (const c of list) {
+      if (!c || !Array.isArray(c.authors) || !c.authors.length) continue;
+      const titles = [c.folderName, c.title].filter(Boolean);
+      if (!titles.length) continue;
+      const next = mergeSplitSymbolAuthors(c.authors, titles);
       if (next.length === c.authors.length && next.every((x, i) => x === c.authors[i])) continue;
       c.authors = next;
       changed = true;
@@ -334,6 +358,30 @@ class Store {
       const next = fillAuthorsFromTitle(c.authors, titles, 10, excluded);
       if (next.length === c.authors.length && next.every((x, i) => x === c.authors[i])) continue;
       c.authors = next;
+      changed = true;
+    }
+    for (const c of list) {
+      if (!c || !Array.isArray(c.authors) || !c.authors.length) continue;
+      const out = [], aliasKeys = new Set();
+      let aliasHit = false;
+      for (const raw of c.authors) {
+        const resolved = String(this.resolveAlias('authors', raw) ?? '').trim();
+        if (!resolved) continue;
+        const key = tagKey(resolved) || resolved.toLowerCase();
+        if (resolved !== raw) {
+          // 只折叠别名带来的重复：同一规范写法已经在列表里就跳过。
+          aliasHit = true;
+          if (aliasKeys.has(key) || out.some(x => (tagKey(x) || x.toLowerCase()) === key)) continue;
+          aliasKeys.add(key); out.push(resolved);
+        } else {
+          // 非别名写法原样保留（不顺手合并其他繁简/近似重复作者）。
+          if (aliasKeys.has(key)) continue;
+          out.push(raw);
+        }
+      }
+      if (!aliasHit) continue;
+      if (out.length === c.authors.length && out.every((x, i) => x === c.authors[i])) continue;
+      c.authors = out;
       changed = true;
     }
     return changed;
@@ -1696,6 +1744,15 @@ class Store {
   removeShelfTag(tag) {
     this.data.shelfTags = this.data.shelfTags.filter(t => t.toLowerCase() !== tag.toLowerCase());
     this.save();
+  }
+
+  /** 左栏「我的标签」拖动排序：只接受字符串键并去重，不要求与当前标签完全一致（新增/删除的键自然忽略）。 */
+  setTagOrder(order) {
+    if (!Array.isArray(order)) return false;
+    const clean = [...new Set(order.map(x => String(x || '').trim()).filter(Boolean))];
+    this.data.tagOrder = clean;
+    this.save();
+    return true;
   }
 
   /** 左栏快捷标签：同一 tag+field 只留一条（不同字段可同名，如「作者A」与「标签A」）。 */

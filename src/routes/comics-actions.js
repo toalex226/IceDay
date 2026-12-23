@@ -7,6 +7,7 @@
 const {
   bookmarksPayload,
   bundleMembers,
+  bundleReadingProgress,
   fileUrl,
   fs,
   idFrom,
@@ -96,9 +97,12 @@ module.exports = async function handleComicsActions(req, res, u, body, rawBgUplo
       const b = store.comic(c.inBundleId);
       if (b) out.bundleInfo = { id: b.id, title: splitBilingualTitle(b.title).title, order: (b.bundleIds || []).indexOf(c.id) + 1, total: (b.bundleIds || []).length };
     }
-    if (c.isBundle) out.bundleItems = bundleMembers(c).map((m, i) => ({
-      ...publicComic(m), order: i + 1, pages: m.pageCount || 0
-    }));
+    if (c.isBundle) {
+      out.bundleItems = bundleMembers(c).map((m, i) => ({
+        ...publicComic(m), order: i + 1, pages: m.pageCount || 0
+      }));
+      out.bundleProgress = bundleReadingProgress(c);
+    }
     return sendJson(res, 200, out);
   }
 

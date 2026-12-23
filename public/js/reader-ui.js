@@ -7,26 +7,33 @@
 function buildReaderStage() {
   const h = habit(), vert = h.direction === 'down';
   syncSeekDirection(); // 阅读方向可能刚变过，进度条要跟着镜像
+  // 向下阅读是连续长卷：不铺覆盖式点击热区（否则会挡住右侧滚动条），点击翻页交给舞台点击处理
   const hits = vert
-    ? `<div class="reader-hit top" data-flip="-1"></div><div class="reader-hit bottom" data-flip="1"></div>`
+    ? ''
     : `<div class="reader-hit left" data-flip="${h.direction === 'rtl' ? 1 : -1}"></div><div class="reader-hit right" data-flip="${h.direction === 'rtl' ? -1 : 1}"></div>`;
   const st = $('#rStage');
   if (!st) return;
   cancelScrollAnim(); stopKeyHold();
   flipWheelState.last = 0; flipWheelState.accum = 0; flipWheelState.pages = 0;
   st.classList.toggle('down', vert);
+  // 向下阅读固定按阅读区宽度铺开长卷（适应宽度），无需再切换「适应宽度 / 适应屏幕」
+  const fitBtn = $('#rFit'); if (fitBtn) fitBtn.hidden = vert;
   if (vert) {
-    const urls = reader.comic.pageUrls, step = h.pages, groups = [];
-    for (let g = 0; g * step < urls.length; g++) {
-      const pages = [];
-      for (let k = g * step; k < Math.min(urls.length, (g + 1) * step); k++) pages.push(k);
-      groups.push(`<div class="rgroup ${step === 2 ? 'two' : ''}" data-group="${g}">` +
-        pages.map(k => `<div class="rpage"><img src="${esc(urls[k])}" alt="" data-page="${k}" loading="${Math.abs(g - scr.group) <= 1 ? 'eager' : 'lazy'}" decoding="async"></div>`).join('') + '</div>');
+    const urls = reader.comic.pageUrls, groups = [];
+    // 向下固定单页（连续长卷）：一页一个 .rgroup，高度随图片原比例展开
+    for (let g = 0; g < urls.length; g++) {
+      groups.push(`<div class="rgroup" data-group="${g}"><div class="rpage"><img src="${esc(urls[g])}" alt="" data-page="${g}" loading="${Math.abs(g - scr.group) <= 1 ? 'eager' : 'lazy'}" decoding="async"></div></div>`);
     }
-    st.innerHTML = `<div class="rzoom-layer" id="rZoomLayer"><div class="reader-scroll" id="rScroll"><div class="reader-pages col scroll ${step === 2 ? 'two' : 'one'}" id="rPages">${groups.join('')}</div></div></div>${hits}`;
+    st.innerHTML = `<div class="rzoom-layer" id="rZoomLayer"><div class="reader-scroll" id="rScroll"><div class="reader-pages col scroll one" id="rPages">${groups.join('')}</div></div></div>`;
     const sc = scrollEl();
     sc.onscroll = () => { if (!scr.driving && !hold.raf) cancelScrollAnim(); syncVisibleGroup(); };
-    st.querySelectorAll('#rPages img').forEach(im => im.addEventListener('load', scheduleTopRefresh, { once: true }));
+    sc.onpointerdown = () => { if (scr.raf) cancelScrollAnim(); }; // 用户拖动滚动条/点击时由用户接管滚动，停掉自动过渡
+    st.querySelectorAll('#rPages img').forEach(im => {
+      const grp = im.closest('.rgroup'), page = im.closest('.rpage');
+      const done = () => settleScrollPage(grp, page);
+      im.addEventListener('load', done, { once: true });
+      im.addEventListener('error', done, { once: true });
+    });
     setScreenHeight(); refreshTops();
   } else {
     st.innerHTML = `<div class="rzoom-layer" id="rZoomLayer"><div class="reader-pages row ${h.pages === 2 ? 'two' : 'one'}" id="rPages"></div></div>${hits}`;
@@ -92,13 +99,24 @@ async function openReader(id, page = null, opts = {}) {
     return go('detail', { comicId: c.bundleInfo.id });
   }
   if (c.lost || !c.pageUrls?.length) { toast('关联漫画已失联，无法阅读'); return false; }
+  // 单独从合集的某一分册进入阅读：自动补上该合集的顺序播放上下文，
+  // 读到末页会像「顺序播放」一样接下一部（退出阅读器即结束）。
+  if (!seqMode && c.bundleInfo?.id) {
+    try {
+      const b = await api('/api/comics/' + encodeURIComponent(c.bundleInfo.id));
+      const items = (b.bundleItems || []).slice().sort((x, y) => (x.order || 0) - (y.order || 0));
+      const at = items.findIndex(m => String(m.id) === String(c.id));
+      if (at >= 0 && items.length > 1) {
+        seqMode = { bundleId: b.id, items: items.map(m => ({ id: m.id, title: m.title, order: m.order })), idx: at };
+      }
+    } catch (_) { /* 合集读不到就按单本阅读 */ }
+  }
   // 阅读器请求带上 read=1：超大页由后端降采样缓存，避免每页下载/解码几十 MB 原图。
   c.pageUrls = c.pageUrls.map(u => u + (u.includes('?') ? '&' : '?') + 'read=1');
   reader = { comic: c, index: 0 };
   readTrackStart(); // 阅读统计：本次阅读会话开始计时
   readTrack.lastPage = -1; // 换部作品时重置翻页基准：切书不算翻页
   scr.group = 0; scr.tops = []; lastProgressPage = -1; progressAt = 0;
-  wheelState.last = 0; wheelState.accum = 0; wheelState.steps = 0;
   const r = $('#reader'); r.hidden = false;
   r.innerHTML = `<div class="reader-bar"><button id="rBack">‹ 返回</button><span class="rtitle">${esc(c.title)}</span>
     <span class="rspacer"></span><span id="rCount"></span><button id="rZoomInfo" class="rzoom-info" hidden title="按住 Ctrl + 滚轮缩放漫画；放大后可拖动平移。点击复位到 100%">100%</button><button id="rBookmark" title="为当前页添加书签">书签</button><button id="rHabit">习惯</button><button id="rAuto" title="${esc(currentHotkey() ? '自动阅读快捷键：' + hotkeyLabel(currentHotkey()) : '可在设置里配置自动阅读快捷键')}">自动阅读</button><button id="rBg">背景</button><button id="rHq" class="${hqOn() ? 'active' : ''}" title="高清化：锐化画面、提升对比度，让线条和文字更清晰（可随时开关）">高清</button><button id="rFit">适应宽度</button></div>
@@ -110,14 +128,22 @@ async function openReader(id, page = null, opts = {}) {
     <div class="reader-foot"><span id="rFootHint"></span><input id="rPage" type="number" min="1"><span id="rTotal"></span></div>`;
   $('#rBack').onclick = closeReader;
   $('#rStage').onclick = e => {
-    const hit = e.target.closest('.reader-hit'); if (hit) flip(Number(hit.dataset.flip));
+    const hit = e.target.closest('.reader-hit'); if (hit) return flip(Number(hit.dataset.flip));
+    if (!reader || habit().direction !== 'down') return;
+    const sc = scrollEl(); if (!sc) return;
+    // 连续长卷：点在右侧原生滚动条区域只滚动，不当作点击翻页
+    const r = sc.getBoundingClientRect(), bar = sc.offsetWidth - sc.clientWidth;
+    if (bar > 0 && e.clientX >= r.right - bar - 1 && e.clientX <= r.right) return;
+    const rr = $('#rStage').getBoundingClientRect();
+    flip(e.clientY - rr.top < rr.height * 0.5 ? -1 : 1); // 上半区上一页页首，下半区下一页页首
   };
   $('#rStage').onwheel = e => {
-    e.preventDefault();
     // 按住 Ctrl（Mac 用 Command）时滚轮只缩放漫画：不翻页，也不触发浏览器整页缩放。
-    if (e.ctrlKey || e.metaKey) return zoomAt(e);
-    if (habit().direction === 'down') onReaderWheel(e);
-    else onFlipWheel(e); // 左右翻页习惯也支持鼠标滚轮
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); return zoomAt(e); }
+    // 向下阅读是连续长卷：滚轮交给浏览器原生连续滚动，不再逐屏翻页
+    if (habit().direction === 'down') { if (scr.raf) cancelScrollAnim(); return; }
+    e.preventDefault();
+    onFlipWheel(e); // 左右翻页习惯仍用滚轮翻页
   };
   $('#rPage').onchange = e => show(Number(e.target.value) - 1);
   $('#rHq').onclick = () => setHq(!hqOn());
@@ -147,14 +173,14 @@ async function openReader(id, page = null, opts = {}) {
 }
 function openReaderHabitMenu(btn, force = false) {
   return openReaderMenuToggled('habit', btn, () => {
-  const h = habit(), custom = !!reader?.comic.habitId;
+  const h = habit(), custom = !!reader?.comic.habitId, down = h.direction === 'down';
   const m = document.createElement('div');
   m.className = 'reader-menu habit-menu';
   m.innerHTML = `<div class="menu-label">每屏页数</div>
-    <div class="habit-grid">${HABIT_PAGES.map(([id, , name]) => `<button data-habitpages="${id}" class="${String(h.pages) === id ? 'active' : ''}">${name}</button>`).join('')}</div>
+    <div class="habit-grid">${HABIT_PAGES.map(([id, , name]) => `<button data-habitpages="${id}" class="${String(h.pages) === id ? 'active' : ''}"${down && id === '2' ? ' disabled title="向下阅读固定单页"' : ''}>${name}</button>`).join('')}</div>
     <div class="menu-label">阅读方向</div>
     <div class="habit-grid three">${HABIT_DIRS.map(([id, name]) => `<button data-habitdir="${id}" class="${h.direction === id ? 'active' : ''}">${name}</button>`).join('')}</div>
-    <div class="menu-hint">当前：${esc(h.name)}（${custom ? '本部单独设置' : '跟随默认'}）</div>
+    <div class="menu-hint">当前：${esc(h.name)}（${custom ? '本部单独设置' : '跟随默认'}）${down ? ' · 向下阅读固定单页' : ''}</div>
     <button id="rHabitReset" ${custom ? '' : 'disabled style="color:#777"'}>恢复默认习惯</button>`;
   return m;
   }, force);
@@ -189,8 +215,8 @@ async function applyComicHabit(id) {
     toast(id ? `本部已设为「${habit().name}」` : '已恢复默认习惯');
   } catch (e) { toast(e.message); }
 }
-/** 阅读页改习惯时只动一个维度，另一维度沿用当前值。 */
-function habitIdFrom(pages, dir) { return pages + '-' + dir; }
+/** 阅读页改习惯时只动一个维度，另一维度沿用当前值；向下阅读固定单页。 */
+function habitIdFrom(pages, dir) { return (dir === 'down' ? '1' : pages) + '-' + dir; }
 async function setDefaultHabit(pages, dir) {
   const cur = habitById(state.boot.settings.defaultHabitId);
   const id = habitIdFrom(pages || String(cur.pages), dir || cur.direction);
@@ -374,13 +400,22 @@ function seqAtEdge(d) {
   const last = Math.floor((n - 1) / step) * step;
   return d > 0 ? reader.index >= last : reader.index <= 0;
 }
-/** 开始顺序播放：按合集的编纂顺序从第 startIndex 部（0-based，默认 0）读起。 */
-async function startBundlePlay(bundle, startIndex = 0) {
+/** 开始顺序播放：默认从合集上次读到的分册续读（该分册沿用自身页进度）；
+ *  显式传 startIndex（如「从头开始」/ 选集播放）则从该部第 1 页开始。 */
+async function startBundlePlay(bundle, startIndex = null, opts = {}) {
   const items = (bundle?.bundleItems || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   if (items.length < 2) return toast('合集至少要 2 部作品才能顺序播放');
-  const at = Math.max(0, Math.min(items.length - 1, Number(startIndex) || 0));
+  const bp = bundle?.bundleProgress;
+  let at, resume = !!opts.resume;
+  if (startIndex === null || startIndex === undefined) {
+    if (bp && Number(bp.order) >= 1) { at = Number(bp.order) - 1; resume = true; }
+    else at = 0;
+  } else {
+    at = Number(startIndex) || 0;
+  }
+  at = Math.max(0, Math.min(items.length - 1, at));
   seqMode = { bundleId: bundle.id, items: items.map(m => ({ id: m.id, title: m.title, order: m.order })), idx: at - 1 };
-  const ok = await seqGo(1, true);
+  const ok = await seqGo(1, true, { resume });
   if (!ok && seqMode) { seqMode = null; toast('合集里没有可阅读的作品'); }
 }
 
@@ -406,12 +441,14 @@ function openBundleEpisodePicker(bundle) {
     el.onclick = () => {
       const i = Number(el.dataset.eppick);
       closeModal();
-      startBundlePlay(bundle, i);
+      startBundlePlay(bundle, i, { resume: true });
     };
   });
 }
-/** 顺序播放切到下一部（dir=1）或上一部（dir=-1）；跳过失联作品。 */
-async function seqGo(dir, first = false) {
+/** 顺序播放切到下一部（dir=1）或上一部（dir=-1）；跳过失联作品。
+ *  first + opts.resume：首部按它自己的阅读进度续读（合集「继续阅读」）；
+ *  其余首部/向后翻仍从第 1 页开始，向前翻（dir<0）落在该部最后一屏。 */
+async function seqGo(dir, first = false, opts = {}) {
   if (!seqMode || seqBusy) return false;
   if (!first && !reader) return false;
   let i = seqMode.idx + dir;
@@ -422,7 +459,8 @@ async function seqGo(dir, first = false) {
     while (i >= 0 && i < seqMode.items.length) {
       const it = seqMode.items[i];
       flushProgress();
-      const ok = await openReader(it.id, dir > 0 || first ? 0 : -1, { allowMember: true, keepFull: wasFull });
+      const page = first ? (opts.resume ? null : 0) : (dir > 0 ? 0 : -1);
+      const ok = await openReader(it.id, page, { allowMember: true, keepFull: wasFull });
       if (ok) {
         seqMode.idx = i;
         if (!first) {
@@ -452,4 +490,25 @@ function onAnyUserAction(e) {
   else stopAutoRead(msg);
 }
 ['mousedown', 'touchstart', 'wheel', 'contextmenu', 'keydown'].forEach(t => document.addEventListener(t, onAnyUserAction, true));
+// 连续长卷的页高按阅读区宽度展开：窗口尺寸变化后重算占位高度与各页位置，保持当前页不跑偏
+let readerResizeRaf = 0;
+window.addEventListener('resize', () => {
+  if (!reader || habit().direction !== 'down' || readerResizeRaf) return;
+  readerResizeRaf = requestAnimationFrame(() => {
+    readerResizeRaf = 0;
+    if (!reader || habit().direction !== 'down') return;
+    const s = scrollEl(); if (!s) return;
+    const g = visibleGroup();
+    setScreenHeight(); refreshTops();
+    if (scr.raf) {
+      scr.to = scr.snap >= 0
+        ? Math.min(scr.tops[scr.snap] ?? scr.to, maxScroll())
+        : Math.min(scr.to, maxScroll());
+      return;
+    }
+    scr.group = g;
+    s.scrollTop = Math.min(scr.tops[g] ?? 0, maxScroll());
+    syncVisibleGroup();
+  });
+});
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';

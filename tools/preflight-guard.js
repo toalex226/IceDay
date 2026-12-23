@@ -1,0 +1,217 @@
+'use strict';
+
+/* IceDay · 流程门禁（零依赖）
+ * 把「五步 + 归属评估 + 验证」从口头承诺变成可执行的收工检查。
+ * 用法：
+ *   node tools/preflight-guard.js plan  <plan.json>   开工前：校验声明齐全，并快照当前工作树基线
+ *   node tools/preflight-guard.js check               收工前：校验声明、范围锁、单一真相、语法与日志
+ *   node tools/preflight-guard.js prove               用真实历史错误回放，证明每条检查都拦得住
+ * 决策与规则表见 AGENTS.md；本脚本与 check/prove 共用同一个 evaluate()，本地与 CI 跑同一命令。
+ */
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+const PLAN_PATH = path.join(ROOT, '.workbuddy', 'preflight-plan.json');
+const LOG_DIR = path.join(ROOT, '.workbuddy', 'memory');
+
+const OWNER = ['owner', 'candidates', 'notDoing'];
+const FIVE = ['discover', 'inspect', 'propose', 'review', 'decide'];
+const REQUIRED = [...OWNER, 'allowedFiles', 'verify'];
+
+function gitStatus() {
+  // -uall 必须带：否则未追踪的新目录只报目录名（?? tools/），目录内新增文件会绕过范围锁
+  const out = execFileSync('git', ['status', '--porcelain', '-z', '-uall'], { cwd: ROOT, encoding: 'utf8' });
+  return out.split('\0').filter(Boolean).map(line => line.slice(3).replace(/\\/g, '/')).sort();
+}
+/** 未追踪文件的内容指纹：git status 对未追踪文件只报 ?? 路径，改了内容也不会变，
+ *  单靠路径差集会漏掉「修改基线里已有的未追踪文件」，故 plan 时记哈希、check 时复比。 */
+function untrackedHashes() {
+  const out = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: ROOT, encoding: 'utf8' });
+  const hashes = {};
+  for (const rel of out.split('\0').filter(Boolean)) {
+    const abs = path.join(ROOT, rel);
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile())
+      hashes[rel] = require('crypto').createHash('sha1').update(fs.readFileSync(abs)).digest('hex');
+  }
+  return hashes;
+}
+function todayLog() {
+  const d = new Date();
+  const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.md`;
+  const file = path.join(LOG_DIR, key);
+  return { file, text: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '' };
+}
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+function syntaxOf(files) {
+  const bad = [];
+  for (const rel of files) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) { bad.push(`${rel}: 文件不存在`); continue; }
+    const src = fs.readFileSync(abs, 'utf8');
+    if (rel.endsWith('.js')) {
+      try { new Function(src); } catch (e) { bad.push(`${rel}: JS 语法错误 ${e.message}`); }
+    } else if (rel.endsWith('.css')) {
+      const open = (src.match(/\{/g) || []).length, close = (src.match(/\}/g) || []).length;
+      if (open !== close) bad.push(`${rel}: CSS 花括号不平衡 ${open}/${close}`);
+    }
+  }
+  return bad;
+}
+function duplicateRules(files) {
+  const bad = [];
+  for (const rel of files) {
+    if (!rel.endsWith('.js')) continue;
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) continue;
+    const src = fs.readFileSync(abs, 'utf8');
+    // 单一真相：ignoredKey 现有前后端两份历史实现（src/tag-normalize.js + public/js/core.js），
+    // 只对「新增第三处 / 在既有文件里再加一份」失败，不因改动既有文件而误报，架构收敛另立单项。
+    const defs = (src.match(/function\s+ignoredKey\s*\(/g) || []).length;
+    const baseline = { 'src/tag-normalize.js': 1, 'public/js/core.js': 1 }[rel] || 0;
+    if (defs > baseline)
+      bad.push(`${rel}: 新增 ignoredKey() 定义（现有 ${defs} 处，基线 ${baseline}）；唯一权威在 src/tag-normalize.js，前端应消费 bootstrap 的 ignoredTags[].key`);
+    // 单一真相：合集成员排除只允许在 src/api-shared.js 的 visibleComics() 等既有入口
+    if (/\!\w+\.inBundleId/.test(src) && rel !== 'src/api-shared.js')
+      bad.push(`${rel}: 新增散落的 inBundleId 排除规则，请统一走 src/api-shared.js 的 visibleComics()`);
+  }
+  return bad;
+}
+
+/** 纯函数：真实 check 与历史 prove 共用，保证「检查」不是自说自话。 */
+function evaluate({ plan, changes = [], baseline = [], syntax = [], duplicates = [], logText = '', mode = 'check' }) {
+  const errors = [];
+  if (!plan || typeof plan !== 'object') return { ok: false, errors: ['缺少开工声明 .workbuddy/preflight-plan.json'] };
+  for (const key of REQUIRED) {
+    const v = plan[key];
+    const empty = Array.isArray(v) ? v.length === 0 : (v === undefined || v === null || String(v).trim() === '');
+    if (empty) errors.push(`开工声明缺少「${key}」——请先走完五步（发掘/检查/提出想法/审视/决策）并给出唯一归属、不做项与允许文件`);
+  }
+  const five = plan.five || {};
+  for (const key of FIVE) {
+    if (typeof five[key] !== 'string' || five[key].trim() === '')
+      errors.push(`五步审视缺少「${key}」——五步（发掘/检查/想法/审视/决策）必须走完`);
+  }
+  if (!Array.isArray(plan.allowedFiles) || plan.allowedFiles.length === 0)
+    errors.push('allowedFiles 不能为空——必须先定唯一归属模块与允许改动的文件');
+  const base = new Set(baseline || []);
+  const delta = changes.filter(f => !base.has(f));
+  const bh = plan.baselineHashes || {};
+  const ch = plan.currentHashes || bh;
+  for (const f of Object.keys(ch)) if (ch[f] !== bh[f] && !delta.includes(f)) delta.push(f);
+  const allowed = new Set(plan.allowedFiles || []);
+  for (const f of delta) {
+    if (!allowed.has(f))
+      errors.push(`范围越界：${f} 不在本轮声明的允许文件内；唯一归属=${plan.owner || '未声明'}；如确需修改，先停下重新确认边界`);
+  }
+  for (const m of syntax) errors.push(m);
+  for (const m of duplicates) errors.push(m);
+  if (plan.dataTouched && !plan.backup)
+    errors.push('涉及真实 data/ 改动却未声明备份路径——先备份再动手');
+  if (mode === 'check') {
+    if (!/五步/.test(logText))
+      errors.push('当天开发日志缺少「五步」记录——边做边记，收工前补齐');
+    if (delta.length && !/验证/.test(logText))
+      errors.push('当天开发日志缺少「验证」记录——改完必须验证并落盘');
+  } else if (mode === 'prove' && plan.expectLog && !/验证/.test(logText)) {
+    errors.push('当天开发日志缺少「验证」记录');
+  }
+  return { ok: errors.length === 0, errors, delta };
+}
+
+function doPlan(file) {
+  const plan = readJson(file);
+  const pre = evaluate({ plan, changes: [], baseline: [], mode: 'plan' });
+  if (!pre.ok) { console.error(pre.errors.join('\n')); process.exit(1); }
+  plan.baseline = gitStatus();
+  plan.baselineHashes = untrackedHashes();
+  fs.mkdirSync(path.dirname(PLAN_PATH), { recursive: true });
+  fs.writeFileSync(PLAN_PATH, JSON.stringify(plan, null, 2), 'utf8');
+  console.log(`开工声明已登记：${plan.owner}，基线 ${plan.baseline.length} 项，允许文件 ${plan.allowedFiles.join(', ')}`);
+}
+
+function doCheck() {
+  const plan = readJson(PLAN_PATH);
+  const changes = gitStatus();
+  const { text: logText } = todayLog();
+  plan.currentHashes = untrackedHashes();
+  const delta = changes.filter(f => !(plan.baseline || []).includes(f));
+  const r = evaluate({
+    plan, changes, baseline: plan.baseline || [],
+    syntax: syntaxOf(delta), duplicates: duplicateRules(delta),
+    logText, mode: 'check'
+  });
+  // 把未追踪文件的哈希变化落回声明，供下次 check 作为新基线
+  plan.baselineHashes = plan.currentHashes;
+  if (!r.ok) { console.error('流程门禁未通过：\n- ' + r.errors.join('\n- ')); process.exit(1); }
+  console.log(`流程门禁通过：五步/归属齐全，本轮改动 ${r.delta.length} 个文件均在声明范围内，语法与日志已核对。`);
+}
+
+/* 真实历史错误回放：每例都取自 2026-12-23 日志中的实际纠偏，断言 evaluate() 必然拒绝。 */
+function doProve() {
+  const basePlan = {
+    task: '回放基线', want: '改搜索栏叉号对齐', how: '只改一条 CSS 规则', steps: ['评估', '改', '验证'],
+    owner: 'public/styles.css', candidates: ['public/styles.css', 'public/js/search.js'],
+    notDoing: ['不改搜索框宽度', '不新增 UI 要素'],
+    five: { discover: 'd', inspect: 'i', propose: 'p', review: 'r', decide: 'c' },
+    allowedFiles: [], verify: ['CSS 花括号平衡'], baseline: []
+  };
+  const cases = [
+    {
+      name: '12:10 只要求移「×」却拉宽搜索栏与下拉（范围越界）',
+      plan: { ...basePlan, allowedFiles: ['public/styles.css .sh-item-del'] },
+      changes: ['public/styles.css', '.search-wrap', '.search-history'],
+      expect: '范围越界'
+    },
+    {
+      name: '11:28 只要求章节栏左移却挤压作品详情（范围越界）',
+      plan: { ...basePlan, allowedFiles: ['.detail.has-chapters>.detail-chapters'] },
+      changes: ['public/styles.css', '.detail.has-chapters{max-width:1120px}'],
+      expect: '范围越界'
+    },
+    {
+      name: '11:46 编辑模式新增徽章/放弃按钮（违背 notDoing）',
+      plan: { ...basePlan, allowedFiles: ['public/js/detail.js'], notDoing: ['不新增 UI 要素'] },
+      changes: ['public/js/detail.js', '.detail-edit-mode-tag'],
+      expect: '范围越界'
+    },
+    {
+      name: '12:13 跳过五步直接动手（声明缺失）',
+      plan: { ...basePlan, five: { ...basePlan.five, review: '' } },
+      changes: [], expect: '五步审视缺少'
+    },
+    {
+      name: '12:15 只做语法检查、未验证真实交互路径（验证缺失）',
+      plan: { ...basePlan, allowedFiles: ['desktop/main.js'] },
+      changes: ['desktop/main.js'], mode: 'check', logText: '### 12:15 五步', expect: '缺少「验证」记录'
+    },
+    {
+      name: 'C4 新增散落 ignoredKey 实现（单一真相被破坏）',
+      plan: { ...basePlan, allowedFiles: ['public/js/core.js'] },
+      changes: ['public/js/core.js'], duplicates: ['public/js/core.js: 新增 ignoredKey() 定义'], expect: '新增 ignoredKey'
+    },
+    {
+      name: '真实 data/ 改动无备份（数据安全）',
+      plan: { ...basePlan, allowedFiles: ['data/library.json'], dataTouched: true, backup: '' },
+      changes: ['data/library.json'], expect: '未声明备份路径'
+    }
+  ];
+  let pass = 0;
+  for (const c of cases) {
+    const r = evaluate({ ...c, logText: c.logText || '### 回放 五步 验证' });
+    const hit = !r.ok && r.errors.some(e => e.includes(c.expect));
+    console.log(`${hit ? 'PASS' : 'FAIL'}  ${c.name}${hit ? '' : '  => ' + JSON.stringify(r.errors)}`);
+    if (hit) pass++;
+  }
+  console.log(`历史错误回放 ${pass}/${cases.length} 通过`);
+  if (pass !== cases.length) process.exit(1);
+}
+
+const [cmd, arg] = process.argv.slice(2);
+if (cmd === 'plan' && arg) doPlan(arg);
+else if (cmd === 'check') doCheck();
+else if (cmd === 'prove') doProve();
+else { console.error('用法: node tools/preflight-guard.js plan <plan.json> | check | prove'); process.exit(1); }

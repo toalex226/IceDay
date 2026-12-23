@@ -24,8 +24,8 @@ const SHOWCASE_ICONS = {
   compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
 };
-function showcaseHead(title, note = '', tools = '', countId = '') {
-  return `<div class="showcase-head"><h2>${esc(title)}</h2><div class="showcase-tools">${note ? `<span class="showcase-count"${countId ? ` id="${countId}"` : ''}>${esc(note)}</span>` : ''}${tools}</div></div>`;
+function showcaseHead(title, tools = '') {
+  return `<div class="showcase-head"><h2>${esc(title)}</h2><div class="showcase-tools">${tools}</div></div>`;
 }
 /* 滚动时把头像和名字定格在内容区顶部：只在资料横幅滚出视口后显示。 */
 function updateProfileSticky() {
@@ -319,10 +319,15 @@ function reviewListHtml(shown) {
     const cover = r.comic?.coverUrl
       ? `<img class="profile-review-cover" data-src="${esc(r.comic.coverUrl)}" alt="">`
       : '<span class="profile-review-cover profile-review-nocover">无封面</span>';
+    const detailId = r.comic?.id ? String(r.comic.id) : '';
+    const detailLabel = r.comic?.title ? `查看作品详情：${r.comic.title}` : '';
+    const mediaAttrs = detailId
+      ? ` data-detail="${esc(detailId)}" title="${esc(detailLabel)}" aria-label="${esc(detailLabel)}"`
+      : ' data-detail="" aria-disabled="true"';
     const date = r.updatedAt ? '编辑于 ' + esc(String(r.updatedAt).slice(0, 10)) : esc(String(r.createdAt || '').slice(0, 10));
     const excerpt = String(r.text || '').trim();
     return `<article class="profile-review-card ${r.comic?.harmonyExempt ? 'harmony-exempt' : ''}" style="--i:${i}">
-      <div class="profile-review-media">${cover}</div>
+      <button type="button" class="profile-review-media"${mediaAttrs}>${cover}</button>
       <div class="profile-review-body">
         <div class="profile-review-head">
           <button type="button" class="profile-review-title" data-detail="${esc(r.comic?.id || '')}">${esc(r.comic?.title || '未知作品')}</button>
@@ -446,7 +451,7 @@ function setupProfileEdit() {
       }
       if (sigClear) sigClear.disabled = !len;
       sigInput.style.height = 'auto';
-      sigInput.style.height = (sigInput.scrollHeight + 2) + 'px';
+      sigInput.style.height = sigInput.scrollHeight + 'px';
     };
     sigInput.oninput = () => {
       if (/[\r\n]/.test(sigInput.value)) sigInput.value = sigInput.value.replace(/[\r\n]+/g, ' ');
@@ -531,11 +536,10 @@ function setupProfileEdit() {
     btn.onclick = () => toggleInlinePanel(ed.panel === btn.dataset.inlinePanel ? '' : btn.dataset.inlinePanel);
   });
 
-  /* 精选挑选：改动后局部刷新面板 + 展柜 + 标题计数，不整页重绘。 */
+  /* 精选挑选：改动后局部刷新面板 + 展柜，不整页重绘。 */
   const paintFeatured = () => {
     const body = byId('featuredBody');
     if (body) { body.innerHTML = featuredGridHtml(ed.featured, '还没有精选作品，点上方「编辑」挑选'); setupCoverLoading(body); }
-    const cnt = byId('featuredCount'); if (cnt) cnt.textContent = `已选 ${ed.featured.length} / 8 部`;
   };
   let featuredResults = [], searchTimer = 0;
   const renderFeaturedPanel = () => {
@@ -549,7 +553,6 @@ function setupProfileEdit() {
         paintFeatured(); renderFeaturedPanel(); renderFeaturedResults();
       };
     });
-    const cnt = byId('fpCount'); if (cnt) cnt.textContent = `已选 ${ed.featured.length} / 8`;
   };
   const renderFeaturedResults = () => {
     const box = byId('fpResults'); if (!box) return;
@@ -590,7 +593,7 @@ function setupProfileEdit() {
     searchTimer = setTimeout(() => loadFeaturedCandidates(q), 220);
   };
 
-  /* 展示书评挑选：勾选最多 10 条；改动后局部刷新面板 + 「我的书评」列表 + 标题计数。 */
+  /* 展示书评挑选：勾选最多 10 条；改动后局部刷新面板 + 「我的书评」列表。 */
   const paintReviews = () => {
     const body = byId('reviewsBody'); if (!body) return;
     const shown = profileEditShownReviews(ed, reviews);
@@ -598,8 +601,6 @@ function setupProfileEdit() {
       ? (shown.length ? reviewListHtml(shown) : '<div class="empty" style="padding:26px">未选择展示的书评，点标题右侧「编辑」挑选</div>')
       : '<div class="empty" style="padding:26px">还没有写过书评</div>';
     setupCoverLoading(body);
-    const cnt = byId('reviewsCount');
-    if (cnt) cnt.textContent = reviews.length > shown.length ? `展示 ${shown.length} / ${reviews.length} 条` : `${reviews.length} 条`;
   };
   const renderReviewPanel = () => {
     const list = byId('prList'); if (!list) return;
@@ -615,7 +616,6 @@ function setupProfileEdit() {
         </label>`;
       }).join('')
       : '<div class="fp-empty">还没有写过书评</div>';
-    const cnt = byId('prCount'); if (cnt) cnt.textContent = `已选 ${curIds.size} / ${PROFILE_REVIEW_SHOW_MAX}`;
   };
   const prList = byId('prList');
   if (prList) prList.onchange = e => {
@@ -637,7 +637,7 @@ function setupProfileEdit() {
   const prReset = byId('prReset');
   if (prReset) prReset.onclick = () => { ed.reviewShow = null; renderReviewPanel(); paintReviews(); };
 
-  /* 展示收藏挑选：勾选最多 12 部；改动后局部刷新面板 + 「我的收藏」格子 + 标题计数。 */
+  /* 展示收藏挑选：勾选最多 12 部；改动后局部刷新面板 + 「我的收藏」格子。 */
   const paintFavorites = () => {
     const body = byId('favoritesBody'); if (!body) return;
     const shown = profileEditShownFavorites(ed, favorites);
@@ -645,8 +645,6 @@ function setupProfileEdit() {
       ? (shown.length ? favoriteGridHtml(shown) : '<div class="empty" style="padding:26px">未选择展示的收藏，点标题右侧「编辑」挑选</div>')
       : '<div class="hint" style="margin:0">还没有收藏作品</div>';
     setupCoverLoading(body);
-    const cnt = byId('favoritesCount');
-    if (cnt) cnt.textContent = favorites.length > shown.length ? `展示 ${shown.length} / ${favorites.length} 部` : `${favorites.length} 部`;
   };
   const renderFavoritesPanel = () => {
     const list = byId('fvList'); if (!list) return;
@@ -662,7 +660,6 @@ function setupProfileEdit() {
       }).join('')
       : '<div class="fp-empty">还没有收藏作品</div>';
     setupCoverLoading(list);
-    const cnt = byId('fvCount'); if (cnt) cnt.textContent = `已选 ${curIds.size} / ${PROFILE_FAV_SHOW_MAX}`;
   };
   const fvList = byId('fvList');
   if (fvList) fvList.onchange = e => {
@@ -712,18 +709,15 @@ function viewProfile() {
     ? profileEditShownFavorites(ed, favorites)
     : (savedShownFav.length ? savedShownFav : favorites.slice(0, PROFILE_FAV_SHOW_MAX));
   const featList = editing ? ed.featured : featured;
-  const featNote = `已选 ${featList.length} / 8 部`;
-  const revNote = reviews.length > shownReviews.length ? `展示 ${shownReviews.length} / ${reviews.length} 条` : `${reviews.length} 条`;
-  const favNote = favorites.length > shownFavorites.length ? `展示 ${shownFavorites.length} / ${favorites.length} 部` : `${favorites.length} 部`;
   const editBtn = panel => {
     const open = editing && ed.panel === panel;
     return `<button type="button" class="btn small showcase-edit" data-inline-panel="${panel}" aria-expanded="${open}">${open ? '完成' : '编辑'}</button>`;
   };
   const featuredHtml = `<section class="profile-section showcase profile-featured-section">
-    ${showcaseHead('精选', featNote, editing ? editBtn('featured') : '', 'featuredCount')}
+    ${showcaseHead('精选', editing ? editBtn('featured') : '')}
     <div id="featuredBody">${featuredGridHtml(featList, editing ? '还没有精选作品，点上方「编辑」挑选' : '还没有精选作品，点「编辑个人资料」挑选')}</div>
     ${editing ? `<div class="inline-edit" id="panelFeatured"${ed.panel === 'featured' ? '' : ' hidden'}>
-      <div class="fp-picker-head"><b>挑选精选作品</b><span id="fpCount"></span></div>
+      <div class="fp-picker-head"><b>挑选精选作品</b></div>
       <div class="hint" style="margin:0 0 7px">从书库里挑选最多 8 部，展示在「精选」展柜</div>
       <div class="fp-selected" id="fpSelected"></div>
       <input type="text" class="fp-search" id="fpSearch" maxlength="80" placeholder="搜索作品名 / 标签后点选（默认显示最近添加）" autocomplete="off">
@@ -731,12 +725,12 @@ function viewProfile() {
     </div>` : ''}
   </section>`;
   const reviewsHtml = `<section class="profile-section showcase">
-    ${showcaseHead('我的书评', revNote, editing ? editBtn('reviews') : '', 'reviewsCount')}
+    ${showcaseHead('我的书评', editing ? editBtn('reviews') : '')}
     <div id="reviewsBody">${reviews.length
       ? (shownReviews.length ? reviewListHtml(shownReviews) : '<div class="empty" style="padding:26px">未选择展示的书评，点标题右侧「编辑」挑选</div>')
       : '<div class="empty" style="padding:26px">还没有写过书评</div>'}</div>
     ${editing ? `<div class="inline-edit" id="panelReviews"${ed.panel === 'reviews' ? '' : ' hidden'}>
-      <div class="fp-picker-head"><b>展示书评</b><span id="prCount"></span></div>
+      <div class="fp-picker-head"><b>展示书评</b></div>
       <div class="hint" style="margin:0 0 7px">挑选「我的书评」里展示的条目，最多 ${PROFILE_REVIEW_SHOW_MAX} 条；不挑选时默认展示最新 ${PROFILE_REVIEW_SHOW_MAX} 条</div>
       <div class="pr-list" id="prList"></div>
       <div class="pr-actions"><button type="button" class="btn small" id="prReset">恢复默认（最新 ${PROFILE_REVIEW_SHOW_MAX} 条）</button></div>
@@ -815,12 +809,12 @@ function viewProfile() {
         ${featuredHtml}
         ${reviewsHtml}
         <section class="profile-section profile-favorites-section showcase">
-          ${showcaseHead('我的收藏', favNote, editing ? editBtn('favorites') : '', 'favoritesCount')}
+          ${showcaseHead('我的收藏', editing ? editBtn('favorites') : '')}
           <div id="favoritesBody">${favorites.length
             ? (shownFavorites.length ? favoriteGridHtml(shownFavorites) : '<div class="empty" style="padding:26px">未选择展示的收藏，点标题右侧「编辑」挑选</div>')
             : '<div class="hint" style="margin:0">还没有收藏作品</div>'}</div>
           ${editing ? `<div class="inline-edit" id="panelFavorites"${ed.panel === 'favorites' ? '' : ' hidden'}>
-            <div class="fp-picker-head"><b>展示收藏</b><span id="fvCount"></span></div>
+            <div class="fp-picker-head"><b>展示收藏</b></div>
             <div class="hint" style="margin:0 0 7px">挑选「我的收藏」里展示给别人的收藏，最多 ${PROFILE_FAV_SHOW_MAX} 部；不挑选时默认展示最近收藏的 ${PROFILE_FAV_SHOW_MAX} 部</div>
             <div class="pr-list" id="fvList"></div>
             <div class="pr-actions"><button type="button" class="btn small" id="fvReset">恢复默认（最近 ${PROFILE_FAV_SHOW_MAX} 部）</button></div>

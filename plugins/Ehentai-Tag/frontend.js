@@ -43,17 +43,32 @@
     const s = document.createElement('style');
     s.id = 'ehTagStyle';
     s.textContent = `
-      .eh-modal-overlay{position:fixed;inset:0;z-index:11000;background:rgba(15,23,42,.48);backdrop-filter:blur(3px);display:flex;align-items:flex-start;justify-content:center;padding:7vh 18px 20px;overflow:auto}
-      .eh-modal{background:#fff;color:#1f2937;border-radius:16px;box-shadow:0 24px 64px rgba(15,23,42,.28);width:min(760px,100%);max-height:84vh;display:flex;flex-direction:column;overflow:hidden}
+      .eh-modal-overlay{position:fixed;inset:0;z-index:11000;background:rgba(15,23,42,.48);backdrop-filter:blur(3px);display:flex;align-items:flex-start;justify-content:center;padding:6vh 18px 20px;overflow:auto}
+      .eh-modal{background:#fff;color:#1f2937;border-radius:16px;box-shadow:0 24px 64px rgba(15,23,42,.28);width:min(880px,100%);max-height:86vh;display:flex;flex-direction:column;overflow:hidden}
       .eh-modal-head{display:flex;align-items:flex-start;gap:12px;padding:16px 20px;border-bottom:1px solid #e8edf4}
       .eh-modal-head b{font-size:15px}
       .eh-sub{font-size:12px;color:#6b7a90;margin-top:4px;word-break:break-all}
       .eh-x{margin-left:auto;border:0;background:none;font-size:22px;line-height:1;color:#94a3b8;cursor:pointer}
+      .eh-local{display:flex;gap:14px;padding:12px 20px;border-bottom:1px solid #e8edf4;background:#f8fafc}
+      .eh-local-cover-wrap{flex:0 0 120px}
+      .eh-local-cover{width:120px;height:164px;padding:0;border:1px solid #dbe4ef;border-radius:10px;overflow:hidden;background:#eef2f7;cursor:zoom-in;display:block}
+      .eh-local-cover img{width:100%;height:100%;object-fit:cover;display:block}
+      .eh-local-nocover{width:120px;height:164px;border:1px dashed #cbd5e1;border-radius:10px;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:12px;background:#fff}
+      .eh-local-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+      .eh-local-tag{font-size:11px;color:#2563eb;font-weight:600;letter-spacing:.3px}
+      .eh-local-title{font-size:14px;font-weight:600;color:#1f2937;line-height:1.35;word-break:break-word}
+      .eh-local-meta{font-size:12px;color:#6b7a90}
+      .eh-local-previews{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+      .eh-local-page{position:relative;width:62px;height:84px;padding:0;border:1px solid #dbe4ef;border-radius:6px;overflow:hidden;background:#fff;cursor:zoom-in}
+      .eh-local-page img{width:100%;height:100%;object-fit:cover;display:block}
+      .eh-local-page span{position:absolute;left:0;right:0;bottom:0;font-size:10px;line-height:16px;text-align:center;background:rgba(15,23,42,.62);color:#fff}
+      .eh-local-tip{font-size:11px;color:#94a3b8}
       .eh-hint{font-size:12px;color:#6b7a90;padding:10px 20px 0}
       .eh-cand-list{padding:12px 16px 6px;overflow:auto;display:flex;flex-direction:column;gap:8px}
       .eh-cand-row{display:flex;align-items:center;gap:12px;padding:8px 10px;border:1px solid #e5ebf3;border-radius:10px;background:#fbfcfe}
       .eh-cand-row.eh-best{border-color:#2563eb;background:#eff6ff;box-shadow:0 0 0 1px #2563eb inset}
-      .eh-thumb{width:78px;height:78px;flex:0 0 78px;border-radius:8px;overflow:hidden;background:#eef2f7;display:flex;align-items:center;justify-content:center}
+      .eh-thumb{width:96px;height:128px;flex:0 0 96px;border-radius:8px;overflow:hidden;background:#eef2f7;display:flex;align-items:center;justify-content:center}
+      .eh-thumb-btn{width:100%;height:100%;padding:0;border:0;background:none;cursor:zoom-in;display:block}
       .eh-thumb img{width:100%;height:100%;object-fit:cover;display:block}
       .eh-nothumb{font-size:11px;color:#94a3b8}
       .eh-info{flex:1;min-width:0}
@@ -63,6 +78,9 @@
       .eh-best-badge{display:inline-block;margin-left:4px;padding:0 6px;border-radius:999px;background:#2563eb;color:#fff;font-size:10px;line-height:17px;font-weight:500;vertical-align:middle}
       .eh-warn{color:#dc2626}
       .eh-modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid #e8edf4}
+      .eh-zoom-overlay{position:fixed;inset:0;z-index:12100;background:rgba(8,12,20,.88);display:flex;align-items:center;justify-content:center;padding:24px;cursor:zoom-out}
+      .eh-zoom-overlay img{max-width:92vw;max-height:86vh;object-fit:contain;border-radius:8px;background:#fff;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+      .eh-zoom-tip{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);font-size:12px;color:#e2e8f0;background:rgba(15,23,42,.6);padding:4px 10px;border-radius:999px}
     `;
     document.head.appendChild(s);
   }
@@ -118,8 +136,22 @@
 
   /* ---------- 弹窗 ---------- */
   function closeEhModal() {
+    document.getElementById('ehZoomOverlay')?.remove();
     if (modalEl) { modalEl.remove(); modalEl = null; }
     activePendingId = '';
+  }
+
+  /** 点击图片放大对照（本地原作品封面 / 前几页 / 候选缩略图）：点任意处或按 Esc 关闭。 */
+  function openEhZoom(url) {
+    if (!url) return;
+    const src = String(url);
+    document.getElementById('ehZoomOverlay')?.remove();
+    const ov = document.createElement('div');
+    ov.id = 'ehZoomOverlay';
+    ov.className = 'eh-zoom-overlay';
+    ov.innerHTML = `<img src="${escHtml(src)}" alt=""><span class="eh-zoom-tip">点击任意处或按 Esc 关闭</span>`;
+    ov.addEventListener('click', () => ov.remove());
+    document.body.appendChild(ov);
   }
 
   function renderCandidates(pending, order, meta) {
@@ -134,7 +166,7 @@
       const best = info.distance !== undefined && info.distance <= HASH_MAX_DISTANCE;
       const distText = info.distance !== undefined && Number.isFinite(info.distance) ? ` · 相似差 ${info.distance}` : '';
       return `<div class="eh-cand-row${best ? ' eh-best' : ''}" data-ehrow="${idx}" data-ehgid="${escHtml(c.gid)}">
-        <div class="eh-thumb">${c.thumbUrl ? `<img src="${escHtml(c.thumbUrl)}" alt="" loading="lazy">` : '<span class="eh-nothumb">无图</span>'}</div>
+        <div class="eh-thumb">${c.thumbUrl ? `<button type="button" class="eh-thumb-btn" data-ehzoom="${escHtml(c.thumbUrl)}" title="点击放大"><img src="${escHtml(c.thumbUrl)}" alt="" loading="lazy"></button>` : '<span class="eh-nothumb">无图</span>'}</div>
         <div class="eh-info">
           <div class="eh-en">${escHtml(c.enTitle || '(无英文名)')}${best ? ' <span class="eh-best-badge">最可能</span>' : ''}</div>
           <div class="eh-jp">${escHtml(c.jpTitle || '(无日文名)')}</div>
@@ -174,6 +206,14 @@
     if (modalEl) closeEhModal();
     activePendingId = pending.id;
     document.getElementById('ehTagModalOverlay')?.remove();
+    const localCover = pending.localCoverFullUrl || pending.coverUrl || '';
+    const localPages = Array.isArray(pending.localPageUrls) ? pending.localPageUrls : [];
+    const localCoverHtml = localCover
+      ? `<button type="button" class="eh-local-cover" data-ehzoom="${escHtml(localCover)}" title="点击放大本地封面"><img src="${escHtml(localCover)}" alt="本地作品封面"></button>`
+      : '<div class="eh-local-nocover">本地无封面</div>';
+    const localPagesHtml = localPages.length
+      ? `<div class="eh-local-previews">${localPages.map((u, i) => `<button type="button" class="eh-local-page" data-ehzoom="${escHtml(u)}" title="本地第 ${i + 1} 页（点击放大）"><img src="${escHtml(u)}" alt="" loading="lazy"><span>第${i + 1}页</span></button>`).join('')}</div>`
+      : '';
     const overlay = document.createElement('div');
     overlay.id = 'ehTagModalOverlay';
     overlay.className = 'eh-modal-overlay';
@@ -185,7 +225,17 @@
         </div>
         <button class="eh-x" data-ehcancel="1" title="跳过">×</button>
       </div>
-      <div class="eh-hint">请选择要绑定的 E-Hentai 作品；点击「跳过」不会写入任何数据。</div>
+      <div class="eh-local">
+        <div class="eh-local-cover-wrap">${localCoverHtml}</div>
+        <div class="eh-local-info">
+          <div class="eh-local-tag">本地原作品</div>
+          <div class="eh-local-title">${escHtml(pending.comicTitle || pending.comicId)}</div>
+          <div class="eh-local-meta">共 ${escHtml(String(pending.pageCount || 0))} 页 · ${localPages.length ? '封面 + 前 ' + localPages.length + ' 页预览' : '仅封面预览'}</div>
+          ${localPagesHtml}
+          <div class="eh-local-tip">先对照这里的本地原作品，再点选下面同名的 E-Hentai 候选；点任意图片可放大。</div>
+        </div>
+      </div>
+      <div class="eh-hint">只列出「作品名与本地完全同名且页数一致」的候选；点「绑定」写入元数据，点「跳过」不写入任何数据。</div>
       <div class="eh-cand-list"></div>
       <div class="eh-modal-foot">
         <button class="btn small" data-ehcancel="1">跳过（不写入）</button>
@@ -222,6 +272,8 @@
 
   function onOverlayClick(ev) {
     if (!modalEl || !modalEl.contains(ev.target)) return;
+    const zoom = ev.target.closest('[data-ehzoom]');
+    if (zoom) { ev.preventDefault(); openEhZoom(zoom.dataset.ehzoom); return; }
     const cancel = ev.target.closest('[data-ehcancel]');
     if (cancel) { cancelPending(activePendingId, cancel); return; }
     const bind = ev.target.closest('[data-ehbind]');
@@ -253,8 +305,8 @@
     if (!Array.isArray(list) || !list.length) return '';
     return `<div class="batch-recent">${list.slice(-6).reverse().map(x => {
       const pend = x.ok && /候选/.test(String(x.detail || ''));
-      const miss = !x.ok && /未找到|没有可检索/.test(String(x.detail || ''));
-      const label = pend ? '? 待确认' : (x.ok ? '✓ 成功' : (miss ? '— 未匹配' : '✗ 失败'));
+      const miss = !x.ok && /未找到|没有可检索|跳过/.test(String(x.detail || ''));
+      const label = pend ? '? 待确认' : (x.ok ? '✓ 成功' : (miss ? '— 跳过' : '✗ 失败'));
       return `<div class="batch-item ${x.ok ? 'ok' : 'bad'}"><b>${escHtml(x.title || '')}</b><span>${label}</span><span>${x.ms ?? 0} ms</span><em>${escHtml(String(x.detail || '').slice(0, 160))}</em></div>`;
     }).join('')}</div>`;
   }
@@ -273,14 +325,14 @@
     if (el) {
       const live = s.running ? `<div class="batch-live">
         <div class="batch-line">正在匹配：<b>${escHtml(s.current || '准备中…')}</b></div>
-        <div class="batch-line">进度 <b>${s.done}/${s.total}</b> · 成功 <b>${s.updated}</b> · 待确认 <b>${s.pendingConfirm || 0}</b> · 未找到 <b>${s.notFound || 0}</b> · 失败 <b>${s.failed || 0}</b> · 速度 <b>${Number(s.speed) > 0 ? s.speed + ' 部/秒' : '统计中…'}</b> · 预计剩余 <b>${fmtEta(s.etaSec) || '统计中…'}</b></div>
+        <div class="batch-line">进度 <b>${s.done}/${s.total}</b> · 成功 <b>${s.updated}</b> · 待确认 <b>${s.pendingConfirm || 0}</b> · 跳过 <b>${s.skipped || 0}</b> · 未找到 <b>${s.notFound || 0}</b> · 失败 <b>${s.failed || 0}</b> · 速度 <b>${Number(s.speed) > 0 ? s.speed + ' 部/秒' : '统计中…'}</b> · 预计剩余 <b>${fmtEta(s.etaSec) || '统计中…'}</b></div>
       </div>` : '';
       const summary = s.running ? '' : (s.canceled
         ? `已取消：处理到 ${s.done}/${s.total} 部。已抓到的结果保留，未处理的仍在待抓取列表。`
         : s.aborted
           ? `已中止：${escHtml(s.aborted)}${s.updated ? `；已成功抓到的 ${s.updated} 部仍保留` : ''}`
           : (s.done
-            ? `上次完成：共 ${s.total} 部，成功 ${s.updated}，待确认 ${s.pendingConfirm || 0}，未找到 ${s.notFound || 0}，失败 ${s.failed || 0}；待抓取 ${Number.isFinite(s.pending) ? s.pending : '—'} 部${s.pendingConfirm ? '（候选确认弹窗已自动弹出，可按提示点选或跳过）' : ''}`
+            ? `上次完成：共 ${s.total} 部，成功 ${s.updated}，待确认 ${s.pendingConfirm || 0}，跳过 ${s.skipped || 0}，未找到 ${s.notFound || 0}，失败 ${s.failed || 0}；待抓取 ${Number.isFinite(s.pending) ? s.pending : '—'} 部${s.pendingConfirm ? '（候选确认弹窗已自动弹出，可按提示点选或跳过）' : ''}`
             : `待抓取 ${Number.isFinite(s.pending) ? s.pending : '—'} 部`));
       el.innerHTML = live + (s.running ? '' : summary);
     }
@@ -312,7 +364,7 @@
       if (typeof toast === 'function') {
         toast(s.canceled ? `Ehentai 批量抓取已取消：成功 ${s.updated} 部`
           : s.aborted ? `Ehentai 批量抓取已中止：${s.aborted}`
-          : `Ehentai 批量抓取完成：成功 ${s.updated} 部，待确认 ${s.pendingConfirm || 0} 部`);
+          : `Ehentai 批量抓取完成：成功 ${s.updated} 部，待确认 ${s.pendingConfirm || 0} 部，跳过 ${s.skipped || 0} 部`);
       }
     }
   }
@@ -416,7 +468,10 @@
     document.addEventListener('click', fetchDetail);
     document.addEventListener('change', onBatchChange);
     document.addEventListener('keydown', ev => {
-      if (ev.key === 'Escape' && modalEl && activePendingId) cancelPending(activePendingId);
+      if (ev.key !== 'Escape') return;
+      const zoom = document.getElementById('ehZoomOverlay');
+      if (zoom) { zoom.remove(); return; }
+      if (modalEl && activePendingId) cancelPending(activePendingId);
     });
     setInterval(pollPending, POLL_MS);
     pollPending();

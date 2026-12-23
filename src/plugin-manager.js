@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { pathBytes } = require('./util');
+const disclaimer = require('./plugin-disclaimer');
 
 const ROOT = path.join(__dirname, '..');
 const PLUGINS_DIR = path.join(ROOT, 'plugins');
@@ -392,6 +393,13 @@ function status(id = PLUGIN_ID) {
 function setEnabled(id, enabled) {
   const manifest = findInstalled(id);
   if (!manifest) return null;
+  // 联网抓取插件从「未加载」切到「加载」前必须已确认免责声明；取消加载不需要确认。
+  if (enabled && !enabledFor(manifest) && disclaimer.requires(manifest.id) && !disclaimer.hasConsent(manifest.id)) {
+    const err = new Error('请先阅读并确认免责声明');
+    err.status = 403;
+    err.code = 'DISCLAIMER_REQUIRED';
+    throw err;
+  }
   const state = { ...readState(), [manifest.id]: !!enabled };
   writeState(state);
   return entryStatus(manifest);
@@ -471,6 +479,8 @@ async function runEnrichFallbacks(comic, fallbackCtx = {}) {
   for (const [id, fn] of [...enrichFallbacks.entries()]) {
     const manifest = findInstalled(id);
     if (!manifest || !enabledFor(manifest)) continue;
+    const ct = fallbackCtx.cancelToken;
+    if (ct && require('./cancel').isCanceled(ct)) break; // 取消后不再启动下一个插件的在线抓取
     try {
       if (await fn(comic, fallbackCtx)) applied = true;
     } catch (e) {
@@ -538,6 +548,15 @@ async function extract(zip, dest) {
 
 /** 从插件商店下载安装；支持商店里的任意合法插件，安装后默认加载，可再手动取消加载。 */
 async function install(id = PLUGIN_ID) {
+  const rawId = String(id || '').trim();
+  // 联网抓取插件下载前必须先确认免责声明；已加载的旧用户（无记录）仍按已同意处理，不阻断。
+  const rawInstalled = findInstalled(rawId);
+  if (disclaimer.requires(rawId) && !disclaimer.hasConsent(rawId) && !(rawInstalled && enabledFor(rawInstalled))) {
+    const err = new Error('请先阅读并确认免责声明');
+    err.status = 403;
+    err.code = 'DISCLAIMER_REQUIRED';
+    throw err;
+  }
   const entry = await resolveStoreEntry(id);
   const key = entry.id;
   const installed = findInstalled(key);
@@ -587,6 +606,8 @@ function uninstall(key = PLUGIN_ID) {
   const state = { ...readState() };
   delete state[manifest.id];
   writeState(state);
+  // 删除插件后清除免责声明同意记录：以后重新下载或加载需要再次确认。
+  if (disclaimer.requires(manifest.id)) disclaimer.clearConsent(manifest.id);
   invalidate(manifest.id);
   return { ...before, installed: false, enabled: false, changed: true, freedBytes, message: `已删除 ${name}，相关功能已停用` };
 }

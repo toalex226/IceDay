@@ -1,8 +1,9 @@
 'use strict';
 
 const { uniq, nowISO } = require('./util');
-const { pickTitleFromName, repairTitle, stripLeadingIndexNumber } = require('./scanner');
-const { fillAuthorsFromTitle } = require('./author-tags');
+const { pickTitleFromName, repairTitle, stripLeadingIndexNumber, hasResidualBrackets } = require('./scanner');
+const { fillAuthorsFromTitle, normalizeAuthorTagsForTitle } = require('./author-tags');
+const { isCanceled, onCancel, cancelError } = require('./cancel');
 
 // Electron 下用 Chromium 网络栈（自动带系统代理与会话 Cookie），普通 Node 回退内置 fetch。
 // 站点被 Cloudflare 这类反爬挡在门口（403 / 验证页）时，再借用户已通过验证的浏览器抓一次。
@@ -663,7 +664,8 @@ function cleanFetchedTitle(title, code, authors, folderName) {
   if (!raw) return '';
   if (/[\[\]【】()（）{}〔〕]/.test(raw)) {
     // 严格模式：拿不准作品名就返回空，让 applyMetadata 保留原标题（宁可少命名，不要错命名）。
-    return pickTitleFromName(raw, code, { authors, strict: true });
+    const t = pickTitleFromName(raw, code, { authors, strict: true });
+    return t && !hasResidualBrackets(t) ? t : '';
   }
   const t = stripLeadingIndexNumber(folderName ? repairTitle(raw, folderName) : raw);
   if (!t || t.length < 2 || /[\[\]【】()（）{}〔〕]/.test(t) || isSiteName(t)) return '';
@@ -694,6 +696,8 @@ function applyMetadata(comic, meta, source, options = {}) {
     if (!Array.isArray(meta[key])) continue;
     // 抓错页面时标签/作者会被别人的数据污染，写入前再洗一遍（来源可能是插件、手工传入）。
     let clean = cleanList(meta[key], lim[key][0], lim[key][1]);
+    // 作者先按 author-tags 规则规范化（去括号别名、按原标题把带空格社团名的碎片合并成整体），再走标签规范化。
+    if (key === 'authors') clean = normalizeAuthorTagsForTitle(clean, authorTitles, lim.authors[1]);
     clean = canonicalTagList(key, clean);
     // 排除清单按「去空格 + 小写」比对：网站返回的大小写/空格变体同样会被挡住。
     const bannedKey = x => String(x).trim().toLowerCase();
@@ -879,13 +883,16 @@ async function browserHasLogin(base) {
  * 请求页面 HTML：直连 + 15 秒超时；网络错误最多重试 2 次（1s / 2s 退避）。
  * HTTP 403/404/429 与安全验证页不重试——重试只会更慢且更容易被风控。
  */
-async function requestHtml(url, base) {
+async function requestHtml(url, base, cancelToken = '') {
   if (typeof doFetch !== 'function') throw siteError('当前运行环境不支持在线请求');
   let lastErr = null;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (isCanceled(cancelToken)) throw cancelError();
     await pace();
+    if (isCanceled(cancelToken)) throw cancelError();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    const offCancel = onCancel(cancelToken, () => ctrl.abort()); // 点取消立即掐断在途请求，不等 6 秒超时
     try {
       const res = await doFetch(url, {
         signal: ctrl.signal, redirect: 'follow',
@@ -904,6 +911,7 @@ async function requestHtml(url, base) {
       }
       return html;
     } catch (e) {
+      if (isCanceled(cancelToken)) throw cancelError();
       lastErr = e;
       if (e.name === 'AbortError') {
         lastErr = siteError(`请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒）：站点不可达或网络不通`, 408);
@@ -930,7 +938,7 @@ async function requestHtml(url, base) {
         throw lastErr;
       }
       if (attempt < MAX_ATTEMPTS - 1) await sleep(1000 * (attempt + 1));
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); offCancel(); }
   }
   throw lastErr || siteError('请求失败');
 }
@@ -962,13 +970,14 @@ function baseCandidates(settings) {
   return list;
 }
 
-async function tryOneBase(raw, base, settings) {
+async function tryOneBase(raw, base, settings, cancelToken = '') {
   await warmup(base);
+  if (isCanceled(cancelToken)) throw cancelError();
   const idMatch = raw.match(/^(?:JM)?(\d+)$/i);
   const wantId = idMatch ? idMatch[1] : '';
   if (wantId) {
     try {
-      let html = await requestHtml(base + '/album/' + wantId, base);
+      let html = await requestHtml(base + '/album/' + wantId, base, cancelToken);
       // 匿名直连常被导到 album_missing：登录后才可见的作品也会这样，不能就此判「不存在」。
       // 分集号（/photo/<id>）在合集页上常常也打不开；先确认它是不是章节页，
       // 是分集就按章节抓（保留原禁漫号，合集号记进 albumId）。
@@ -1060,7 +1069,7 @@ async function tryOneBase(raw, base, settings) {
   const searchUrl = base + (tpl.includes('{code}')
     ? tpl.replace(/\{code\}/g, encodeURIComponent(raw))
     : tpl + encodeURIComponent(raw));
-  let searchHtml = await requestHtml(searchUrl, base);
+  let searchHtml = await requestHtml(searchUrl, base, cancelToken);
   // 搜索页被导到 album_missing 时先登录复核：匿名看不到、登录能搜到的作品很常见，
   // 直接判「不存在」会把这些作品全标进失败库（用户明明在抓取窗口里搜得到）。
   if (isAlbumMissingPage(searchHtml)) {
@@ -1089,7 +1098,7 @@ async function tryOneBase(raw, base, settings) {
       ? `站点上搜不到禁漫号 ${wantId}（站点地址或搜索路径可能已变更），未填写作品名`
       : '未找到对应作品，请检查禁漫号或站点地址');
   }
-  const html = await requestHtml(base + '/album/' + hit, base);
+  const html = await requestHtml(base + '/album/' + hit, base, cancelToken);
   return parse18ComicHtml(html, wantId || raw);
 }
 
@@ -1289,10 +1298,12 @@ function ensureJmWorker(settings) {
  * 让 worker 抓一个禁漫号。返回 { promise, cancel }：直连已经拿到数据时 cancel() 把还没开始
  * 的请求丢掉（worker 里标 discard），不白耗一次站点请求、也不丢登录态。
  */
-function jmWorkerFetch(raw, settings) {
+function jmWorkerFetch(raw, settings, cancelToken = '') {
   const state = { canceled: false, seq: 0 };
   const promise = (async () => {
+    if (isCanceled(cancelToken)) return null;
     const ready = await ensureJmWorker(settings);
+    if (isCanceled(cancelToken)) return null;
     if (!ready || !ready.ok) {
       const msg = (ready && ready.error) || '禁漫登录失败';
       return { error: msg, loginError: ready && ready.login ? msg : '' };
@@ -1318,7 +1329,7 @@ function jmWorkerFetch(raw, settings) {
       }
     });
   })();
-  return {
+  const task = {
     promise,
     cancel() {
       state.canceled = true;
@@ -1334,11 +1345,13 @@ function jmWorkerFetch(raw, settings) {
       } catch (_) { /* 进程已退出，无所谓 */ }
     }
   };
+  onCancel(cancelToken, () => task.cancel()); // 点取消立即丢掉在途 jmcomic 请求，不白等超时
+  return task;
 }
 
 /** 与原一次性进程时代的接口保持一致，上层（fetchOnline）不用改。 */
-function startJmcomicFallback(raw, settings) {
-  const task = jmWorkerFetch(raw, settings);
+function startJmcomicFallback(raw, settings, cancelToken = '') {
+  const task = jmWorkerFetch(raw, settings, cancelToken);
   let lastError = '';
   const promise = task.promise.then(item => {
     if (!item) return null;
@@ -1477,6 +1490,8 @@ async function fetchOnline(code, settings = {}, options = {}) {
 }
 
 async function fetchOnlineImpl(code, settings = {}, options = {}) {
+  const cancelToken = options.cancelToken || '';
+  if (isCanceled(cancelToken)) throw cancelError();
   if (!options.force && !settings.onlineMetadata) return null;
   browserEnabled = settings.browserFetch !== false;
   const raw = String(code || '').trim();
@@ -1489,12 +1504,12 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
   // 单部抓取：一上来就并行启动 jmcomic 兜底 —— 站点 403 时 requestHtml 还会去试软件内抓取窗口
   // （最长等 25 秒），等它失败再兜底就太晚了。批量抓取不提前发请求：worker 是常驻的，
   // 但直连能成功的作品没必要再白白消耗一次站点 API（容易触发风控），仍按「直连失败后再兜底」走。
-  let jmTask = options.batch ? null : startJmcomicFallback(raw, settings);
-  const ensureJm = () => (jmTask || (jmTask = startJmcomicFallback(raw, settings)));
+  let jmTask = options.batch ? null : startJmcomicFallback(raw, settings, cancelToken);
+  const ensureJm = () => (jmTask || (jmTask = startJmcomicFallback(raw, settings, cancelToken)));
   const directP = (async () => {
     for (const base of baseCandidates(settings)) {
       try {
-        const meta = await tryOneBase(raw, base, settings);
+        const meta = await tryOneBase(raw, base, settings, cancelToken);
         if (meta && (meta.title || meta.tags.length)) {
           lastGoodBase = base;
           return meta;
@@ -1519,6 +1534,7 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
     // 直连 / 抓取窗口（匿名或已登录 Cookie）继续跑，拿到什么就用什么；登录失败只记进
     // lastBrowserError 供提示，不再中断这一部。jmTask 内部已缓存失败结论，不会每部重试。
     const winner = await Promise.race([directP.then(m => ({ meta: m })), jmReady]);
+    if (isCanceled(cancelToken)) throw cancelError();
     if (winner.jm) return winner.jm;
     meta = winner.meta;
     // 直连是匿名的：站点对未登录用户常常不显示作者 / 人物 / 原作。
@@ -1536,12 +1552,14 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
     }
   } else {
     meta = await directP;
+    if (isCanceled(cancelToken)) throw cancelError();
     // 批量抓取不走 jm 并行，同样补一次：没作者时用已登录的抓取窗口取详情页。
     if (meta && browserEnabled && !(meta.authors || []).length) {
       const bm = await browserDetailFor(raw, settings);
       if (bm) meta = mergeMeta(meta, bm);
     }
   }
+  if (isCanceled(cancelToken)) { if (jmTask) jmTask.cancel(); throw cancelError(); }
   if (meta) { if (jmTask) jmTask.cancel(); return meta; }
   // 直连全部失败（域名失效 / 被墙 / 改版）时，用本地 jmcomic 兜底；成功即返回，避免误报「不存在」。
   const jm = jmTask ? await jmTask.promise : null;
@@ -1581,7 +1599,7 @@ async function enrich(comic, options = {}) {
     ? !!options.jmEnabled
     : (!pm || typeof pm.isEnabled !== 'function' ? true : pm.isEnabled('JMComic-Tag-Skill'));
   if (jmOn) {
-    const remote = await fetchOnline(comic.code, settings, { onBlocked: options.onBlocked });
+    const remote = await fetchOnline(comic.code, settings, { onBlocked: options.onBlocked, cancelToken: options.cancelToken });
     // 禁漫抓取成功即返回，绝不触发 Ehentai 回退；成功后按统一规则把本地目录改成「作品名_禁漫号」。
     if (remote) {
       const wasManual = comic.metaSource === 'manual';
@@ -1600,6 +1618,7 @@ async function enrich(comic, options = {}) {
       settings,
       onBlocked: options.onBlocked,
       deferSave: !!options.deferSave,
+      cancelToken: options.cancelToken,
       source: 'enrich'
     });
   }

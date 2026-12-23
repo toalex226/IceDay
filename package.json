@@ -8,7 +8,10 @@
     "start": "electron .",
     "client": "electron .",
     "server": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "guard:plan": "node tools/preflight-guard.js plan",
+    "guard:check": "node tools/preflight-guard.js check",
+    "guard:prove": "node tools/preflight-guard.js prove"
   },
   "engines": {
     "node": ">=18"

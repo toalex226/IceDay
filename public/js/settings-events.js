@@ -42,13 +42,20 @@ document.addEventListener('change', async e => {
   if (e.target?.matches?.('input[data-plugintoggle]')) {
     const input = e.target;
     const id = input.dataset.plugintoggle;
+    const want = input.checked;
     input.disabled = true;
+    // 勾选加载联网抓取插件前先确认免责声明；取消时恢复未勾选且不发请求。取消加载无需确认。
+    if (want && typeof ensurePluginDisclaimer === 'function' && !(await ensurePluginDisclaimer(id))) {
+      input.checked = false;
+      input.disabled = false;
+      return;
+    }
     try {
-      const r = await api('/api/plugins/' + encodeURIComponent(id) + '/toggle', { method: 'POST', body: { enabled: input.checked } });
+      const r = await api('/api/plugins/' + encodeURIComponent(id) + '/toggle', { method: 'POST', body: { enabled: want } });
       toast(r.message || (r.enabled ? '已加载，页面即将刷新' : '已卸载，页面即将刷新'));
       setTimeout(() => location.reload(), 450);
     } catch (err) {
-      input.checked = !input.checked;
+      input.checked = !want;
       input.disabled = false;
       toast('切换失败：' + err.message);
     }

@@ -340,7 +340,14 @@ function paintBatchStatus(s) {
       <div class="batch-line">进度 <b>${s.done}/${s.total}</b> · 成功 <b>${s.updated}</b> · 失败 <b>${s.failed}</b> · 速度 <b>${Number(s.speed) > 0 ? s.speed + ' 部/秒' : '统计中…'}</b> · 预计剩余 <b>${fmtEta(s.etaSec) || '统计中…'}</b></div>
       ${s.loginNote ? `<div class="batch-line" style="color:#b26a00">${esc(s.loginNote)}</div>` : ''}
     </div>` : '';
-    el.innerHTML = live + batchRecentHtml(s.recent) + (s.running ? '' : s.canceled
+    const noise = (Number.isFinite(s.noiseMemoryCount) || Number.isFinite(s.noiseDoubtCount))
+      ? `<div class="batch-line" style="margin-top:4px">标题降噪记忆：累计 <b>${Number(s.noiseMemoryCount) || 0}</b> 种完整原标题`
+        + (Number(s.noiseDoubtCount) > 0
+          ? `；<span style="color:#b26a00">降噪疑问 <b>${Number(s.noiseDoubtCount)}</b> 条</span>已记入 <code>${esc(s.noiseDoubtsFile || 'data/标题降噪疑问清单.txt')}</code>，抓取不中断，请帮我分析`
+          : '；目前无疑问')
+        + '</div>'
+      : '';
+    el.innerHTML = live + noise + batchRecentHtml(s.recent) + (s.running ? '' : s.canceled
         ? `已取消：抓到 ${s.done}/${s.total} 部即停止。未完成的作品仍留在待抓取列表，随时可以再点一次。${s.returnedToFailed ? `其中 ${s.returnedToFailed} 部原在「抓取失败库」重抓，已放回失败库。` : ''}${s.markedFailed ? `已确认失败的 ${s.markedFailed} 部已归入「抓取失败库」（文件仍在原书库）。` : ''}`
         : s.aborted
           ? `已中止：${esc(s.aborted)}${s.markedFailed ? `本次 ${s.markedFailed} 部失败作品已归入「抓取失败库」（文件仍在原书库）。` : ''}`

@@ -39,6 +39,21 @@ function reviewBoxHtml(c) {
   // 旧数据可能残留多条：只展示第一条，其余静默不显示（后端也不再新增），不删用户数据。
   return `<div class="section" style="margin-bottom:8px"><h2>我的书评</h2></div>${body}`;
 }
+/* 章节目录分页（方案 C）：数字宫格按实际面板宽高排布，固定高度不滚动，
+   底部分页看其余章节；数字标签取章节名里的编号并补零到话数位数；无编号命名回退为 1-based 序号。 */
+const CHAPTER_ITEM_H = 30, CHAPTER_GAP = 6;
+let CHAPTER_PAGE_SIZE = 100; // 默认 10 列 × 10 行，渲染后按面板实测尺寸校正
+let chapterPanelApi = null;  // 供 syncChapterPanelSize 动态改每页话数并重绘
+function chapterLabelText(name, i, digits) {
+  const m = String(name || '').match(/\d+/);
+  return (m ? m[0] : String(i + 1)).padStart(digits, '0');
+}
+function chapterItemHtml(ch, i, digits, isCurrent) {
+  return `<button type="button" class="chapter-item${isCurrent ? ' current' : ''}" data-chapter="${ch.start}" title="${esc(ch.name)} · ${ch.count} 页${isCurrent ? ' · 当前进度' : ''}">${esc(chapterLabelText(ch.name, i, digits))}</button>`;
+}
+function chapterRangeText(from, to, total, digits) {
+  return `${String(from + 1).padStart(digits, '0')}–${String(to).padStart(digits, '0')} / ${total}`;
+}
 function viewDetail() {
   const c = state.detail;
   const cov = coverState(c);
@@ -94,46 +109,80 @@ function viewDetail() {
   // 成员详情：显示所属合集，方便一键返回 / 看其他部。
   const inBundle = c.bundleInfo ? `<div class="bundle-member-bar">本作是合集「${esc(c.bundleInfo.title)}」的第 ${c.bundleInfo.order} / ${c.bundleInfo.total} 部
     <button class="btn small" data-bundlegoto="${esc(c.bundleInfo.id)}">打开合集</button></div>` : '';
-  // 阅读进度：存的是 0-based 页索引，展示时 +1；合集 / 失联 / 无页数时不显示。
+  // 阅读进度：普通作品记 0-based 页索引；合集由后端从各分册进度派生 bundleProgress（第几部 + 该部页数）。
   const prog = Math.max(0, Number(c.progress) || 0);
   const progTotal = Number(c.pageCount) || 0;
-  const hasProgress = !isBundle && !c.lost && prog > 0 && progTotal > 0;
-  const progPct = hasProgress ? Math.min(100, Math.max(1, Math.round((prog + 1) / progTotal * 100))) : 0;
-  const progressBlock = hasProgress ? `<div class="detail-progress">
-      <div class="dp-line"><span>阅读进度</span><b>第 ${prog + 1} / ${progTotal} 页 · ${progPct}%</b></div>
+  const bp = isBundle ? (c.bundleProgress || null) : null;
+  const hasProgress = isBundle ? !!bp : (!c.lost && prog > 0 && progTotal > 0);
+  const progPct = isBundle
+    ? (bp ? Math.min(100, Math.max(1, Number(bp.percent) || 1)) : 0)
+    : (hasProgress ? Math.min(100, Math.max(1, Math.round((prog + 1) / progTotal * 100))) : 0);
+  const progressBlock = hasProgress ? (isBundle
+    ? `<div class="detail-progress">
+      <div class="dp-head"><span class="dp-label">阅读进度</span><b class="dp-count">第 ${bp.order} / ${bp.total} 部${bp.pages ? ` · 第 ${bp.page + 1} / ${bp.pages} 页` : ''}</b></div>
+      <div class="dp-title" title="${esc(bp.title)}">${esc(bp.title)}</div>
+      <div class="dp-track"><div class="dp-fill" style="width:${progPct}%"></div></div>
+      <div class="dp-actions"><button class="btn small" data-bundlefromstart="${esc(c.id)}">从头开始</button>
+        <button class="btn small" data-clearprogress="${esc(c.id)}">清空进度</button>
+        ${bp.lastRead ? `<span class="dp-last">上次阅读 ${esc(String(bp.lastRead).slice(0, 10))}</span>` : ''}</div>
+    </div>`
+    : `<div class="detail-progress">
+      <div class="dp-head"><span class="dp-label">阅读进度</span><b class="dp-count">第 ${prog + 1} / ${progTotal} 页</b></div>
       <div class="dp-track"><div class="dp-fill" style="width:${progPct}%"></div></div>
       <div class="dp-actions"><button class="btn small" data-readfrom0="${esc(c.id)}">从头开始</button>
         <button class="btn small" data-clearprogress="${esc(c.id)}">清空进度</button>
         ${c.lastRead ? `<span class="dp-last">上次阅读 ${esc(String(c.lastRead).slice(0, 10))}</span>` : ''}</div>
-    </div>` : '';
-  // 编辑模式开关：作品名、封面大小、标签都在这里统一处理；离开时不保存草稿。
-  const editToggle = `<button type="button" class="detail-edit-title ${editing ? 'on' : ''}" id="detailEditToggle" title="${editing ? '退出编辑模式（放弃未保存的修改）' : '编辑作品名、封面大小与标签'}">${editing ? '✓ 完成编辑' : '✎ 编辑模式'}</button>`;
-  // 编辑条：作品名与封面缩放点「完成编辑」保存；标签 chip 勾选后即时批量删除。
-  const editBar = editing ? `<div class="detail-edit-bar">
-      <b>编辑模式</b><span>改作品名 / 拖动封面右侧手柄调整宽度；点标签勾选，批量删除立即生效。</span>
-      <button class="btn primary small" id="detailEditSave">完成编辑</button>
-      <button class="btn small" id="detailEditCancel">放弃</button></div>` : '';
-  // 作品名编辑框：单部作品可改，保存时同步重命名磁盘文件夹；合集名称仍在合集编辑里改。
-  const titleEditor = editing && !isBundle ? `<div class="detail-title-editor">
-      <label for="detailTitleInput">作品名</label>
-      <input type="text" id="detailTitleInput" maxlength="120" value="${esc(draft.title ?? c.title)}" placeholder="作品名（保存时同步重命名文件夹）">
-    </div>` : '';
-  // 批量删除工具条：显示已选数量，提供全选/清空当前四类标签、删除选中。
+    </div>`) : '';
+  // 编辑模式开关：去掉「编辑模式」四字，仅保留编辑图标 / 完成编辑。
+  const editToggle = `<button type="button" class="detail-edit-title ${editing ? 'on' : ''}" id="detailEditToggle" title="${editing ? '退出编辑模式（放弃未保存的修改）' : '编辑作品名、封面大小与标签'}">${editing ? '✓ 完成编辑' : '✎'}</button>`;
+  const editBar = '';
+  // 作品名编辑框已并入顶部 .detail-title 原地编辑，不再单独占一行。
+  const titleEditor = '';
+  // 批量删除工具条：只保留全选（蓝色）/ 清空 / 删除所选三项。
   const pickBar = editing ? `<div class="detail-pick-bar">
-      <span>已选 <b id="detailPickedCount">${pickedCount}</b> 个标签</span>
-      <button class="btn small" id="detailPickAll">全选四类标签</button>
-      <button class="btn small" id="detailPickNone">清空选择</button>
-      <button class="btn danger small" id="detailPickDelete" ${pickedCount ? '' : 'disabled'}>删除选中</button></div>` : '';
+      <button class="btn primary small" id="detailPickAll">全选</button>
+      <button class="btn small" id="detailPickNone">清空</button>
+      <button class="btn danger small" id="detailPickDelete" ${pickedCount ? '' : 'disabled'}>删除所选</button></div>` : '';
   const resizeHandle = editing ? '<span class="cover-resize-handle" id="coverResizeHandle" title="拖动调整封面大小（左右方向）">↔</span>' : '';
+  // 章节选择（方案 C）：多话作品在详情右侧常驻「章节目录」栏，与封面、信息并排三栏。
+  // 5 列 × 8 行数字宫格，每页 40 话固定高度（不无限往下、不靠栏内滚动），底部分页翻看；
+  // 高亮当前进度所在话并直接停在该页；顶部可输入话数前往。
+  const chapters = Array.isArray(c.chapters) ? c.chapters : [];
+  const curChapter = !isBundle && hasProgress && chapters.length > 1
+    ? chapters.findIndex(ch => prog >= ch.start && prog < ch.start + ch.count) : -1;
+  const chapterDigits = String(chapters.length).length;
+  const chapterPages = Math.max(1, Math.ceil(chapters.length / CHAPTER_PAGE_SIZE));
+  const startPage = curChapter >= 0 ? Math.floor(curChapter / CHAPTER_PAGE_SIZE) : 0;
+  const pageFrom = startPage * CHAPTER_PAGE_SIZE;
+  const pageTo = Math.min(chapters.length, pageFrom + CHAPTER_PAGE_SIZE);
+  const showChapterSide = !isBundle && chapters.length > 1;
+  const chapterSide = showChapterSide ? `<div class="detail-chapters" id="detailChapters" data-page="${startPage}">
+      <div class="detail-chapters-head"><span class="detail-chapters-title">章节目录</span><span class="detail-chapters-meta">共 ${chapters.length} 话</span></div>
+      <div class="chapter-jump-row">
+        <label for="chapterJump">跳至</label>
+        <input type="text" class="chapter-jump" id="chapterJump" inputmode="numeric" autocomplete="off" aria-label="输入话数跳转到对应章节">
+        <span class="chapter-jump-unit">话</span>
+        <button type="button" class="chapter-jump-go" id="chapterJumpGo">前往</button>
+      </div>
+      <div class="chapter-grid" id="chapterGrid">${chapters.slice(pageFrom, pageTo).map((ch, k) =>
+        chapterItemHtml(ch, pageFrom + k, chapterDigits, pageFrom + k === curChapter)).join('')}</div>
+      <div class="chapter-pager">
+        <button type="button" class="chapter-page-btn" id="chapterPrev" aria-label="上一页章节"${startPage > 0 ? '' : ' disabled'}>‹</button>
+        <span class="chapter-range" id="chapterRange">${chapterRangeText(pageFrom, pageTo, chapters.length, chapterDigits)}</span>
+        <button type="button" class="chapter-page-btn" id="chapterNext" aria-label="下一页章节"${startPage < chapterPages - 1 ? '' : ' disabled'}>›</button>
+      </div>
+    </div>` : '';
   // 详情页只留一个「返回」：统一走导航历史栈，栈顶是什么就回什么
   // （搜索/列表 → 回那个界面；从另一部作品跳过来 → 回上一本详情）。
   return `<button class="detail-back" data-back>‹ 返回</button>
-  <div class="detail-head ${isBundle ? '' : 'single'} ${c.harmonyExempt ? 'harmony-exempt' : ''}"><div class="detail-title" title="${esc(c.fullTitle || c.title)}">${esc(c.title)}
+  <div class="detail-head ${c.harmonyExempt ? 'harmony-exempt' : ''}"><div class="detail-title" title="${esc(c.fullTitle || c.title)}">${editing && !isBundle
+    ? `<input type="text" id="detailTitleInput" class="detail-title-input" maxlength="120" value="${esc(draft.title ?? c.title)}" placeholder="点击输入作品名" title="直接编辑作品名，点「完成编辑」保存" aria-label="作品名">`
+    : esc(c.title)}
     ${c.altTitle ? `<div class="detail-alt-title">${esc(c.altTitle)}</div>` : ''}</div>
     <div class="detail-head-actions">${editToggle}${favBtn}</div></div>
   ${c.lost ? `<div class="lost-banner">关联漫画已失联：本地文件夹已移入回收站，书评保留。可在左栏「回收站」一键还原，或彻底清空释放磁盘空间。</div>` : ''}
   ${inBundle}
-  <div class="detail ${coverClass(c)}${c.isBundle ? ' has-bundle' : ''}${editing ? ' editing' : ''}${effW ? ' custom-w' : ''}${c.harmonyExempt ? ' harmony-exempt' : ''}" style="${coverStyle(c)}${widthStyle}">
+  <div class="detail ${coverClass(c)}${c.isBundle ? ' has-bundle' : ''}${chapterSide ? ' has-chapters' : ''}${editing ? ' editing' : ''}${effW ? ' custom-w' : ''}${c.harmonyExempt ? ' harmony-exempt' : ''}" style="${coverStyle(c)}${widthStyle}">
     <div class="detail-cover">${c.lost ? '<div class="detail-lost">关联漫画已失联</div>'
       : c.isBundle ? (() => {
         const imgs = (c.bundleCovers || []).slice(0, 5);
@@ -143,7 +192,6 @@ function viewDetail() {
       : (c.coverUrl ? `<img src="${c.coverFullUrl || c.coverUrl}" alt="">` : '<div class="detail-nocover">无封面</div>')}
       ${resizeHandle}
       <div class="cover-foot">${c.isBundle ? `${bundleItems.length} 部作品` : `${c.chapters?.length || 1} 个章节`} · 共 ${c.pageCount} 页
-      <div class="chapter-list">${(c.chapters || []).map(ch => `<span class="chip click" data-chapter="${ch.start}">${esc(ch.name)} (${ch.count})</span>`).join('')}</div>
       <div class="cover-tools"><button type="button" class="cover-tool" data-coverrotate="${c.id}" data-coverdir="left" title="逆时针旋转封面 90°（当前 ${cov.rot}°）">↺ 左转</button><button type="button" class="cover-tool" data-coverrotate="${c.id}" data-coverdir="right" title="顺时针旋转封面 90°（当前 ${cov.rot}°）">↻ 右转</button><button type="button" class="cover-tool ${cov.mirror ? 'on' : ''}" data-covermirror="${c.id}" title="左右镜像封面（当前${cov.mirror ? '已' : '未'}镜像）">⇋ 镜像</button><span class="cover-state">${cov.rot}°${cov.mirror ? ' · 已镜像' : ''}</span></div>
       </div>
     </div>
@@ -160,7 +208,7 @@ function viewDetail() {
       <div class="field" data-tagfield="authors"><label>作者</label><div class="field-values">${chips(c.authors, 'authors')}</div></div>
       ${progressBlock}
       <div class="detail-actions">
-        ${c.isBundle ? `<button class="btn primary" id="bundlePick" title="按合集编纂顺序从第 1 部读起，读完自动接下一部">顺序播放（共 ${bundleItems.length} 部）</button>
+        ${c.isBundle ? `<button class="btn primary" id="bundlePick" title="${bp ? `从上次读到的第 ${bp.order} 部继续按合集顺序播放` : '按合集编纂顺序从第 1 部读起，读完自动接下一部'}">${bp ? `继续阅读 · 第 ${bp.order} 部${bp.pages ? ` · 第 ${bp.page + 1} 页` : ''}` : `顺序播放（共 ${bundleItems.length} 部）`}</button>
           <button class="btn" id="bundleSelect" title="从合集里挑一部直接开始阅读，之后按编纂顺序接着读">选集播放</button>
           <button class="btn" id="bundleEdit">编辑合集</button>
           <button class="btn danger" id="bundleDissolve">解散合集</button>`
@@ -172,10 +220,11 @@ function viewDetail() {
           ${window.IceDayEhentaiTag?.detailActionHtml ? window.IceDayEhentaiTag.detailActionHtml(c) : ''}
           <button class="btn danger" id="delComic">删除作品</button>`}
       </div>
-      ${c.description ? `<div class="description">${esc(c.description)}</div>` : '<div class="description" style="color:#5b6b82">暂无叙述。</div>'}
+      ${c.description ? `<div class="description">${esc(c.description)}</div>` : ''}
       <div class="detail-sep"></div>
       ${reviewBoxHtml(c)}
     </div>
+    ${chapterSide}
     ${c.isBundle ? `<div class="detail-parts">${bundlePart}</div>` : ''}
   </div>` + viewRecommendations();
 }
@@ -187,6 +236,175 @@ async function clearReadProgress(id) {
     if (state.view === 'detail' && state.detail?.id === id) await go('detail', { comicId: id }, true);
     toast('阅读进度已清空');
   } catch (e) { toast('清空失败：' + (e.message || '未知错误')); }
+}
+
+/** 绑定详情右侧章节目录（每次详情渲染/刷新后调用）：
+ *  ① 宫格按宽屏面板实测宽高排布（10 列 × 10 行左右），底部分页切换（不滚动长列表）；
+ *  ② 当前话所在页默认打开；③ 输入话数回车或点「前往」，直接跳到该话开始阅读。 */
+function setupChapterPanel() {
+  const wrap = document.getElementById('detailChapters');
+  if (!wrap) { chapterPanelApi = null; return; }
+  const grid = document.getElementById('chapterGrid');
+  const detail = state.detail || {};
+  const chapters = Array.isArray(detail.chapters) ? detail.chapters : [];
+  const total = chapters.length;
+  if (!grid || !total) { chapterPanelApi = null; return; }
+  const digits = String(total).length;
+  let pageSize = CHAPTER_PAGE_SIZE;
+  const pageCount = () => Math.max(1, Math.ceil(total / pageSize));
+  const prog = Math.max(0, Number(detail.progress) || 0);
+  const curChapter = !detail.isBundle && prog > 0
+    ? chapters.findIndex(ch => prog >= ch.start && prog < ch.start + ch.count) : -1;
+  let page = Math.min(pageCount() - 1, Math.max(0, Number(wrap.dataset.page) || 0));
+  const prev = document.getElementById('chapterPrev');
+  const next = document.getElementById('chapterNext');
+  const range = document.getElementById('chapterRange');
+  const paint = () => {
+    const from = page * pageSize, to = Math.min(total, from + pageSize);
+    grid.innerHTML = chapters.slice(from, to).map((ch, k) =>
+      chapterItemHtml(ch, from + k, digits, from + k === curChapter)).join('');
+    if (range) range.textContent = chapterRangeText(from, to, total, digits);
+    if (prev) prev.disabled = page <= 0;
+    if (next) next.disabled = page >= pageCount() - 1;
+    wrap.dataset.page = String(page);
+  };
+  paint();
+  if (prev) prev.onclick = () => { if (page > 0) { page--; paint(); } };
+  if (next) next.onclick = () => { if (page < pageCount() - 1) { page++; paint(); } };
+  const jump = document.getElementById('chapterJump');
+  const go = () => {
+    if (!jump || !wrap.isConnected) return;
+    const raw = String(jump.value || '').trim();
+    if (!raw) return;
+    let idx = -1;
+    const mRaw = raw.match(/\d+/); // 允许输入「161」或「第161话」
+    if (mRaw) {
+      const n = Number(mRaw[0]);
+      // 优先按章节名里的数字匹配（如「第161话」）；无编号命名再按第 N 话序号兜底。
+      idx = chapters.findIndex(ch => {
+        const m = String(ch.name || '').match(/\d+/);
+        return !!m && Number(m[0]) === n;
+      });
+      if (idx < 0 && n >= 1 && n <= total) idx = n - 1;
+    }
+    if (idx < 0) { toast(`未找到第 ${raw} 话`); return; }
+    jump.blur();
+    openReader(detail.id, Number(chapters[idx].start)).catch(x => toast(x.message || '打开失败'));
+  };
+  if (jump) jump.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+  const goBtn = document.getElementById('chapterJumpGo');
+  if (goBtn) goBtn.onclick = go;
+  chapterPanelApi = {
+    /** 面板列数 / 每页话数变化时重排宫格，并尽量保持当前页首话不变 */
+    resize(cols, nextSize) {
+      if (cols > 0) grid.style.gridTemplateColumns = `repeat(${cols},minmax(0,1fr))`;
+      else grid.style.removeProperty('grid-template-columns');
+      if (nextSize === pageSize || nextSize <= 0) return;
+      const first = page * pageSize;
+      const anchor = first + Math.floor(pageSize / 2); // 尽量保持当前视野中部的章节仍在页内
+      pageSize = nextSize;
+      page = Math.min(pageCount() - 1, Math.floor(anchor / pageSize));
+      paint();
+    },
+    getPage: () => page
+  };
+}
+
+/** 章节目录框尺寸同步：宽度由 CSS 向右扩展一倍（左边缘不动、不挤作品详情），
+ *  高度按「下边缘与发表书评按钮下边缘对齐」计算，再由实际可用高度决定每页话数。
+ *  仅宽屏三栏常驻态生效；折叠态（≤1280 / wide-cover）恢复自然高度与自动列数。 */
+function syncChapterPanelSize() {
+  const wrap = document.getElementById('detailChapters');
+  if (!wrap || !wrap.isConnected) return;
+  const sticky = getComputedStyle(wrap).position === 'sticky';
+  if (!sticky) {
+    wrap.style.removeProperty('height');
+    if (chapterPanelApi) chapterPanelApi.resize(0, 0);
+    return;
+  }
+  const submit = document.getElementById('submitReview');
+  if (!submit) return;
+  const top = wrap.getBoundingClientRect().top;
+  const targetBottom = submit.getBoundingClientRect().bottom;
+  const h = Math.round(targetBottom - top);
+  if (h < 240) return;
+  wrap.style.height = h + 'px';
+  const grid = document.getElementById('chapterGrid');
+  if (!grid || !chapterPanelApi) return;
+  // 计算面板内非宫格部分（内边距 + 边框 + 头部 + 跳转行 + 分页 + flex 间距）占用的高度
+  const cs = getComputedStyle(wrap);
+  const gap = parseFloat(cs.rowGap) || 10;
+  const padV = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const borderV = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  let chrome = padV + borderV + gap * 3;
+  for (const sel of ['.detail-chapters-head', '.chapter-jump-row', '.chapter-pager']) {
+    const el = wrap.querySelector(sel);
+    if (el) chrome += el.getBoundingClientRect().height;
+  }
+  const availH = Math.max(CHAPTER_ITEM_H + CHAPTER_GAP, h - chrome);
+  const innerW = wrap.clientWidth - ((parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0));
+  const cols = Math.max(5, Math.min(10, Math.floor((innerW + CHAPTER_GAP) / (46 + CHAPTER_GAP))));
+  const rows = Math.max(4, Math.floor((availH + CHAPTER_GAP) / (CHAPTER_ITEM_H + CHAPTER_GAP)));
+  chapterPanelApi.resize(cols, cols * rows);
+}
+
+/** 书评框 / 阅读进度框右边缘对齐上方标签区最右侧「+」的右边缘：
+ *  量取标签添加按钮最右边界，写入信息栏 CSS 变量 --actions-w。
+ *  标签过多时「+」会单独折到新行开头，此时它不能代表信息栏视觉宽度，回退到操作按钮行最右按钮；
+ *  正常「+」与标签同行时仍严格对齐「+」，不改变既有口径。
+ *  窗口缩放、标签/按钮变化时自动重算。 */
+let detailInfoRowObs = null, detailInfoRowBound = false;
+function syncDetailInfoWidth() {
+  const info = document.querySelector('.detail-info');
+  if (!info) return;
+  const infoRect = info.getBoundingClientRect();
+  const base = infoRect.left;
+  let right = 0, addWrapped = false;
+  for (const add of info.querySelectorAll('.chip.add[data-addfield]')) {
+    const r = add.getBoundingClientRect();
+    if (!r.width) continue;
+    right = Math.max(right, r.right);
+    // 同行存在其它标签、而「+」的顶边已越过所有标签的底边 → 「+」单独折到了新行
+    const siblings = add.parentElement
+      ? [...add.parentElement.querySelectorAll('.chip')].filter(el => el !== add && el.getBoundingClientRect().width)
+      : [];
+    if (siblings.length) {
+      const maxBottom = Math.max(...siblings.map(el => el.getBoundingClientRect().bottom));
+      if (r.top >= maxBottom - 2) addWrapped = true;
+    }
+  }
+  if (!right || addWrapped) {
+    const actions = info.querySelector('.detail-actions');
+    if (actions) for (const b of actions.querySelectorAll('.btn')) {
+      const r = b.getBoundingClientRect();
+      if (r.width) right = Math.max(right, r.right);
+    }
+  }
+  if (!right) { info.style.removeProperty('--actions-w'); return; }
+  const w = Math.round(Math.max(120, Math.min(right, infoRect.right) - base));
+  const next = w + 'px';
+  if (info.style.getPropertyValue('--actions-w') !== next) info.style.setProperty('--actions-w', next);
+}
+function setupDetailInfoRow() {
+  syncDetailInfoWidth();
+  syncChapterPanelSize();
+  if (detailInfoRowObs) { detailInfoRowObs.disconnect(); detailInfoRowObs = null; }
+  if (typeof ResizeObserver === 'function') {
+    detailInfoRowObs = new ResizeObserver(() => { syncDetailInfoWidth(); syncChapterPanelSize(); });
+    const info = document.querySelector('.detail-info');
+    if (info) {
+      detailInfoRowObs.observe(info);
+      for (const el of info.querySelectorAll('.field-values, .detail-actions, #submitReview, .review-box, .review-view')) detailInfoRowObs.observe(el);
+    }
+  }
+  if (!detailInfoRowBound) {
+    detailInfoRowBound = true;
+    let raf = 0;
+    window.addEventListener('resize', () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; syncDetailInfoWidth(); syncChapterPanelSize(); });
+    });
+  }
 }
 
 /* ---------------- 详情：静默刷新 ----------------
@@ -218,10 +436,9 @@ async function refreshDetail(opts = {}) {
     const detail = await api('/api/comics/' + encodeURIComponent(id));
     // 期间切走了作品或界面、或有更新的刷新请求，丢弃这次结果。
     if (token !== detailRefreshToken || state.view !== 'detail' || state.comicId !== id) return null;
-    // 合集成员变更等边界：交给正常导航流程处理，这里不擅自跳转。
-    if (detail.bundleInfo?.id && detail.bundleInfo.id !== id && !state.fromBundle) {
-      return go('detail', { comicId: detail.bundleInfo.id }, true);
-    }
+    // 刷新只就地重绘、不导航：成员详情即便带 bundleInfo 也留在当前分册，
+    // 否则退出阅读器/窗口回焦都会把从合集点进来的分册页跳回合集页。
+    // 外部入口进成员详情的重定向由 render() 的 fromBundle 守卫负责。
     const content = $('#content');
     const sc = content.scrollTop;
     state.detail = detail;
@@ -235,6 +452,8 @@ async function refreshDetail(opts = {}) {
     setupBundleCarousel();
     adaptWideCover();
     setupDetailEdit();
+    setupChapterPanel();
+    setupDetailInfoRow();
     renderNav(); // 收藏数等左栏徽标可能变化
     if (opts.manual) toast('详情已刷新');
     return detail;

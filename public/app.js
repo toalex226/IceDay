@@ -23,7 +23,8 @@ window.addEventListener('resize', () => {
       if (key !== saved) await pushWindowKey(key);
       renderedWindowKey = key;
       const keep = $('#content')?.scrollTop || 0;
-      if (state.view !== 'settings') await render(); // 设置页无档位内容，重绘只会丢正在输入的表单
+      // 跨档就地重绘：复用已解码的卡片 DOM，只增删新档位差额，避免封面整批重新加载造成闪烁
+      if (state.view !== 'settings') await render({ reuseDom: true }); // 设置页无档位内容，重绘只会丢正在输入的表单
       const c = $('#content'); if (c) c.scrollTop = keep;
       toast(key === 'small' ? '小窗口：每行 4 本 · 每页 32 部，封面更大' : '大窗口：每行 8 本 · 每页 96 部');
     } catch (e) { toast(e.message); }

@@ -79,7 +79,7 @@ async function importPath(folder) {
     if (ab && (ab.created || ab.migrated || ab.updated)) {
       msg += `；自动合集 ${ab.created + ab.migrated + ab.updated} 个`;
     }
-    if (r.onlineDisabled) msg += '；联网抓取已熔断，本次全程离线';
+    if (r.onlineDisabled) msg += '；网络或站点异常，后续作品本次未再联网抓取';
     toast(msg);
     await offerDuplicateCleanup(); // 统一在这里给重复清单，确认后移入 duplicates/
   } catch (e) { toast(e.message); }

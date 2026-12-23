@@ -127,7 +127,10 @@ function goBack() {
   state.restoreScroll = b.scrollTop || 0;
   return go(b.view, {
     comicId: b.comicId || '', tag: b.tag, tagField: b.tagField || 'tags', q: b.q, sort: b.sort,
-    folderPath: b.folderPath, collectionId: b.collectionId, page: b.page || 1
+    folderPath: b.folderPath, collectionId: b.collectionId, page: b.page || 1,
+    // 返回栈里的详情都是用户真实停留过的页（外部入口进成员详情会在 render() 被重定向，不会进栈），
+    // 恢复时保留分册放行标记，避免再次被当成外部入口替换成合集详情导致返回栈错位。
+    ...(b.view === 'detail' ? { fromBundle: true } : {})
   }, true);
 }
 /** 返回条上标注「上一页」是什么，方便确认要回哪儿。 */
@@ -272,6 +275,8 @@ async function go(view, extra = {}, noHistory = false) {
   // 否则页头会一直挂着「关键词「xx」」，旧关键词还会被带进新页面的过滤条件。
   // 返回上一页 / 恢复来源时 extra 会显式带 q，这里不清。
   if (!('q' in extra)) state.q = '';
+  // fromBundle 是一次性放行标记：每次导航先清掉旧的，只在 extra 显式带入时生效。
+  delete state.fromBundle;
   const { _noNest, ...rest } = extra;
   Object.assign(state, { view, comicId: '', tag: '', tagField: 'tags', folderPath: '', collectionId: '', ...rest });
   // 搜索框里的文字始终跟随当前界面：切页清空、标签页显示标签本身、返回时回填搜索词。
@@ -335,15 +340,14 @@ function renderNav() {
     const lv = top ? 1 : 2;
     // 检视库数量随移入/移回/删除实时变化，读 stats 而非 boot 快照里缓存的 count。
     const count = f.isDuplicates && Number.isFinite(b.stats.dupCount) ? b.stats.dupCount : f.count;
-    return `<button class="nav-item ${top ? 'nav-topfolder' : 'nav-sub'} ${state.view === 'folder' && state.folderPath === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" data-navfolder="${esc(f.path)}" data-navlevel="${lv}" title="${esc(f.path)} · 长按 0.1 秒拖动调整顺序/层级 · 右键查看属性">${ic.folder}<span>${esc(f.name)}</span>${top ? '<span class="lvl-tag">一级</span>' : ''}<span class="badge">${count}</span></button>`;
+    return `<button class="nav-item ${top ? 'nav-topfolder' : 'nav-sub'} ${state.view === 'folder' && state.folderPath === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" data-navfolder="${esc(f.path)}" data-navlevel="${lv}" title="${esc(f.path)} · 长按 0.1 秒拖动调整顺序/层级 · 右键查看属性">${ic.folder}<span>${esc(f.name)}</span><span class="badge">${count}</span></button>`;
   };
   // 已停用的书库不显示（作品只在显示层屏蔽，设置页仍可重新启用）。
   // 重复检视库是程序管理的文件夹，固定在左下角，不参与主导航的书库排序/拖拽。
   const activeFolders = folders.filter(f => f.enabled !== false && !f.isDuplicates);
   const subs2 = activeFolders.filter(f => (f.level || 2) !== 1);
   const tops = activeFolders.filter(f => (f.level || 2) === 1);
-  const folderItems = subs2.length ? subs2.map(f => folderRow(f, false)).join('')
-    : '<div class="nav-empty">暂无二级书库（可拖动提升）</div>';
+  const folderItems = subs2.map(f => folderRow(f, false)).join('');
   const collItems = collections.map(c =>
     `<button class="nav-item nav-sub ${state.view === 'collection' && state.collectionId === c.id ? 'active' : ''}" data-collection="${esc(c.id)}">${ic.fav}<span>${esc(c.name)}</span><span class="badge">${c.count}</span>` +
     (c.builtin ? '' : `<span class="nav-del" data-delcollection="${esc(c.id)}" title="删除收藏夹">×</span>`) + '</button>').join('');
@@ -374,14 +378,33 @@ function renderTags() {
   const tags = visibleMeta(state.boot?.shelfTags, 'tags');
   // 内置「合集」入口：所有合集在读时派生出这个标签，按 tags 字段筛即可一次列出全部合集。
   const bundleActive = state.view === 'tag' && (state.tagField || 'tags') === 'tags' && state.tag === '合集';
-  const builtin = `<span class="tag-chip tag-builtin ${bundleActive ? 'active' : ''}" data-tag="合集" data-tagfield="tags" title="所有合集">合集</span>`;
+  const chips = [{
+    key: 'builtin:合集',
+    html: `<span class="tag-chip tag-builtin ${bundleActive ? 'active' : ''}" data-tag="合集" data-tagfield="tags" title="所有合集">合集</span>`
+  }];
   // 从详情页拖来的快捷入口：必须记住字段，点击按对应字段筛（作者/人物/原作不是 tags）。
-  const pins = (state.boot?.pinTags || []).map(p => {
+  for (const p of (state.boot?.pinTags || [])) {
     const active = state.view === 'tag' && state.tag === p.tag && (state.tagField || 'tags') === p.field;
     const kind = PIN_FIELD_LABEL[p.field] || p.field;
     // 界面只显示标签名，和内置「合集」一致；字段只留在 tooltip 里，避免「标签」两个字占位置。
-    return `<span class="tag-chip tag-pin ${active ? 'active' : ''}" data-tag="${esc(p.tag)}" data-tagfield="${esc(p.field)}" title="${esc(kind)}「${esc(p.tag)}」· 点击查看对应作品（从详情页长按拖来）">${esc(p.tag)}<span class="x" data-unpin="${esc(p.tag)}" data-unpinf="${esc(p.field)}" title="移除快捷入口">×</span></span>`;
-  }).join('');
-  const userTags = tags.map(t => `<span class="tag-chip ${state.view === 'tag' && (state.tagField || 'tags') === 'shelfTags' && state.tag === t ? 'active' : ''}" data-tag="${esc(t)}">${esc(t)}<span class="x" data-del="${esc(t)}">×</span></span>`).join('');
-  $('#tagList').innerHTML = builtin + pins + userTags;
+    chips.push({
+      key: `pin:${p.field}:${p.tag}`,
+      html: `<span class="tag-chip tag-pin ${active ? 'active' : ''}" data-tag="${esc(p.tag)}" data-tagfield="${esc(p.field)}" title="${esc(kind)}「${esc(p.tag)}」· 点击查看对应作品（从详情页长按拖来）">${esc(p.tag)}<span class="x" data-unpin="${esc(p.tag)}" data-unpinf="${esc(p.field)}" title="移除快捷入口">×</span></span>`
+    });
+  }
+  for (const t of tags) {
+    chips.push({
+      key: `shelf:${t}`,
+      html: `<span class="tag-chip ${state.view === 'tag' && (state.tagField || 'tags') === 'shelfTags' && state.tag === t ? 'active' : ''}" data-tag="${esc(t)}">${esc(t)}<span class="x" data-del="${esc(t)}">×</span></span>`
+    });
+  }
+  // 按已保存顺序排列；新标签/未知键按默认顺序补在末尾。
+  const order = Array.isArray(state.boot?.tagOrder) ? state.boot.tagOrder : [];
+  const rank = new Map(order.map((k, i) => [k, i]));
+  chips.sort((a, b) => {
+    const ra = rank.has(a.key) ? rank.get(a.key) : order.length;
+    const rb = rank.has(b.key) ? rank.get(b.key) : order.length;
+    return ra - rb;
+  });
+  $('#tagList').innerHTML = chips.map(c => c.html.replace('<span class="tag-chip', `<span data-tagkey="${esc(c.key)}" class="tag-chip`)).join('');
 }

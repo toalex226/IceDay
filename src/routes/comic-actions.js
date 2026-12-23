@@ -7,6 +7,7 @@
 const {
   HABIT_IDS,
   bundleMembers,
+  bundleReadingProgress,
   collectPages,
   displayTitleOf,
   idFrom,
@@ -150,6 +151,17 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       return sendJson(res, 200, { ok: true, lastRead: c.lastRead || null });
     }
     if (what === 'progress') {
+      // 合集进度由各分册进度派生：清空合集进度 = 把全部分册的页进度与上次阅读时间归零。
+      if (c.isBundle) {
+        if (body.clear === true) {
+          const members = bundleMembers(c);
+          for (const m of members) { m.progress = 0; m.lastRead = null; }
+          c.progress = 0; c.lastRead = null;
+          store.saveSoon();
+          return sendJson(res, 200, { ok: true, progress: 0, cleared: members.length });
+        }
+        return sendJson(res, 200, { ok: true, progress: 0 });
+      }
       if (body.clear === true) {
         // 详情页「清空进度」：连上次阅读时间一起清掉，回到从未读过的状态。
         c.progress = 0;
@@ -232,6 +244,10 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
           // 显示只用作品名；「作品名_禁漫号」只作为磁盘文件夹名。手填标题不做括号解析，保留用户原意。
           if (renamedFolder) c.title = displayTitleOf(t, c.code, null, { manual: true }) || t;
         }
+      }
+      if ('title' in body) {
+        // 作品名手工修正后，之前「Ehentai 没有同名作品」的跳过标记作废，允许以后再检索。
+        delete c.ehSkipped; delete c.ehSkippedAt; delete c.ehSkipReason; delete c.ehNote;
       }
       if (c.excludedMeta && !Object.keys(c.excludedMeta).length) delete c.excludedMeta;
       c.metaSource = 'manual'; c.metaUpdatedAt = nowISO();

@@ -8,6 +8,7 @@ const {
   pluginManager,
   sendJson
 } = require('../api-shared');
+const disclaimer = require('../plugin-disclaimer');
 
 function decodeKey(raw) {
   try { return decodeURIComponent(raw); } catch (_) { return raw; }
@@ -18,6 +19,16 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
   const method = req.method.toUpperCase();
 
   /* ---------------- 插件包管理 ---------------- */
+  // 联网抓取插件的免责声明：三语正文与当前有效同意记录；正文唯一来源在 src/plugin-disclaimer.js。
+  if (p === '/api/plugins/disclaimer' && method === 'GET') {
+    return sendJson(res, 200, disclaimer.payload());
+  }
+  // 记录用户已阅读并确认免责声明；语言与插件 id 均按白名单校验。
+  const consent = p.match(/^\/api\/plugins\/([^/]+)\/consent$/);
+  if (consent && method === 'POST') {
+    try { return sendJson(res, 200, { ok: true, consent: disclaimer.recordConsent(decodeKey(consent[1]), body.lang) }); }
+    catch (e) { return sendJson(res, e.status || 400, { error: e.message || '确认失败' }); }
+  }
   if (p === '/api/plugins' && method === 'GET') {
     const snap = pluginManager.snapshot();
     // 顶层保留单个插件的旧式字段，兼容非浏览器调用；新前端读 plugins 数组。
@@ -40,7 +51,10 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
   const install = p.match(/^\/api\/plugins\/([^/]+)\/install$/);
   if (install && method === 'POST') {
     try { return sendJson(res, 200, await pluginManager.install(decodeKey(install[1]))); }
-    catch (e) { return sendJson(res, 502, { error: e.message || '插件安装失败' }); }
+    catch (e) {
+      const status = e && e.status ? e.status : 502;
+      return sendJson(res, status, { error: e.message || '插件安装失败', ...(e && e.code ? { code: e.code } : {}) });
+    }
   }
 
   const toggle = p.match(/^\/api\/plugins\/([^/]+)\/toggle$/);
@@ -49,7 +63,12 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
     const before = pluginManager.status(key);
     if (!before || !before.installed) return sendJson(res, 404, { error: '插件不存在或未安装' });
     const target = body.enabled === undefined ? !before.enabled : !!body.enabled;
-    const next = pluginManager.setEnabled(key, target);
+    let next;
+    try { next = pluginManager.setEnabled(key, target); }
+    catch (e) {
+      const status = e && e.status ? e.status : 400;
+      return sendJson(res, status, { error: e.message || '切换插件失败', ...(e && e.code ? { code: e.code } : {}) });
+    }
     if (!next) return sendJson(res, 404, { error: '插件不存在或未安装' });
     return sendJson(res, 200, {
       ...next,

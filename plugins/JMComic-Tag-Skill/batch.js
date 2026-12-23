@@ -12,6 +12,8 @@ const { sendJson, nowISO, isAppDir, isUnder, APP_ROOT } = require('../../src/uti
 const { fetchOnline } = require('../../src/metadata');
 const { writeFailureList, markFailed, restoreFailed, LIST_FILE: FAILED_LIST_FILE } = require('../../src/failed');
 const api = require('../../src/api');
+const { cancelToken, releaseToken } = require('../../src/cancel');
+const titleNoiseMemory = require('../../src/title-noise-memory');
 const { applyFetched, renameComicFolderForFetched, displayTitleOf } = api.helpers;
 
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
@@ -46,7 +48,7 @@ const batchFetch = {
   running: false, total: 0, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0,
   bundled: 0, ignoredStripped: 0, refreshMissed: 0, renamed: 0, errors: [], startedAt: '', startedMs: 0,
   aborted: '', canceled: false, cancelRequested: false, scope: 'pending', current: '', recent: [], prevFailed: [], loginNote: '',
-  attempted: null
+  attempted: null, cancelId: ''
 };
 
 function manualTagged() {
@@ -76,6 +78,7 @@ function batchStatus() {
   const speed = elapsedMs > 2000 && batchFetch.done ? batchFetch.done / (elapsedMs / 1000) : 0;
   const remaining = speed > 0 && batchFetch.total > batchFetch.done
     ? Math.ceil((batchFetch.total - batchFetch.done) / speed) : 0;
+  const noise = titleNoiseMemory.stats();
   return {
     running: batchFetch.running, total: batchFetch.total, done: batchFetch.done,
     updated: batchFetch.updated, failed: batchFetch.failed, markedFailed: batchFetch.markedFailed,
@@ -90,6 +93,11 @@ function batchStatus() {
     ignoredStripped: batchFetch.ignoredStripped || 0, refreshMissed: batchFetch.refreshMissed || 0,
     manualSkipped: manualTagged().length,
     failedCount: store.comics.filter(c => c.inFailed).length,
+    // 标题降噪记忆：累计记录多少种完整原标题；拿不准的标题记疑问清单（抓取不停）。
+    noiseMemoryCount: noise.memoryCount,
+    noiseDoubtCount: noise.doubtCount,
+    noiseDoubtsRecent: noise.recentDoubts,
+    noiseDoubtsFile: noise.doubtsFile,
     // 全库重抓断点：已记录处理过的作品数（0 = 没有未完成的可续抓任务）
     checkpointCount: batchFetch.running ? (batchFetch.attempted || []).length : ((readAllProgress() || {}).attempted || []).length
   };
@@ -108,11 +116,32 @@ function applyFetchedForBatch(comic, meta, source, options = { replaceLists: tru
 // 保留此空函数只是占位，避免改动两处调用点。
 function warmJmLogin() { /* 无副作用：登录交给抓取流程自己完成 */ }
 
+/** 全库重抓开跑前只读确认禁漫登录态：不新建/不关闭窗口、不刷新/不跳转页面。
+ *  未登录时拒绝开跑，避免整批抓取全失败后把作品误记进断点；非桌面窗口模式不拦。 */
+async function checkBatchLogin() {
+  try {
+    const fw = require('../../src/fetch-window');
+    const st = fw.status();
+    if (!st || !st.available) return { checked: false, ok: true };
+    const base = String(store.settings.metadataBaseUrl || 'https://18comic.vip')
+      .split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)[0] || 'https://18comic.vip';
+    // 优先看抓取窗口当前页面是否已登录（站点现在用 AVS / 页面会话，不再总是下发旧的
+    // ipb_member_id；loginState 只读、不导航/不关窗）；读不到页面痕迹再看登录 Cookie。
+    try {
+      const state = await fw.loginState(base);
+      if (state && state.loggedIn) return { checked: true, ok: true, base, via: state.via || '' };
+    } catch (_) { /* 页面读不到就退回 Cookie 判断 */ }
+    const ok = !!(await fw.hasLogin(base));
+    return { checked: true, ok, base };
+  } catch (_) { return { checked: false, ok: true }; }
+}
+
 function startBatch(targets, scope = 'pending', extra = {}) {
   Object.assign(batchFetch, {
     running: true, total: targets.length, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0, bundled: 0,
     ignoredStripped: 0, refreshMissed: 0, renamed: 0, purged: 0, errors: [], startedAt: nowISO(), startedMs: Date.now(),
     aborted: '', canceled: false, cancelRequested: false, scope, current: '', recent: [],
+    cancelId: require('../../src/cancel').createToken(),
     loginNote: String(extra.loginNote || ''),
     prevFailed: Array.isArray(extra.prevFailed) ? extra.prevFailed : [],
     attempted: Array.isArray(extra.attempted) ? extra.attempted.map(String) : null
@@ -158,6 +187,7 @@ async function runBatchFetch(targets) {
     if (force || Date.now() - lastSaveAt >= 1500) {
       store.save(); lastSaveAt = Date.now();
       if (renameOnly && attempted) saveAllProgress([...attempted], batchFetch.startedAt);
+      try { titleNoiseMemory.flush(); } catch (_) { /* 记忆落盘失败不影响抓取 */ }
     }
   };
   const dropUnverified = () => {
@@ -190,8 +220,10 @@ async function runBatchFetch(targets) {
     // 全库重抓正常跑完（没有中断/取消）才清掉断点；中断保留，下次开始时跳过已处理的作品。
     if (renameOnly && completed) clearAllProgress();
     try { writeFailureList(); } catch (e) { console.error('重写失败名单出错', e.message); }
-    try { require('../../src/fetch-window').close(); } catch (_) {}
+    // 不再关闭抓取窗口：窗口里是用户的禁漫登录态，批量结束/取消后必须留在原地，
+    // 否则下一次又变成未登录。要关窗口由用户手动点关闭（/api/browser/close）。
     try { require('../../src/browser-cdp').releaseWorker(); } catch (_) {}
+    releaseToken(batchFetch.cancelId); batchFetch.cancelId = '';
   };
   for (const c of targets) {
     if (batchFetch.cancelRequested) {
@@ -202,7 +234,9 @@ async function runBatchFetch(targets) {
     batchFetch.current = `${label}（${c.code}）`;
     const startedMs = Date.now();
     try {
-      const remote = await fetchOnline(c.code, store.settings, { strict: true, force: true, batch: true });
+      const remote = await fetchOnline(c.code, store.settings, {
+        strict: true, force: true, batch: true, cancelToken: batchFetch.cancelId
+      });
       if (!remote) throw new Error('未解析到作品信息');
       const wasManual = c.metaSource === 'manual';
       // 全库重抓只改文件夹名与显示标题，不碰其它元数据；待抓取/失败库重抓才写回完整抓取结果。
@@ -233,6 +267,11 @@ async function runBatchFetch(targets) {
       const renameDone = renamedNow ? `；已重命名：${c.folderName}` : '';
       batchFetch.recent.push({ ok: true, title: label, code: c.code, ms: Date.now() - startedMs, detail: (remote.title || '已抓到字段') + renameDone + reNote });
     } catch (e) {
+      // 取消时正在抓的这一部立即中断：不计失败、不入失败库、不写半截元数据，已完成作品在 finish() 中落盘。
+      if (e && e.canceled) {
+        batchFetch.canceled = true; batchFetch.aborted = '已手动取消';
+        rollbackFailedRetry(); finish(false); return;
+      }
       batchFetch.failed++;
       const err = e.message || '抓取失败';
       batchFetch.errors.push({ id: c.id, title: c.title || c.folderName, code: c.code, error: err });
@@ -289,6 +328,12 @@ async function handle(req, res, u, body) {
   if (p === '/api/metadata/batch-status' && method === 'GET') {
     sendJson(res, 200, batchStatus()); return true;
   }
+  if (p === '/api/metadata/title-noise' && method === 'GET') {
+    // 标题降噪记忆/疑问清单查看接口（抓取过程中也能读）。
+    const st = titleNoiseMemory.stats();
+    sendJson(res, 200, { ...st, doubts: titleNoiseMemory.getDoubts() });
+    return true;
+  }
   if (p === '/api/metadata/batch-fetch' && method === 'POST') {
     if (batchFetch.running) { sendJson(res, 409, { error: '批量抓取正在进行中' }); return true; }
     // 登录预检放后台，不再阻塞开跑（抓取内部会复用同一 worker 的登录态）。
@@ -310,6 +355,15 @@ async function handle(req, res, u, body) {
         });
         return true;
       }
+      // 未登录直接开跑会是整批 album_missing 并把作品错误写进断点：先只读检查 Cookie，未登录就停下来等用户登录。
+      const login = await checkBatchLogin();
+      if (login.checked && !login.ok) {
+        sendJson(res, 200, {
+          started: false, total: 0, scope: 'all', needLogin: true,
+          message: '未检测到禁漫登录态：请先在抓取窗口完成登录（不会关闭、刷新或跳转该窗口），登录成功后再开始全库重抓。'
+        });
+        return true;
+      }
       sendJson(res, 200, { ...startBatch(targets, 'all', { loginNote, attempted }), resumed: attempted.length });
       return true;
     }
@@ -328,7 +382,8 @@ async function handle(req, res, u, body) {
   if (p === '/api/metadata/batch-cancel' && method === 'POST') {
     if (!batchFetch.running) { sendJson(res, 200, { canceled: false, message: '当前没有正在进行的批量抓取' }); return true; }
     batchFetch.cancelRequested = true;
-    sendJson(res, 200, { canceled: true, message: '已请求取消，当前这一部抓完后即停止' }); return true;
+    cancelToken(batchFetch.cancelId); // 立即掐断正在抓的那一部（在途 HTTP / jmcomic 子进程），已抓完的落盘
+    sendJson(res, 200, { canceled: true, message: '已取消，正在抓的这一部已中断，已完成的部分已保存' }); return true;
   }
   return null;
 }

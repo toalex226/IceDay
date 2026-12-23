@@ -1,0 +1,35 @@
+User Notice & Disclaimer
+
+1. Adults Only and Lawful Use
+
+This plugin is intended solely for adults aged 18 or over who are legally permitted to access such material under the laws of their jurisdiction. Age cannot be verified technically; please comply on your own behalf. Do not provide or display such content to minors.
+
+Some jurisdictions (including mainland China) impose strict restrictions on adult or obscene material, unauthorized content, and related websites. If the laws where you are located prohibit accessing, scraping, storing, or distributing such content, do not download, enable, or use this plugin.
+
+2. Rights Ownership and Non-Commercial Use
+
+All copyright and related rights in any works remain with their respective authors and rightsholders. This project bundles, provides, and recommends no works, torrents, magnet links, cloud-share links, or external resource sites, and has no affiliation, partnership, or endorsement relationship with any third-party content distribution.
+
+This project is free, ad-free, and non-commercial, but the absence of profit is not a defense to illegality. Rightsholders who believe their rights are infringed may contact the project via its public channels.
+
+3. Crawler Plugin and Third-Party Site Risks
+
+This plugin uses your device and network to request third-party sites directly and retrieve public metadata. This may violate site terms of service and lead to CAPTCHAs, rate limiting, or IP or account bans; results may also be incorrect or incomplete.
+
+You must comply with site rules and applicable law, and must not abuse the plugin, bypass access controls, or redistribute scraped data. Account passwords and login cookies you provide may be stored in plain text on this device; keep them secure and bear any account risks yourself.
+
+4. Network Security
+
+When the plugin goes online, your IP address, cookies, device, and network information are exposed to the third-party sites you access and any proxy you configure. Third-party sites, proxies, or network environments may involve uncontrollable risks such as data leakage, traffic hijacking, or malicious content; this project cannot guarantee their security.
+
+Use the plugin only on trusted networks and assess the risks yourself.
+
+5. Privacy
+
+This project does not collect account details, phone numbers, location data, or contact lists; there is no cloud sync and no third-party analytics. Library, reading history, settings, and the account passwords and login state mentioned above are stored on this device only.
+
+6. Responsibility and Confirmation
+
+By clicking "Confirm", you acknowledge that you have read, understood, and agreed to all of the above, and you voluntarily accept all consequences arising from accessing, scraping, storing, or distributing content and from account and network risks. The publisher is responsible only for its own conduct.
+
+This notice is not legal advice and does not exclude or limit any liability that cannot be excluded or limited under applicable law.
