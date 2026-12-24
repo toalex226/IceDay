@@ -10,13 +10,19 @@ const {
   bundleReadingProgress,
   collectPages,
   displayTitleOf,
+  fs,
   idFrom,
+  isAllowed,
+  isImage,
   nowISO,
+  path,
   publicComic,
+  refreshBundleCover,
   renameComicFolderToTitle,
   sendJson,
   snapshotBundleMeta,
   store,
+  thumbPath,
   uniq
 } = require('../api-shared');
 
@@ -131,6 +137,41 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       return sendJson(res, 200, { ok: true, members: members.length, changed, comic: publicComic(c, true) });
     }
     if (what === 'cover') {
+      // 阅读器右键「设为作品封面」：把指定页设为封面，仍走同一个封面接口（不另开入口）。
+      if ('page' in body) {
+        if (c.isBundle) return sendJson(res, 400, { error: '合集没有自己的页面，不能设置封面' });
+        if (c.lost) return sendJson(res, 400, { error: '失联作品无法更换封面' });
+        const page = Number(body.page);
+        if (!Number.isInteger(page) || page < 0) return sendJson(res, 400, { error: '页码无效' });
+        const { pages } = collectPages(c.path);
+        if (!pages.length) return sendJson(res, 400, { error: '作品目录里没有找到图片，无法设置封面' });
+        if (page >= pages.length) return sendJson(res, 400, { error: `页码超出范围（共 ${pages.length} 页）` });
+        const file = pages[page];
+        if (!file || !isImage(file) || !isAllowed(file) || !fs.existsSync(file)) {
+          return sendJson(res, 400, { error: '这一页的图片文件不存在或不可用' });
+        }
+        const same = !!c.cover && path.resolve(c.cover) === path.resolve(file);
+        if (same) return sendJson(res, 200, { ok: true, unchanged: true, comic: publicComic(c) });
+        c.cover = file;
+        // 旧的旋转/镜像/宽度是相对旧封面调的，换新页后一律回到默认，避免新封面带着旧方向。
+        c.coverRotate = 0;
+        delete c.coverMirror;
+        delete c.coverW;
+        c.coverUpdatedAt = nowISO();
+        // 旧缩略图缓存必须作废，否则 /thumb 仍返回旧封面图。
+        try { const fp = thumbPath(c.id); if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch (_) {}
+        // 分册属于合集且改的是合集封面来源（首话）时，合集封面跟着更新并作废合集缩略图。
+        if (c.inBundleId) {
+          const b = store.comic(c.inBundleId);
+          if (b && refreshBundleCover(b)) {
+            try { const bf = thumbPath(b.id); if (fs.existsSync(bf)) fs.unlinkSync(bf); } catch (_) {}
+            b.coverUpdatedAt = nowISO();
+            store.upsertComic(b);
+          }
+        }
+        store.upsertComic(c);
+        return sendJson(res, 200, { ok: true, page, comic: publicComic(c) });
+      }
       // 封面方向（旋转 + 左右镜像）与编辑模式调整的宽度都按作品记住，所有展示封面处统一套用。
       const r = Number(body.rotate);
       c.coverRotate = [0, 90, 180, 270].includes(r) ? r : (c.coverRotate || 0);
@@ -147,7 +188,8 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
     if (what === 'visit') {
       // 打开作品详情即记入阅读历史：只更新 lastRead，不动 progress（保留原有阅读页码）。
       // 合集成员本身不进历史（历史页已过滤 inBundleId），记了也白记，跳过。
-      if (!c.inBundleId) { c.lastRead = nowISO(); store.saveSoon(); }
+      const memberOfBundle = Boolean(c.inBundleId);
+      if (!memberOfBundle) { c.lastRead = nowISO(); store.saveSoon(); }
       return sendJson(res, 200, { ok: true, lastRead: c.lastRead || null });
     }
     if (what === 'progress') {

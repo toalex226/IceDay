@@ -1799,3 +1799,32 @@ body.tag-sort-dragging .tag-chip.dragging{opacity:.45}
   .disc-doc-body{font-size:13px;line-height:1.75}
   .disc-ok-hint{font-size:11.5px}
 }
+
+/* ---------- 阅读页右键菜单 ---------- */
+.reader-ctx-menu{position:fixed;z-index:220;min-width:188px;background:#fff;border:1px solid var(--line);box-shadow:var(--shadow-lg);border-radius:10px;padding:5px}
+.reader-ctx-head{padding:7px 12px 8px;font-size:12px;font-weight:600;color:#333;border-bottom:1px solid var(--line);margin-bottom:3px}
+.reader-ctx-menu button{display:block;width:100%;text-align:left;padding:8px 12px;font-size:12px;color:#475569;border-radius:6px}
+.reader-ctx-menu button:hover{background:var(--accent-soft);color:var(--accent)}
+.reader-ctx-sep{height:1px;background:var(--line);margin:3px 0}
+
+/* ---------- 左侧导航栏背景：窄高预览与裁剪选区 ---------- */
+.appbg-preview.bg-preview-nav{width:132px;height:auto;aspect-ratio:256/720;min-height:240px}
+.navcrop{display:flex;gap:20px;align-items:flex-start}
+.navcrop-left{flex:1;min-width:0}
+.navcrop-stage{position:relative;overflow:hidden;border-radius:8px;border:1px solid var(--line2);background:#111827;user-select:none;touch-action:none;cursor:crosshair;max-width:100%}
+.navcrop-stage img{display:block;width:100%;height:100%;pointer-events:none;-webkit-user-drag:none}
+.navcrop-box{position:absolute;border:2px solid #fff;box-shadow:0 0 0 9999px rgba(15,23,42,.5);cursor:move;touch-action:none}
+.navcrop-handle{position:absolute;width:14px;height:14px;background:#fff;border:2px solid var(--accent);border-radius:3px;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.navcrop-handle.nw{left:-8px;top:-8px;cursor:nwse-resize}
+.navcrop-handle.ne{right:-8px;top:-8px;cursor:nesw-resize}
+.navcrop-handle.sw{left:-8px;bottom:-8px;cursor:nesw-resize}
+.navcrop-handle.se{right:-8px;bottom:-8px;cursor:nwse-resize}
+.navcrop-right{width:150px;flex-shrink:0;display:flex;flex-direction:column;gap:6px}
+.navcrop-right-title{font-size:12px;font-weight:600;color:#475569}
+.navcrop-preview{width:132px;border:1px solid var(--line2);border-radius:10px;background-color:#1f2937;background-repeat:no-repeat;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+.bgfrompage-preview{display:flex;align-items:center;justify-content:center;max-height:56vh;overflow:hidden;border:1px solid var(--line2);border-radius:10px;background:#111827}
+.bgfrompage-preview img{display:block;max-width:100%;max-height:56vh;width:auto;height:auto;object-fit:contain}
+@media (max-width: 700px){
+  .navcrop{flex-direction:column;align-items:center}
+  .navcrop-right{width:auto;align-items:center}
+}

@@ -98,7 +98,7 @@ function appBgAreaHtml(area, title, tip) {
         <span class="hint" style="margin:0" data-bgedgeblurval="${area}">${blur}px</span></div>
     </div>
     <div class="appbg-preview-box">
-      <div class="appbg-preview${imageMode ? '' : ' is-empty'}" data-bgpreview="${area}" style="${esc(bgPreviewStyle(s, cfg))}" title="${esc(title)}背景预览"></div>
+      <div class="appbg-preview${area === 'nav' ? ' bg-preview-nav' : ''}${imageMode ? '' : ' is-empty'}" data-bgpreview="${area}" style="${esc(bgPreviewStyle(s, cfg))}" title="${esc(title)}背景预览"></div>
       <div class="appbg-preview-meta" data-bgmeta="${area}">${esc(bgAreaMeta(s, cfg))}</div>
     </div>
   </div>`;
@@ -324,3 +324,210 @@ document.addEventListener('mousedown', e => {
 });
 document.addEventListener('mousemove', e => { if (cpDrag) updateFromPicker(e); });
 document.addEventListener('mouseup', () => { cpDrag = null; });
+
+/* ---------------- 背景引导：阅读页设为背景 / 导航栏选图裁剪 ---------------- */
+/** 导航栏实际宽高比（宽 / 高）：按设置里的导航栏宽度与当前窗口高度计算；裁剪框与预览共用这一比例。 */
+function navBarAspect() {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--nav-w');
+  const w = parseFloat(raw) || 256;
+  const h = window.innerHeight || 900;
+  return Math.max(0.16, Math.min(0.6, w / h));
+}
+/** 生成上传用的安全文件名：去扩展名、去路径分隔与非法字符，再拼接后缀。 */
+function bgFileName(name, suffix) {
+  const base = String(name || '背景').replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim().slice(0, 80) || '背景';
+  return base + suffix;
+}
+/** 导航栏背景裁剪弹窗：拖拽选区 / 四角缩放（锁定导航栏比例），右侧实时预览窄栏效果。
+ *  source: { url, name, revoke? } —— url 为本地 objectURL 或漫画页地址；revoke 在弹窗关闭时回收临时地址。 */
+function openNavBgCropModal(source) {
+  const url = source?.url;
+  if (!url) return;
+  const ratio = navBarAspect();
+  modal('裁剪导航栏背景', `<div class="navcrop">
+      <div class="navcrop-left">
+        <div class="hint" style="margin:0 0 8px">拖动选区调整位置，拖四角缩放（已锁定导航栏比例）；点图片任意位置可把选区移过去。</div>
+        <div class="navcrop-stage" id="navCropStage"><img id="navCropImg" src="${esc(url)}" alt="" draggable="false"><div class="navcrop-box" id="navCropBox" hidden>
+          <span class="navcrop-handle nw" data-corner="nw"></span><span class="navcrop-handle ne" data-corner="ne"></span>
+          <span class="navcrop-handle sw" data-corner="sw"></span><span class="navcrop-handle se" data-corner="se"></span></div></div>
+      </div>
+      <div class="navcrop-right">
+        <div class="navcrop-right-title">导航栏预览</div>
+        <div class="navcrop-preview" id="navCropPreview"></div>
+        <div class="hint" id="navCropMeta" style="margin:0">正在读取图片…</div>
+        <div class="hint" style="margin:0">按当前窗口左侧导航栏的宽高比裁剪（约 ${ratio.toFixed(2)} : 1）</div>
+      </div>
+    </div>`,
+    `<span class="spacer"></span><button type="button" class="btn" data-close id="navCropCancel">取消</button><button type="button" class="btn primary" id="navCropOk" disabled>确认使用</button>`);
+  const img = $('#navCropImg'), stage = $('#navCropStage'), box = $('#navCropBox'), pv = $('#navCropPreview');
+  const meta = $('#navCropMeta'), okBtn = $('#navCropOk');
+  let crop = null, imgW = 0, imgH = 0, disp = { w: 0, h: 0, s: 1 }, drag = null, busy = false, cleaned = false;
+  const cleanup = revoke => {
+    if (cleaned) return;
+    cleaned = true;
+    document.removeEventListener('keydown', onEsc, true);
+    document.removeEventListener('click', onOverlayClick, true);
+    if (revoke && typeof source.revoke === 'function') { try { source.revoke(); } catch (_) {} }
+  };
+  function onEsc(e) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault(); e.stopPropagation();
+    if (busy) return;
+    cleanup(true); closeModal();
+  }
+  function onOverlayClick(e) {
+    if (busy) return;
+    if (e.target instanceof Element && (e.target.closest('[data-close]') || e.target.id === 'overlay')) cleanup(true);
+  }
+  document.addEventListener('keydown', onEsc, true);
+  document.addEventListener('click', onOverlayClick, true);
+  const clampCrop = () => {
+    if (!crop) return;
+    crop.w = Math.max(8, Math.min(crop.w, imgW));
+    crop.h = crop.w / ratio;
+    if (crop.h > imgH) { crop.h = imgH; crop.w = crop.h * ratio; }
+    crop.x = Math.max(0, Math.min(crop.x, imgW - crop.w));
+    crop.y = Math.max(0, Math.min(crop.y, imgH - crop.h));
+  };
+  const paint = () => {
+    if (!crop) return;
+    Object.assign(box.style, {
+      left: (crop.x * disp.s) + 'px', top: (crop.y * disp.s) + 'px',
+      width: (crop.w * disp.s) + 'px', height: (crop.h * disp.s) + 'px'
+    });
+    // 右侧窄栏实时预览：把原图按选区放大并定位，所见即所得。
+    const pw = pv.clientWidth || 132, ph = Math.max(1, Math.round(pw / ratio));
+    pv.style.height = ph + 'px';
+    const k = pw / crop.w;
+    pv.style.backgroundImage = `url("${url}")`;
+    pv.style.backgroundSize = `${imgW * k}px ${imgH * k}px`;
+    pv.style.backgroundPosition = `-${crop.x * k}px -${crop.y * k}px`;
+    meta.textContent = `选区 ${Math.round(crop.w)} × ${Math.round(crop.h)} px（原图 ${imgW} × ${imgH}）`;
+  };
+  const init = () => {
+    imgW = img.naturalWidth || 0; imgH = img.naturalHeight || 0;
+    if (!imgW || !imgH) { toast('图片读取失败，请换一张'); cleanup(true); closeModal(); return; }
+    // 在弹窗里等比缩小到可操作范围（过小的图不放大）
+    const s = Math.min(420 / imgW, 420 / imgH, 1);
+    disp = { w: Math.max(1, Math.round(imgW * s)), h: Math.max(1, Math.round(imgH * s)), s };
+    stage.style.width = disp.w + 'px'; stage.style.height = disp.h + 'px';
+    // 初始选区：尽量大且居中的导航栏比例矩形（长条漫画页通常取整高、水平居中）
+    let w = Math.min(imgW, imgH * ratio);
+    crop = { x: (imgW - w) / 2, y: 0, w, h: w / ratio };
+    if (crop.h > imgH) { crop.h = imgH; crop.w = crop.h * ratio; crop.x = (imgW - crop.w) / 2; }
+    else crop.y = (imgH - crop.h) / 2;
+    box.hidden = false; okBtn.disabled = false;
+    paint();
+  };
+  if (img.complete && img.naturalWidth) init();
+  else {
+    img.onload = init;
+    img.onerror = () => { toast('图片加载失败，请换一张'); cleanup(true); closeModal(); };
+  }
+  const toImg = e => {
+    const r = stage.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / disp.s, y: (e.clientY - r.top) / disp.s };
+  };
+  stage.addEventListener('pointerdown', e => {
+    if (!crop || busy) return;
+    e.preventDefault();
+    const p = toImg(e);
+    const handle = e.target instanceof Element ? e.target.closest('[data-corner]') : null;
+    if (handle) {
+      const corner = handle.dataset.corner;
+      const ax = corner.includes('w') ? crop.x + crop.w : crop.x;
+      const ay = corner.includes('n') ? crop.y + crop.h : crop.y;
+      drag = { kind: 'resize', ax, ay, sx: corner.includes('w') ? -1 : 1, sy: corner.includes('n') ? -1 : 1 };
+    } else if (e.target instanceof Element && e.target.closest('#navCropBox')) {
+      drag = { kind: 'move', dx: p.x - crop.x, dy: p.y - crop.y };
+    } else {
+      // 点图片任意位置：选区大小不变，中心跳到点击处
+      crop.x = p.x - crop.w / 2; crop.y = p.y - crop.h / 2;
+      clampCrop(); paint();
+      drag = { kind: 'move', dx: p.x - crop.x, dy: p.y - crop.y };
+    }
+    try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!drag || !crop || busy) return;
+    const p = toImg(e);
+    if (drag.kind === 'move') {
+      crop.x = p.x - drag.dx; crop.y = p.y - drag.dy;
+    } else {
+      const dx = (p.x - drag.ax) * drag.sx, dy = (p.y - drag.ay) * drag.sy;
+      const maxW = Math.min(imgW, imgH * ratio);
+      // 取横向 / 纵向需求的较大值：拖角缩放跟手，且始终锁定导航栏比例
+      const w = Math.max(dx, dy * ratio, maxW * 0.12);
+      crop.w = Math.max(8, Math.min(w, maxW));
+      crop.h = crop.w / ratio;
+      crop.x = drag.sx < 0 ? drag.ax - crop.w : drag.ax;
+      crop.y = drag.sy < 0 ? drag.ay - crop.h : drag.ay;
+    }
+    clampCrop(); paint();
+  });
+  const endDrag = () => { drag = null; };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  okBtn.onclick = () => {
+    if (!crop || busy) return;
+    busy = true; okBtn.disabled = true; okBtn.textContent = '正在生成…';
+    try {
+      const outH = Math.max(1, Math.min(Math.round(crop.h), 1920));
+      const k = outH / crop.h, outW = Math.max(1, Math.round(crop.w * k));
+      const cv = document.createElement('canvas'); cv.width = outW; cv.height = outH;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, outW, outH);
+      cv.toBlob(async blob => {
+        if (!blob) { busy = false; okBtn.disabled = false; okBtn.textContent = '确认使用'; return toast('生成裁剪图片失败'); }
+        const file = new File([blob], bgFileName(source.name, '-导航栏裁剪.jpg'), { type: 'image/jpeg' });
+        const done = await uploadBgImage('nav', file, '导航栏背景已更新');
+        if (done) {
+          await saveBgDisplay('nav', 'fit', 'cover'); // 裁剪图正好是导航栏比例，用填充铺满不再留边
+          cleanup(true); closeModal();
+        } else {
+          busy = false; okBtn.disabled = false; okBtn.textContent = '确认使用';
+        }
+      }, 'image/jpeg', 0.92);
+    } catch (e) {
+      busy = false; okBtn.disabled = false; okBtn.textContent = '确认使用';
+      toast('裁剪失败：' + e.message);
+    }
+  };
+}
+/** 读取漫画页原图并包成上传用的 File（校验状态、空文件与 20MB 上限）。 */
+async function pageImageFile(url, name) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('读取漫画原图失败（' + res.status + '）');
+  const blob = await res.blob();
+  if (!blob.size) throw new Error('这一页图片内容为空');
+  if (blob.size > 20 * 1024 * 1024) throw new Error('这一页图片超过 20MB，不能设为背景');
+  const ext = ({ 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/bmp': '.bmp', 'image/avif': '.avif' })[blob.type] || '.jpg';
+  return new File([blob], bgFileName(name, '') + ext, { type: blob.type || 'image/jpeg' });
+}
+/** 阅读器右键「设为内容页背景 / 设为导航栏背景」的引导入口：由背景模块统一接管。
+ *  info: { url（该页原图地址）, previewUrl（阅读器里的预览地址）, name } */
+function openBgFromPage(area, info) {
+  if (!info || !info.url) return;
+  if (area === 'nav') return openNavBgCropModal({ url: info.url, name: info.name });
+  if (area !== 'content') return;
+  const previewUrl = info.previewUrl || info.url;
+  modal('设为内容区背景', `<div class="hint" style="margin:0 0 10px">确认把这一页设为内容区（作品列表与详情页）的背景吗？保存后仍可在「软件背景」里调整适配方式或移除。</div>
+    <div class="bgfrompage-preview"><img src="${esc(previewUrl)}" alt=""></div>
+    <div class="hint" style="margin:8px 0 0">${esc(info.name || '')}</div>`,
+    `<span class="spacer"></span><button type="button" class="btn" data-close id="bgFromPageCancel">取消</button><button type="button" class="btn primary" id="bgFromPageOk">确认设为内容区背景</button>`);
+  const okBtn = $('#bgFromPageOk');
+  okBtn.onclick = async () => {
+    if (okBtn.disabled) return;
+    okBtn.disabled = true; okBtn.textContent = '正在应用…';
+    try {
+      const file = await pageImageFile(info.url, info.name);
+      const done = await uploadBgImage('content', file, '内容区背景已更新');
+      if (done) closeModal();
+      else { okBtn.disabled = false; okBtn.textContent = '确认设为内容区背景'; }
+    } catch (e) {
+      okBtn.disabled = false; okBtn.textContent = '确认设为内容区背景';
+      toast('设置内容区背景失败：' + e.message);
+    }
+  };
+}

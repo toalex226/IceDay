@@ -5,6 +5,7 @@
 'use strict';
 
 function buildReaderStage() {
+  closeReaderCtxMenu();
   const h = habit(), vert = h.direction === 'down';
   syncSeekDirection(); // 阅读方向可能刚变过，进度条要跟着镜像
   // 向下阅读是连续长卷：不铺覆盖式点击热区（否则会挡住右侧滚动条），点击翻页交给舞台点击处理
@@ -84,7 +85,7 @@ document.addEventListener('fullscreenchange', () => {
   if (on !== readerFull) setReaderFull(on);
 });
 async function openReader(id, page = null, opts = {}) {
-  stopAutoRead(); closeMenus();
+  stopAutoRead(); closeMenus(); closeReaderCtxMenu();
   // 顺序播放切换下一部时保持全屏状态，避免中途退出全屏；普通打开仍回到普通模式。
   if (!opts.keepFull) {
     readerFull = false; clearTimeout(fullBarTimer);
@@ -269,13 +270,17 @@ function refreshBookmarks(items) {
   renderNav(); updateBookmarkBtn();
   if (state.view === 'bookmarks') render();
 }
-function openBookmarkModal() {
+function openBookmarkModal(presetPage) {
   if (!reader) return;
   const [a, b] = readerPageRange();
   const pages = []; for (let i = a; i <= b; i++) pages.push(i);
-  const existing = bookmarksForReader();
+  // 右键菜单可指定任意一页（如向下连续阅读时屏外的页），不在当前屏范围也补进候选并预选。
+  const want = Number.isInteger(presetPage) && presetPage >= 0 && presetPage < reader.comic.pageUrls.length ? presetPage : null;
+  if (want !== null && !pages.includes(want)) { pages.push(want); pages.sort((x, y) => x - y); }
+  const existing = (state.boot?.bookmarks || []).filter(x => x.comicId === reader.comic.id);
   const find = p => existing.find(x => x.page === p);
-  let sel = existing.length ? existing[0].page : a;
+  const inRange = existing.filter(x => x.page >= a && x.page <= b);
+  let sel = want !== null ? want : inRange.length ? inRange[0].page : a;
   modal('书签', `<div class="hint" style="margin:0 0 10px">作品：${esc(reader.comic.title)}</div>
     <div class="bm-pages">${pages.map(p => `<button class="bm-page" data-bmpage="${p}">第 ${p + 1} 页${find(p) ? ' · 已有书签' : ''}</button>`).join('')}</div>
     <div class="bm-form"><label>做书签的原因</label><textarea id="bmReason" placeholder="例如：这一页的分镜很棒…"></textarea></div>`,
@@ -307,6 +312,7 @@ function openBookmarkModal() {
 }
 function show(i, fromAuto = false, instant = false) {
   if (!reader) return;
+  closeReaderCtxMenu();
   hideSeqTip(); // 翻到下一页就让「已自动切换」提示消失（含自动阅读翻页）
   if (habit().direction === 'down') {
     scrollToGroup(groupStart(i) / habitStep(), instant ? 0 : undefined);
@@ -342,6 +348,7 @@ function closeReader() {
   const progressSaved = flushProgress();
   api('/api/flush', { method: 'POST', body: {} }).catch(() => {}); // 关闭时立即落盘节流中的进度
   stopAutoRead(); cancelScrollAnim(); stopKeyHold(); closeMenus();
+  closeReaderCtxMenu();
   readerFull = false; clearTimeout(fullBarTimer);
   $('#reader').classList.remove('full', 'show-top', 'show-bottom'); // 元素会复用，class 必须清干净
   resetZoom(); // 缩放只在本次阅读会话内有效，下次打开回到 100%
@@ -476,6 +483,185 @@ async function seqGo(dir, first = false, opts = {}) {
     return false;
   } finally { seqBusy = false; }
 }
+
+/* ---------------- 阅读页右键菜单 ---------------- */
+let readerCtxMenu = null, readerCtxSwallowClick = false, readerCtxSwallowTimer = 0;
+function closeReaderCtxMenu() {
+  if (!readerCtxMenu) return;
+  readerCtxMenu.remove();
+  readerCtxMenu = null;
+}
+/** 阅读器里的页地址带 read=1（降采样）；当作背景时用去掉该参数的原图地址。 */
+function readerOriginalPageUrl(u) {
+  try {
+    const url = new URL(u, location.origin);
+    url.searchParams.delete('read');
+    return url.pathname + url.search;
+  } catch (_) { return String(u || '').split('?')[0]; }
+}
+function openReaderCtxMenu(pageIndex, x, y) {
+  if (!reader) return;
+  const n = reader.comic.pageUrls.length;
+  if (!(Number.isInteger(pageIndex) && pageIndex >= 0 && pageIndex < n)) return;
+  closeReaderCtxMenu();
+  closeMenus();
+  const m = document.createElement('div');
+  m.className = 'reader-ctx-menu';
+  m.innerHTML = `<div class="reader-ctx-head">第 ${pageIndex + 1} 页 / 共 ${n} 页</div>
+    <button type="button" data-rctx="bg-content">设为内容页背景</button>
+    <button type="button" data-rctx="bg-nav">设为导航栏背景</button>
+    <button type="button" data-rctx="cover">设为作品封面</button>
+    <div class="reader-ctx-sep"></div>
+    <button type="button" data-rctx="reveal">打开该页本地路径</button>
+    <button type="button" data-rctx="bookmark">收藏书签</button>`;
+  document.body.appendChild(m);
+  readerCtxMenu = m;
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+  m.addEventListener('pointerdown', e => e.stopPropagation());
+  m.addEventListener('click', e => {
+    const btn = e.target.closest('[data-rctx]');
+    if (!btn) return;
+    e.preventDefault(); e.stopPropagation();
+    const act = btn.dataset.rctx;
+    closeReaderCtxMenu();
+    readerCtxAction(act, pageIndex);
+  });
+}
+async function readerCtxAction(act, pageIndex) {
+  if (!reader) return;
+  if (act === 'bookmark') return openBookmarkModal(pageIndex);
+  if (act === 'cover') return readerSetCover(pageIndex);
+  if (act === 'reveal') {
+    const id = reader.comic.id;
+    try {
+      const r = await api('/api/comics/reveal-page', { method: 'POST', body: { id, page: pageIndex } });
+      const name = r?.path ? String(r.path).split(/[\\/]/).pop() : '';
+      toast('已在文件管理器中定位到该页' + (name ? '：' + name : ''));
+    } catch (e) { toast(e.message || '打开该页本地路径失败'); }
+    return;
+  }
+  if (act === 'bg-content' || act === 'bg-nav') await readerGuidePageBg(act === 'bg-nav' ? 'nav' : 'content', pageIndex);
+}
+/** 右键「设为作品封面」：调用现有封面接口把这一页设为封面，阅读器保持打开。 */
+let readerCoverBusy = false;
+async function readerSetCover(pageIndex) {
+  if (!reader || readerCoverBusy) return;
+  const id = reader.comic.id;
+  readerCoverBusy = true;
+  try {
+    const r = await api('/api/comics/' + encodeURIComponent(id) + '/cover', { method: 'POST', body: { page: pageIndex } });
+    // 旧后端不认识 page：只会回 rotate/mirror/width 而没有 comic，不能假成功。
+    if (!r || !r.comic) throw new Error('需要重启客户端后生效');
+    if (r.unchanged) { toast('这一页已经是作品封面'); return; }
+    readerApplyCoverChange(id, r.comic);
+    toast('已设为作品封面');
+  } catch (e) {
+    toast('设置封面失败：' + (e.message || '未知错误'));
+  } finally { readerCoverBusy = false; }
+}
+/** 封面更新后同步当前视图里这部作品的封面地址（列表/首页卡片可能还挂着旧图）。 */
+function readerApplyCoverChange(id, comic) {
+  const patch = { coverUrl: comic.coverUrl || '', coverFullUrl: comic.coverFullUrl || '' };
+  if (!patch.coverUrl) return;
+  for (const c of state.comics || []) if (c.id === id) Object.assign(c, patch);
+  if (state.detail && state.detail.id === id) Object.assign(state.detail, patch);
+  for (const card of document.querySelectorAll('.card[data-card-id]')) {
+    if (card.dataset.cardId !== id) continue;
+    const img = card.querySelector('.card-cover img');
+    if (!img) continue;
+    if (patch.coverFullUrl) img.dataset.full = patch.coverFullUrl; else delete img.dataset.full;
+    if (img.dataset.src) img.dataset.src = patch.coverUrl;
+    else img.src = patch.coverUrl;
+  }
+}
+/** 右键「设为内容页 / 导航栏背景」只做引导：记住这一页 → 退出阅读器 → 进入设置「软件背景」→ 交给背景模块处理。 */
+async function readerGuidePageBg(area, pageIndex) {
+  if (!reader) return;
+  const c = reader.comic, raw = c.pageUrls[pageIndex];
+  if (!raw) return toast('这一页的信息还没准备好');
+  const info = {
+    comicId: c.id, pageIndex,
+    url: readerOriginalPageUrl(raw),
+    previewUrl: raw,
+    name: `${c.title || '漫画'}-第${pageIndex + 1}页.jpg`
+  };
+  closeReaderCtxMenu();
+  // 从比对预览 / 推荐阅读进入的阅读器退出后会弹回原弹窗；这里要去背景设置，顺手清掉返回标记。
+  dupReturnId = null; dupReturnPreview = null;
+  closeReader();
+  const ok = await gotoSettingsCard('setAppBg', 'personal');
+  if (!ok) return toast('没能打开背景设置，请从「设置 → 个性化设置 → 软件背景」手动设置');
+  openBgFromPage(area, info);
+}
+/** 右键坐标落在哪一页。分页模式的透明翻页热区（.reader-hit）盖在页图上面，e.target 往往是热区而不是 img，
+ *  所以按坐标做命中测试（elementsFromPoint 会返回图层的所有元素，能穿透热区），再按图片可视矩形兜底。 */
+function readerPageAtPoint(x, y) {
+  const st = $('#rStage');
+  if (!st) return -1;
+  const pick = el => {
+    if (!(el instanceof Element) || !st.contains(el)) return null;
+    const img = el.matches('img[data-page]') ? el : el.closest('img[data-page]');
+    if (!img || !st.contains(img)) return null;
+    const idx = Number(img.dataset.page);
+    return Number.isInteger(idx) && idx >= 0 ? idx : null;
+  };
+  if (typeof document.elementsFromPoint === 'function') {
+    for (const el of document.elementsFromPoint(x, y)) {
+      const i = pick(el);
+      if (i !== null) return i;
+    }
+  }
+  // 兜底：缩放/裁剪后命中测试拿不到图时，按实际显示矩形判断（后画的页在上层，先查）
+  const imgs = st.querySelectorAll('img[data-page]');
+  for (let k = imgs.length - 1; k >= 0; k--) {
+    const r = imgs[k].getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+      const idx = Number(imgs[k].dataset.page);
+      if (Number.isInteger(idx) && idx >= 0) return idx;
+    }
+  }
+  return -1;
+}
+document.addEventListener('contextmenu', e => {
+  if (!reader || !$('#overlay').hidden) return;
+  // 右键落在自定义菜单上：只压掉系统菜单，不重新弹一层
+  if (e.target instanceof Element && e.target.closest('.reader-ctx-menu')) { e.preventDefault(); return; }
+  // 工具栏/进度条/页脚等不在舞台内，不弹页菜单
+  if (!(e.target instanceof Element) || !e.target.closest('#rStage')) return;
+  const pageIndex = readerPageAtPoint(e.clientX, e.clientY);
+  if (pageIndex < 0) return;
+  e.preventDefault();
+  openReaderCtxMenu(pageIndex, e.clientX, e.clientY);
+});
+// 点菜单外部 / 滚轮 / 翻页键收起菜单；不监听全局 scroll——底层推荐轮播与懒加载的程序化滚动会误关菜单。
+document.addEventListener('pointerdown', e => {
+  if (!readerCtxMenu) return;
+  if (e.target instanceof Element && e.target.closest('.reader-ctx-menu')) return;
+  closeReaderCtxMenu();
+  readerCtxSwallowClick = true;
+  clearTimeout(readerCtxSwallowTimer);
+  readerCtxSwallowTimer = setTimeout(() => { readerCtxSwallowClick = false; }, 300);
+}, true);
+document.addEventListener('click', e => {
+  if (!readerCtxSwallowClick) return;
+  readerCtxSwallowClick = false; clearTimeout(readerCtxSwallowTimer);
+  e.stopPropagation(); e.preventDefault();
+}, true);
+document.addEventListener('wheel', () => closeReaderCtxMenu(), { capture: true, passive: true });
+// 翻页/滚动键只收起菜单、不拦截按键（翻页与滚动由原键盘逻辑照旧处理）。
+const READER_CTX_CLOSE_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', ' ', 'Home', 'End']);
+document.addEventListener('keydown', e => {
+  if (!readerCtxMenu) return;
+  if (e.key === 'Escape') {
+    e.preventDefault(); e.stopPropagation();
+    closeReaderCtxMenu();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (READER_CTX_CLOSE_KEYS.has(e.key)) closeReaderCtxMenu();
+}, true);
 
 /* ---------------- events ---------------- */
 /** 自动阅读期间任何用户输入都会退出该模式；快捷键由专门的处理器接管。 */

@@ -5,11 +5,13 @@
 'use strict';
 
 const {
+  collectPages,
   folderEntry,
   folderStats,
   fs,
   inFolder,
   isAppDir,
+  isUnder,
   normalizePath,
   path,
   sendJson,
@@ -103,6 +105,29 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
       await el.shell.showItemInFolder(target);
       return sendJson(res, 200, { ok: true, path: target });
     } catch (e) { return sendJson(res, 400, { error: '打开文件夹失败：' + (e.message || '') }); }
+  }
+  /** 阅读器右键菜单：在系统文件管理器中定位某一页图片文件。
+   *  只按作品 id + 页下标在后端重新解析，不接受客户端传任意路径；目标必须落在作品目录内。 */
+  if (p === '/api/comics/reveal-page' && method === 'POST') {
+    const c = store.comic(String(body.id || ''));
+    if (!c) return sendJson(res, 404, { error: '作品不存在' });
+    if (c.lost || !c.path) return sendJson(res, 400, { error: '该作品本地文件夹已失联' });
+    const dir = normalizePath(c.path);
+    if (isAppDir(dir)) return sendJson(res, 400, { error: '不能打开软件程序目录' });
+    const rawPage = String(body.page ?? '').trim();
+    if (!/^\d+$/.test(rawPage)) return sendJson(res, 400, { error: '页码无效' });
+    const page = Number(rawPage);
+    const pages = collectPages(dir).pages || [];
+    if (page >= pages.length) return sendJson(res, 404, { error: '该页不存在' });
+    const target = normalizePath(pages[page]);
+    if (!isUnder(target, dir)) return sendJson(res, 400, { error: '该页不在作品目录内' });
+    if (!fs.existsSync(target)) return sendJson(res, 404, { error: '本地图片文件不存在' });
+    try {
+      const el = require('electron');
+      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件位置' });
+      await el.shell.showItemInFolder(target);
+      return sendJson(res, 200, { ok: true, path: target });
+    } catch (e) { return sendJson(res, 400, { error: '打开该页本地路径失败：' + (e.message || '') }); }
   }
   return false;
 };

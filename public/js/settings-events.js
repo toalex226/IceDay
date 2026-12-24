@@ -81,11 +81,19 @@ document.addEventListener('change', async e => {
     const [id, area] = scopeEl.dataset.bghistscope.split(':');
     return toggleBgHistoryScope(id, area, scopeEl.checked);
   }
-  // 设置页「背景图片」文件选择：选完文件立即预览并上传，不再依赖系统对话框。
+  // 设置页「背景图片」文件选择：内容区选完立即预览并上传；导航栏先裁剪选区再上传。
   const bgFile = e.target?.closest?.('input[data-bgfile]');
   if (bgFile) {
     const file = bgFile.files && bgFile.files[0];
-    if (file) await uploadBgImage(bgFile.dataset.bgfile, file);
+    const area = bgFile.dataset.bgfile;
+    if (file) {
+      if (area === 'nav') {
+        const objectUrl = URL.createObjectURL(file);
+        openNavBgCropModal({ url: objectUrl, name: file.name, revoke: () => URL.revokeObjectURL(objectUrl) });
+      } else {
+        await uploadBgImage(area, file);
+      }
+    }
     bgFile.value = '';
     return;
   }

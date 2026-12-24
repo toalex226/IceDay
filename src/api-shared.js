@@ -1583,6 +1583,7 @@ module.exports = {
   readRaw,
   recommend,
   recycleIds,
+  refreshBundleCover,
   refreshBundleSnapshots,
   releaseFailedMembers,
   renameComicFolderForFetched,

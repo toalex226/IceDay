@@ -335,16 +335,17 @@ async function pickBgEdgeColor(area) {
     toast('已按图片边缘取色：' + hex);
   } catch (e) { toast('取色失败：' + e.message); }
 }
-/** 上传背景图片（原生文件选择 / 拖拽共用）：先本地即时预览，成功后再应用到主界面。 */
-async function uploadBgImage(area, file) {
+/** 上传背景图片（原生文件选择 / 拖拽共用）：先本地即时预览，成功后再应用到主界面。
+ *  返回是否真正保存成功，供裁剪弹窗等调用方决定关闭还是保留弹窗。 */
+async function uploadBgImage(area, file, successMsg = '背景图片已应用') {
   const cfg = BG_AREAS_UI[area];
-  if (!cfg || !file) return;
+  if (!cfg || !file) return false;
   const name = String(file.name || '');
   const extOk = /\.(jpe?g|jfif|png|webp|gif|bmp|avif)$/i.test(name);
   const typeOk = BG_IMAGE_TYPES.includes(String(file.type || '').toLowerCase());
-  if (!typeOk && !extOk) return toast('请选择 jpg / png / webp / gif / bmp / avif 图片');
-  if (file.size > 20 * 1024 * 1024) return toast('图片超过 20MB，请换一张小一些的');
-  if (!file.size) return toast('图片内容为空，请换一张');
+  if (!typeOk && !extOk) { toast('请选择 jpg / png / webp / gif / bmp / avif 图片'); return false; }
+  if (file.size > 20 * 1024 * 1024) { toast('图片超过 20MB，请换一张小一些的'); return false; }
+  if (!file.size) { toast('图片内容为空，请换一张'); return false; }
   const wrap = document.querySelector(`.appbg-area[data-bgarea="${area}"]`);
   const pv = wrap?.querySelector(`[data-bgpreview="${area}"]`);
   const meta = wrap?.querySelector(`[data-bgmeta="${area}"]`);
@@ -377,7 +378,8 @@ async function uploadBgImage(area, file) {
       state.restoreScroll = keep;
       await render();
     }
-    toast('背景图片已应用');
+    toast(successMsg);
+    return true;
   } catch (e) {
     URL.revokeObjectURL(objectUrl);
     if (pv) {
@@ -387,5 +389,6 @@ async function uploadBgImage(area, file) {
     }
     if (meta) meta.textContent = prevMeta;
     toast('设置背景图片失败：' + e.message);
+    return false;
   }
 }
