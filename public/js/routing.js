@@ -50,6 +50,7 @@ async function bootstrap(keepScroll = false) {
   // 和谐模式由可选插件提供；插件加载后自行初始化顶栏开关与当前状态。
   window.IceDayHarmony?.init?.();
   await window.IceDayScreenLock?.init?.();
+  window.IceDayBreathBloom?.init?.();
   applyTopAvatar(state.boot.user);
   applyPerRow(); applyDisplayPreset(); applyNavMode(); applyHash(true); renderNav(); renderTags();
   renderedWindowKey = autoWindowKey();

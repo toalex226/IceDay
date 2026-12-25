@@ -150,6 +150,7 @@ async function render(opts = {}) {
       fillJmAccount();
       window.IceDayHarmony?.mountSettings?.();
       window.IceDayScreenLock?.mountSettings?.();
+      window.IceDayBreathBloom?.mountSettings?.();
       applySetCards();
       setupAboutPage(); // 「关于 IceDay」深色版本信息页事件绑定
     }

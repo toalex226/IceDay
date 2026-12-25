@@ -20,6 +20,7 @@ const STATE_FILE = path.join(ROOT, 'data', 'plugin-state.json');
 const PLUGIN_ID = 'JMComic-Tag-Skill';
 const HARMONY_ID = 'harmony-mode';
 const SCREEN_LOCK_ID = 'screen-lock';
+const BLOOM_ID = 'breath-bloom';
 const EHENTAI_ID = 'Ehentai-Tag';
 const PLUGIN_DIR = path.join(PLUGINS_DIR, PLUGIN_ID);
 // 插件商店数据放在专用分支 plugin-store：index.json + 每个插件一个平铺 zip。
@@ -53,6 +54,12 @@ const KNOWN = {
     description: '立即锁屏、可选密码解锁与自动锁屏。',
     downloadUrl: STORE_RAW_BASE + SCREEN_LOCK_ID + '.zip',
     fallbackUrl: STORE_CDN_BASE + SCREEN_LOCK_ID + '.zip'
+  },
+  [BLOOM_ID]: {
+    name: '呼吸柔雾背景色',
+    description: '10 组柔雾渐变背景色，内容区与左栏独立选择。',
+    downloadUrl: STORE_RAW_BASE + BLOOM_ID + '.zip',
+    fallbackUrl: STORE_CDN_BASE + BLOOM_ID + '.zip'
   },
   [EHENTAI_ID]: {
     name: 'Ehentai-Tag',

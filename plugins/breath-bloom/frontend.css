@@ -1,0 +1,44 @@
+/* IceDay 呼吸柔雾背景色插件样式：仅在插件加载时注入。 */
+/* 只覆写两区自己的背景伪元素与文字色变量；关闭某区或卸载插件即恢复核心原配置。 */
+html.bloom-content{--bg:#ffffff;--content-overlay:transparent;--app-bg-layer:none;--app-bg-filter:none}
+html.bloom-nav .sidebar{background-color:#ffffff;--nav-overlay:transparent;--nav-bg-layer:none;--nav-bg-filter:none;--nav-ink:#2b3547;--nav-muted:#5c6b82}
+
+html.bloom-content .main::after{
+  background-image:var(--bloom-content-grad);background-size:132% 132%;
+  background-position:0% 50%,100% 50%,50% 100%;background-repeat:no-repeat;
+  animation:bloomBreathe var(--bloom-duration,12s) ease-in-out infinite
+}
+html.bloom-nav .sidebar::after{
+  background-image:var(--bloom-nav-grad);background-size:132% 132%;
+  background-position:0% 50%,100% 50%,50% 100%;background-repeat:no-repeat;
+  animation:bloomBreathe var(--bloom-duration,12s) ease-in-out infinite
+}
+/* 呼吸：只动透明度与柔和位移，不重排、不重绘内容层。 */
+@keyframes bloomBreathe{
+  0%,100%{opacity:.74;background-position:0% 50%,100% 50%,50% 100%}
+  50%{opacity:1;background-position:6% 44%,94% 38%,46% 94%}
+}
+html.bloom-motion-off .main::after,
+html.bloom-motion-off .sidebar::after{animation:none;opacity:1}
+@media(prefers-reduced-motion:reduce){
+  html.bloom-content .main::after,
+  html.bloom-nav .sidebar::after{animation:none;opacity:1}
+}
+
+/* ---------- 设置页「呼吸柔雾背景色」卡片 ---------- */
+.bloom-area{padding:12px 0;border-top:1px solid var(--line2)}
+.bloom-area:first-of-type{border-top:0;padding-top:2px}
+.bloom-area-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.bloom-area-head h3{margin:0;font-size:14px}
+.bloom-area-head .hint{margin:0;flex:1}
+.bloom-off-btn{margin-left:auto}
+.bloom-palette-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.bloom-chip{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:5px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);transition:border-color .15s,box-shadow .15s}
+.bloom-chip:hover{border-color:var(--accent)}
+.bloom-chip.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.bloom-chip-swatch{display:block;height:36px;border-radius:5px;border:1px solid rgba(15,23,42,.06);background-size:cover;background-position:center}
+.bloom-chip-name{font-size:11px;color:var(--muted);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bloom-chip.on .bloom-chip-name{color:var(--accent);font-weight:600}
+.bloom-preview{height:74px;border:1px solid var(--line2);border-radius:8px;margin-top:10px;background-color:#fff;background-size:cover;background-position:center}
+.bloom-preview.is-empty{background:var(--bg)}
+@media(max-width:820px){.bloom-palette-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

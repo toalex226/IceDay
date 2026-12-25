@@ -1,0 +1,9 @@
+{
+  "id": "breath-bloom",
+  "name": "呼吸柔雾背景色",
+  "version": "1.0.0",
+  "description": "10 组 Air Bloom 呼吸感柔雾渐变，可分别用于内容区与左侧导航栏背景。",
+  "backend": "backend.js",
+  "frontend": "frontend.js",
+  "builtin": true
+}
