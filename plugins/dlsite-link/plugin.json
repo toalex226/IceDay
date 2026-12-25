@@ -1,0 +1,9 @@
+{
+  "id": "dlsite-link",
+  "name": "DLsite 正版链接",
+  "version": "1.1.0",
+  "description": "按日文作品名搜索 DLsite；人工确认或标签抓取后严格同名自动匹配，把正版商品页链接存入作品字段 dlsiteUrl。",
+  "backend": "backend.js",
+  "frontend": "frontend.js",
+  "builtin": true
+}

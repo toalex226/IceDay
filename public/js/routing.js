@@ -7,11 +7,12 @@
 /** 详情页分类标签默认铺开的数量：约 2–3 行，超出才折叠（合集仍全部铺开）。 */
 const DETAIL_TAGS_SHOWN = 24;
 /**
- * 搜索框里显示的文字：标签视图显示标签本身，其它视图显示搜索词。
+ * 搜索框里显示的文字：当前页有就地搜索词时显示搜索词；标签视图没有搜索词时显示标签本身。
  * 点标签后看起来与手动输入这个词搜索完全一样；实际过滤仍由 tag / tagField 决定。
  */
 function searchBoxText() {
-  return state.view === 'tag' ? (state.tag || '') : (state.q || '');
+  if (state.q) return state.q;
+  return state.view === 'tag' ? (state.tag || '') : '';
 }
 function syncSearchBox() {
   const si = $('#searchInput');
@@ -138,9 +139,12 @@ function goBack() {
 function backLabel(b) {
   if (!b) return '';
   if (b.view === 'detail') return '作品详情';
-  if (b.view === 'tag') return '搜索结果 · 搜索「' + (b.tag || '') + '」';
-  if (b.view === 'folder') return pathName(b.folderPath) || '书库';
-  if (b.view === 'collection') return state.boot?.collections?.find(c => c.id === b.collectionId)?.name || '收藏夹';
+  if (b.view === 'tag') return '搜索结果 · 搜索「' + (b.tag || '') + '」' + (b.q ? ' · 关键词「' + b.q + '」' : '');
+  if (b.view === 'folder') return (pathName(b.folderPath) || '书库') + (b.q ? ' · 搜索「' + b.q + '」' : '');
+  if (b.view === 'collection') {
+    const name = state.boot?.collections?.find(c => c.id === b.collectionId)?.name || '收藏夹';
+    return name + (b.q ? ' · 搜索「' + b.q + '」' : '');
+  }
   const m = { home: '首页', library: '本地库', favorites: '收藏夹', search: '搜索结果', history: '阅读历史', profile: '个人', settings: '设置', recycle: '回收站', bookmarks: '书签', failed: '抓取失败库' };
   const base = m[b.view] || '';
   return b.q ? base + ' · 搜索「' + b.q + '」' : base;
@@ -217,9 +221,9 @@ function updateHash() {
 /** 列表视图的进度键：同一种视图下不同书库/标签/收藏夹各自记住页码。 */
 function viewKey(v = state.view) {
   const q = state.q ? ':' + state.q : '';
-  if (v === 'folder') return 'folder:' + state.folderPath;
-  if (v === 'collection') return 'collection:' + state.collectionId;
-  if (v === 'tag') return 'tag:' + (state.tagField || 'tags') + ':' + state.tag;
+  if (v === 'folder') return 'folder:' + state.folderPath + q;
+  if (v === 'collection') return 'collection:' + state.collectionId + q;
+  if (v === 'tag') return 'tag:' + (state.tagField || 'tags') + ':' + state.tag + q;
   if (v === 'favorites') return 'favorites' + q;
   if (v === 'library') return 'library' + q;
   if (v === 'search') return 'search:' + state.q;
@@ -231,9 +235,9 @@ function isSameView(view, extra = {}) {
   if (state.view !== view) return false;
   const eq = (a, b) => String(a ?? '') === String(b ?? '');
   if (view === 'detail') return eq(extra.comicId, state.comicId);
-  if (view === 'folder') return eq(extra.folderPath, state.folderPath);
-  if (view === 'collection') return eq(extra.collectionId, state.collectionId);
-  if (view === 'tag') return eq(extra.tag, state.tag) && eq(extra.tagField || 'tags', state.tagField || 'tags');
+  if (view === 'folder') return eq(extra.folderPath, state.folderPath) && eq(extra.q, state.q);
+  if (view === 'collection') return eq(extra.collectionId, state.collectionId) && eq(extra.q, state.q);
+  if (view === 'tag') return eq(extra.tag, state.tag) && eq(extra.tagField || 'tags', state.tagField || 'tags') && eq(extra.q, state.q);
   if (view === 'search') return eq(extra.q, state.q);
   // 其余单页（首页/本地库/收藏夹/设置/回收站…）同视图即同页；带 q 时按关键词区分。
   return eq(extra.q, state.q);
@@ -243,9 +247,9 @@ function backSame(b, view, extra = {}) {
   if (!b || b.view !== view) return false;
   const eq = (a, c) => String(a ?? '') === String(c ?? '');
   if (view === 'detail') return eq(b.comicId, extra.comicId);
-  if (view === 'folder') return eq(b.folderPath, extra.folderPath);
-  if (view === 'collection') return eq(b.collectionId, extra.collectionId);
-  if (view === 'tag') return eq(b.tag, extra.tag) && eq(b.tagField || 'tags', extra.tagField || 'tags');
+  if (view === 'folder') return eq(b.folderPath, extra.folderPath) && eq(b.q, extra.q);
+  if (view === 'collection') return eq(b.collectionId, extra.collectionId) && eq(b.q, extra.q);
+  if (view === 'tag') return eq(b.tag, extra.tag) && eq(b.tagField || 'tags', extra.tagField || 'tags') && eq(b.q, extra.q);
   return eq(b.q, extra.q);
 }
 async function go(view, extra = {}, noHistory = false) {

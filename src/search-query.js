@@ -1,5 +1,5 @@
 /* IceDay 后端共享子模块 · search-query.js
- * 搜索查询唯一权威：简单搜索（全文词 AND）与复杂搜索（/标签 + 本地标题文本交集）。
+ * 搜索查询唯一权威：简单搜索（全文词 AND，支持 -词 排除）与复杂搜索（/标签 + 本地标题文本，支持 - 排除）。
  * 纯本地解析与匹配，不联网、不读写 data；store 由调用方显式传入，避免与 api-shared 循环依赖。
  */
 'use strict';
@@ -60,70 +60,120 @@ function titleHay(c, rev) {
   return hay;
 }
 
-function queryTerms(q) {
+/** 简单搜索分词：按空白切词；词首 ASCII '-' 的词进 exclude（全字段 hay 里不得出现），其余进 include。
+ *  连字符只在词首才是排除运算符，普通词里的连字符（如 Re-零）仍按旧规则被归一化去掉而不拆词。 */
+function parseSimpleQuery(raw) {
+  const s = String(raw ?? '');
+  const include = [], exclude = [];
+  for (const tok of s.trim().split(/\s+/).filter(Boolean)) {
+    let neg = false, body = tok;
+    if (tok.length > 1 && tok[0] === '-') { neg = true; body = tok.slice(1); }
+    const words = normSearch(body).split(' ').filter(Boolean);
+    for (const w of words) (neg ? exclude : include).push(w);
+  }
   // 纯标点关键词归一化后会变空，此时退回字面匹配，别突然放开成全库。
-  return (normSearch(q) || String(q ?? '').toLowerCase().trim()).split(' ').filter(Boolean);
+  if (!include.length && !exclude.length) {
+    const lit = s.toLowerCase().trim();
+    if (lit) include.push(lit);
+  }
+  return { include, exclude };
 }
 
-/** 简单搜索：全字段多词 AND，保持原有行为逐字不变。 */
+function queryTerms(q) {
+  return parseSimpleQuery(q).include;
+}
+
+/** 简单搜索：全字段多词 AND，并支持 -词 排除（词首 '-' 的词不得出现在全字段 hay 中）。
+ *  q 可以是原始字符串，也可以是 parseSearchQuery 返回的 simple 解析结果；terms 可复用于 include。 */
 function matchSimple(c, q, terms = null, store = null, rev = 0) {
   if (!q) return true;
+  let parsed;
+  if (typeof q === 'object') parsed = q;
+  else {
+    const p = parseSearchQuery(q);
+    parsed = p.mode === 'complex' ? parseSimpleQuery(q) : p;
+  }
+  if (parsed && parsed.mode === 'complex') parsed = parseSimpleQuery(parsed.q);
+  const include = Array.isArray(terms) ? terms : (parsed.include || []);
+  const exclude = parsed.exclude || [];
   const hay = searchHay(c, store, rev);
-  return (terms || queryTerms(q)).every(w => hay.includes(w));
+  if (!include.every(w => hay.includes(w))) return false;
+  return exclude.every(w => !hay.includes(w));
 }
 
-/** 运算符号仅 / 与 +（普通标点如，、&、-、＋ 等都不算）：
- *  / 开头的段为标签条件（tags 字段按规范化 key 精确匹配，含别名）；
- *  其余段为标题文本条件（只搜本地文件夹标题名，不扫元数据字段）；
- *  + 表示交集（所有条件 AND）。无任何运算符号即 simple，原样走简单搜索。 */
+/** 搜索查询解析唯一入口。
+ *  - 无 / 且无 +：simple 模式，按空白切词，词首 - 为排除词（匹配全字段）；
+ *  - 含 / 或 +：complex 模式，+ 与 - 是并列运算符（+ 包含、- 排除，可连续/可缺省前项），
+ *    每段内 / 之后是标签条件（规范化 key 精确匹配，含别名），/ 之前是标题文本条件（只搜本地文件夹标题名）；
+ *  - -/标签 排除该标签，-文本 排除本地标题含该文本的作品（neg 子句取反）；
+ *  - 纯符号/空段/没有任何有效条件时退回 simple，绝不放开成全库。 */
 function parseSearchQuery(q) {
   const raw = String(q ?? '');
-  if (!raw.includes('/') && !raw.includes('+')) return { mode: 'simple', q: raw, clauses: [] };
+  if (!raw.includes('/') && !raw.includes('+')) {
+    const sp = parseSimpleQuery(raw);
+    return { mode: 'simple', q: raw, clauses: [], include: sp.include, exclude: sp.exclude };
+  }
   const clauses = [];
-  const pushText = s => {
+  const pushText = (s, neg) => {
     const text = s.trim();
+    if (!text) return;
     const terms = (normSearch(text) || text.toLowerCase().trim()).split(' ').filter(Boolean);
-    if (terms.length) clauses.push({ kind: 'text', text, terms });
+    if (terms.length) clauses.push({ kind: 'text', neg: !!neg, text, terms });
   };
-  const pushTag = s => { const text = s.trim(); if (text) clauses.push({ kind: 'tag', text }); };
-  // 按 + 切交集段；段内每个 / 之后的内容一律是标签，/ 之前是标题文本。
-  for (const seg of raw.split('+')) {
-    let rest = seg.trim(), tagMode = false;
+  const pushTag = (s, neg) => { const text = s.trim(); if (text) clauses.push({ kind: 'tag', neg: !!neg, text }); };
+  // 先把 + / - 当并列运算符切成带包含/排除符号的片段；段内再按 / 区分标题文本与标签。
+  const parts = [];
+  let cur = '', neg = false;
+  const flush = () => { if (cur.trim()) parts.push({ seg: cur, neg }); cur = ''; };
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '+' || ch === '-') { flush(); neg = ch === '-'; }
+    else cur += ch;
+  }
+  flush();
+  for (const part of parts) {
+    let rest = part.seg.trim(), tagMode = false;
     while (rest) {
       const i = rest.indexOf('/');
-      if (i < 0) { tagMode ? pushTag(rest) : pushText(rest); break; }
+      if (i < 0) { tagMode ? pushTag(rest, part.neg) : pushText(rest, part.neg); break; }
       const before = rest.slice(0, i);
-      if (before) tagMode ? pushTag(before) : pushText(before);
+      if (before) tagMode ? pushTag(before, part.neg) : pushText(before, part.neg);
       tagMode = true;
       rest = rest.slice(i + 1);
     }
   }
-  // 纯符号 / 空标签段：没有任何有效条件时退回简单搜索，绝不放开成全库。
-  return clauses.length ? { mode: 'complex', q: raw, clauses } : { mode: 'simple', q: raw, clauses: [] };
+  if (clauses.length) return { mode: 'complex', q: raw, clauses };
+  const sp = parseSimpleQuery(raw);
+  return { mode: 'simple', q: raw, clauses: [], include: sp.include, exclude: sp.exclude };
 }
 
-/** 复杂搜索：所有条件交集。c.tags 由调用方经 store.withBundleTags 派生（合集继承标签）。 */
+/** 复杂搜索：所有子句都要命中；neg 子句要求「不命中」（标签按 canonicalKey 含别名与合集继承标签，
+ *  文本只在 titleHay 里按全部 terms 命中判定，排除文本时也只按本地标题排除、不扫元数据）。 */
 function matchComplex(c, parsed, store, rev) {
   const title = titleHay(c, rev);
   let tagKeys = null;
-  for (const cl of parsed.clauses) {
-    if (cl.kind === 'tag') {
-      if (tagKeys === null) {
-        tagKeys = new Set();
-        for (const t of (c.tags || [])) {
-          const k = store.canonicalKey('tags', t);
-          if (k) tagKeys.add(k);
-        }
-      }
-      const want = store.canonicalKey('tags', cl.text);
-      if (!want || !tagKeys.has(want)) return false;
-    } else {
-      for (const w of cl.terms) if (!title.includes(w)) return false;
+  const getTagKeys = () => {
+    if (tagKeys !== null) return tagKeys;
+    tagKeys = new Set();
+    for (const t of (c.tags || [])) {
+      const k = store.canonicalKey('tags', t);
+      if (k) tagKeys.add(k);
     }
+    return tagKeys;
+  };
+  for (const cl of parsed.clauses) {
+    let hit;
+    if (cl.kind === 'tag') {
+      const want = store.canonicalKey('tags', cl.text);
+      hit = !!(want && getTagKeys().has(want));
+    } else {
+      hit = cl.terms.every(w => title.includes(w));
+    }
+    if (cl.neg ? hit : !hit) return false;
   }
   return true;
 }
 
 module.exports = {
-  normSearch, queryTerms, searchHay, titleHay, parseSearchQuery, matchSimple, matchComplex, resetIndex
+  normSearch, queryTerms, parseSimpleQuery, searchHay, titleHay, parseSearchQuery, matchSimple, matchComplex, resetIndex
 };

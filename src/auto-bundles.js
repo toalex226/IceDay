@@ -44,6 +44,7 @@ function syncAutoBundles(store, descriptors) {
     if (!d) continue;
     const key = normPathKey(d.key || d.containerPath);
     const title = String(d.title || d.folderName || '').trim().slice(0, 120);
+    const altTitle = String(d.altTitle || '').trim().slice(0, 120);
     if (!key || !title) { res.skipped++; continue; }
 
     const raw = [];
@@ -63,7 +64,11 @@ function syncAutoBundles(store, descriptors) {
     }
 
     const ownerId = bundle ? bundle.id : '';
-    const candidates = raw.filter(c => !c.inBundleId || c.inBundleId === ownerId || (legacy && c.inBundleId === legacy.id));
+    // 已有归属且既不是当前合集也不是待迁移旧记录的成员，不编入本次自动合集（既有行为，仅整理为具名谓词）。
+    const belongsToOtherBundle = c => Boolean(c.inBundleId)
+      && c.inBundleId !== ownerId
+      && !(legacy && c.inBundleId === legacy.id);
+    const candidates = raw.filter(c => !belongsToOtherBundle(c));
     if (candidates.length < 2) { res.skipped++; continue; }
 
     const candMap = new Map(candidates.map(c => [c.id, c]));
@@ -78,6 +83,7 @@ function syncAutoBundles(store, descriptors) {
       bundle.autoBundleSource = key;
       bundle.autoBundleTitle = title;
       bundle.title = title;
+      if (altTitle) bundle.altTitle = altTitle; else delete bundle.altTitle;
       bundle.metaSource = 'bundle';
       bundle.cover = candidates[0].cover || '';
       bundle.pageCount = candidates.reduce((n, c) => n + (Number(c.pageCount) || 0), 0);
@@ -96,6 +102,7 @@ function syncAutoBundles(store, descriptors) {
         id: store.comic(id) ? idFrom('autobundle:' + key + ':' + nowISO() + ':' + Math.random()) : id,
         title, isBundle: true, bundleIds: candidates.map(c => c.id),
         autoBundleSource: key, autoBundleTitle: title,
+        ...(altTitle ? { altTitle } : {}),
         cover: candidates[0].cover || '',
         pageCount: candidates.reduce((n, c) => n + (Number(c.pageCount) || 0), 0),
         addedAt: nowISO(), metaSource: 'bundle', favorite: false,
@@ -133,10 +140,13 @@ function syncAutoBundles(store, descriptors) {
     }
     // 自动标题跟随大文件夹名；用户改过名字（不等于上次自动标题）则保留自定义。
     const autoTitle = String(bundle.autoBundleTitle || '');
-    if ((!autoTitle || bundle.title === autoTitle) && bundle.title !== title) {
-      bundle.title = title;
-      bundle.autoBundleTitle = title;
-      touched = true;
+    if (!autoTitle || bundle.title === autoTitle) {
+      if (bundle.title !== title) { bundle.title = title; touched = true; }
+      if (bundle.autoBundleTitle !== title) { bundle.autoBundleTitle = title; touched = true; }
+      if ((bundle.altTitle || '') !== altTitle) {
+        if (altTitle) bundle.altTitle = altTitle; else delete bundle.altTitle;
+        touched = true;
+      }
     } else if (!bundle.autoBundleTitle) {
       bundle.autoBundleTitle = title;
       touched = true;

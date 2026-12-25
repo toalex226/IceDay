@@ -9,8 +9,8 @@ function modal(title, body, foot, small = false, step = '', opts = {}) {
   $('#overlay').innerHTML = `<div class="modal ${small ? 'small' : ''}">
     <div class="modal-head"><h3>${title}</h3>${step ? `<span class="step">${step}</span>` : ''}<button class="modal-close" data-close>×</button></div>
     <div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ''}</div>`;
-  // strictClose：带未保存草稿的弹窗（如合集制作/编辑）禁止点遮罩/Esc 误关，
-  // 只能点弹窗内明确的 × / 取消 / 保存按钮关闭。
+  // strictClose：仅禁止点遮罩误关（如合集制作/编辑弹窗带未保存草稿）；
+  // 弹窗内 × / 取消 / 保存按钮或 Esc 仍可关闭。
   $('#overlay').dataset.strictClose = opts && opts.strictClose ? '1' : '';
   $('#overlay').hidden = false;
 }

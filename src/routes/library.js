@@ -283,8 +283,14 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
             const hasRealTitle = !!byIdHit.title && !/^\d+$/.test(String(byIdHit.title).trim());
             if (!numericFolder || !hasRealTitle) {
               disk.title = e.title;
+              disk.altTitle = e.altTitle || '';
               disk.code = e.code || '';
             }
+          }
+          // 双语副标题：主标题与本次解析一致的在线记录补上日文副标题；手工标题不动。
+          if (byIdHit.metaSource && byIdHit.metaSource !== 'local' && byIdHit.metaSource !== 'manual'
+            && e.altTitle && !byIdHit.altTitle && String(byIdHit.title || '').trim() === String(e.title || '').trim()) {
+            disk.altTitle = e.altTitle;
           }
           if (Object.keys(disk).some(k => JSON.stringify(byIdHit[k]) !== JSON.stringify(disk[k]))) {
             Object.assign(byIdHit, disk); indexComic(byIdHit); result.updated++; changed = true;
@@ -298,7 +304,8 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
           const fresh = comicFromEntry(e);
           Object.assign(lost, {
             path: fresh.path, folderPath: fresh.path, folderName: fresh.folderName,
-            cover: fresh.cover, pageCount: fresh.pageCount, chapters: fresh.chapters, folderRoot: root
+            cover: fresh.cover, pageCount: fresh.pageCount, chapters: fresh.chapters, folderRoot: root,
+            altTitle: fresh.altTitle || lost.altTitle || ''
           });
           delete lost.lost; delete lost.recycledPath; delete lost.recycledAt; delete lost.lostAt;
           lostById.delete(lost.id); indexComic(lost);

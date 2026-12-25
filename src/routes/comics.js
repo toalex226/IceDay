@@ -11,6 +11,7 @@ const {
   dissolveBundle,
   editBundle,
   matchQuery,
+  mergeByDrop,
   queryTerms,
   publicComic,
   queryComics,
@@ -75,7 +76,7 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
   if (p === '/api/home' && method === 'GET') {
     const all = visibleComics().filter(c => !c.lost);
     const take = windowPerRow();
-    // 收藏 / 随机推荐各一行，收藏最多两行；最近添加初始两行，前端「查看更多」每次加两行，
+    // 收藏（最近收藏作品）/ 随机推荐各一行；最近添加初始两行，前端「查看更多」每次加两行，
     // 由 recent/random 参数按行数要数据，避免一次把整个书库下发给首页。
     const want = (key, fallback) => {
       const raw = Number(u.searchParams.get(key));
@@ -85,7 +86,7 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     const randomTake = Math.min(all.length, Math.max(1, want('random', take)));
     const byAdded = sortComics(all, 'added'); // 最近添加与收藏共用一次排序，不再对同一库排两遍
     const newlyAdded = byAdded.slice(0, recentTake).map(c => publicComic(c));
-    const favorites = byAdded.filter(c => c.favorite).slice(0, take * 2).map(c => publicComic(c));
+    const favorites = byAdded.filter(c => c.favorite).slice(0, take).map(c => publicComic(c));
     const random = (() => {
       const pool = (u.searchParams.get('pool') || '').split(',').filter(Boolean);
       if (!pool.length) return sortComics(all, 'random').slice(0, randomTake).map(c => publicComic(c));
@@ -255,6 +256,13 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     const n = dissolveBundle(b);
     return sendJson(res, 200, { removed: n, title: b.title, message: `已解散合集，${n} 部作品已回到书库` });
   }
+  /* 长按卡片拖到另一张卡片/合集上松手：一次请求完成合并（普通↔普通/普通→合集/合集→普通/合集→合集）。 */
+  if (p === '/api/bundles/merge' && method === 'POST') {
+    try {
+      const { bundle: merged, message } = mergeByDrop(body.sourceId, body.targetId);
+      return sendJson(res, 200, { bundle: publicComic(merged, true), message });
+    } catch (e) { return sendJson(res, 400, { error: e.message }); }
+  }
   const bundleMembersRoute = p.match(/^\/api\/bundles\/([^/]+)\/members$/);
   if (bundleMembersRoute && method === 'GET') {
     const b = store.comic(decodeURIComponent(bundleMembersRoute[1]));
@@ -266,16 +274,19 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
   }
   if (p === '/api/bundles/candidates' && method === 'GET') {
     // 制作/编辑合集时的候选：排除失联、合集本身、已在其他合集的作品、以及当前作品本体（self）；支持标题/禁漫号搜索。
+    // source=favorite 只列收藏夹里的作品，其余排除规则与书库来源完全一致；缺省/非法值按 library 处理。
     const q = (u.searchParams.get('q') || '').trim().toLowerCase();
+    const source = u.searchParams.get('source') === 'favorite' ? 'favorite' : 'library';
     const exceptId = u.searchParams.get('except') || '';
     const selfId = u.searchParams.get('self') || '';
     const limit = Math.max(1, Math.min(200, Number(u.searchParams.get('limit')) || 80));
     // 检视库里的重复件不该进合集：它同时带 inDuplicates，加入后会既在检视库又在合集，状态错乱。
     // 抓取失败件则允许选：合集代表整部作品、标签从成员并集继承，加入时会自动移出失败库。
-    let list = store.comics.filter(c => !c.lost && !c.inDuplicates && !c.isBundle && c.id !== selfId && (!c.inBundleId || c.inBundleId === exceptId));
+    let list = store.comics.filter(c => !c.lost && !c.inDuplicates && !c.isBundle && c.id !== selfId && (!(c.inBundleId) || c.inBundleId === exceptId));
+    if (source === 'favorite') list = list.filter(c => c.favorite);
     if (q) list = list.filter(c => matchQuery(c, q));
     list = sortComics(list, 'added').slice(0, limit);
-    return sendJson(res, 200, { total: list.length, items: list.map(c => publicComic(c)) });
+    return sendJson(res, 200, { total: list.length, source, items: list.map(c => publicComic(c)) });
   }
   return false;
 };

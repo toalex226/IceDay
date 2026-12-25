@@ -489,6 +489,27 @@ function applyGallery(comic, gallery, via, options = {}) {
   return comic;
 }
 
+/** DLsite 正版链接自动补抓：懒加载 dlsite-link 插件，仅严格同名（由插件内 autoLinkComic 判定）才写
+ *  comic.dlsiteUrl；已有链接不覆盖，异常吞掉不阻断 Ehentai 标签抓取。只返回状态，不改数据本身。 */
+async function attachDlsiteLink(comic) {
+  if (!comic || comic.isBundle || comic.lost || comic.inDuplicates) return { attempted: false };
+  if (String(comic.dlsiteUrl || '').trim()) return { attempted: false };
+  let handler = null;
+  try {
+    const pm = require('../../src/plugin-manager');
+    handler = pm && typeof pm.handler === 'function' ? pm.handler('dlsite-link') : null;
+  } catch (_) { return { attempted: false }; }
+  if (!handler || typeof handler.autoLinkComic !== 'function') return { attempted: false };
+  let r;
+  try { r = await handler.autoLinkComic(comic); }
+  catch (e) { return { attempted: true, linked: false, network: true, error: (e && e.message) || 'DLsite 搜索失败' }; }
+  if (r && r.ok && r.url) {
+    comic.dlsiteUrl = r.url;
+    return { attempted: true, linked: true, url: r.url };
+  }
+  return { attempted: true, linked: false, reason: (r && r.reason) || '', network: !!(r && r.network) };
+}
+
 /* ---------------- 候选确认队列（仅内存，取消零写入） ---------------- */
 const pending = new Map();
 
@@ -609,6 +630,7 @@ function batchStatus() {
 
 async function runBatchFetch(targets) {
   let lastSaveAt = Date.now();
+  let dlsiteNetFail = 0;
   const flush = force => {
     if (force || Date.now() - lastSaveAt >= 1500) {
       try { store.save(); } catch (_) {}
@@ -648,6 +670,12 @@ async function runBatchFetch(targets) {
           const match = matchCandidates(c, candidates);
           if (match.tier === 1 || match.tier === 2) {
             applyGallery(c, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: false });
+            // 标签写入成功后顺带补搜 DLsite 正版链接；连续 3 次网络错误后本批剩余作品跳过补链。
+            if (dlsiteNetFail < 3) {
+              const dl = await attachDlsiteLink(c);
+              if (dl.attempted && dl.network) dlsiteNetFail++;
+              else if (dl.attempted) dlsiteNetFail = 0;
+            }
             batchState.updated++;
             pushRecent({ ok: true, title: label, ms: Date.now() - startedMs,
               detail: `已匹配（${match.tier === 1 ? '英文全名' : '日文全名'}）：${match.gallery.title || match.gallery.gid}` });
@@ -735,6 +763,8 @@ function create(ctx = {}) {
     const match = matchCandidates(comic, candidates);
     if (match.tier === 1 || match.tier === 2) {
       applyGallery(comic, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: !ec.deferSave });
+      await attachDlsiteLink(comic);
+      if (!ec.deferSave) { try { store.save(); } catch (_) {} }
       return true;
     }
     if (match.tier === 3) {
@@ -790,6 +820,7 @@ function create(ctx = {}) {
     const match = matchCandidates(comic, candidates);
     if (match.tier === 1 || match.tier === 2) {
       applyGallery(comic, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: true });
+      await attachDlsiteLink(comic);
       return { ok: true, updated: true, via: match.tier === 1 ? 'en' : 'jp', title: comic.title, comic: apiPublic(comic) };
     }
     if (match.tier === 3) {
@@ -877,6 +908,7 @@ function create(ctx = {}) {
       }
       if (comic.lost) { sendJson(res, 400, { error: '作品已失联，无法写入元数据' }); return true; }
       applyGallery(comic, cand, 'manual', { save: false });
+      await attachDlsiteLink(comic);
       store.upsertComic(comic);
       pending.delete(pid);
       try { writeFailureList(); } catch (_) {}

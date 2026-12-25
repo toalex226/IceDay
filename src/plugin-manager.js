@@ -22,6 +22,7 @@ const HARMONY_ID = 'harmony-mode';
 const SCREEN_LOCK_ID = 'screen-lock';
 const BLOOM_ID = 'breath-bloom';
 const EHENTAI_ID = 'Ehentai-Tag';
+const DLSITE_ID = 'dlsite-link';
 const PLUGIN_DIR = path.join(PLUGINS_DIR, PLUGIN_ID);
 // 插件商店数据放在专用分支 plugin-store：index.json + 每个插件一个平铺 zip。
 const STORE_BRANCH = 'plugin-store';
@@ -66,6 +67,12 @@ const KNOWN = {
     description: '按作品名匹配 E-Hentai，写入标签与日文标题。',
     downloadUrl: STORE_RAW_BASE + EHENTAI_ID + '.zip',
     fallbackUrl: STORE_CDN_BASE + EHENTAI_ID + '.zip'
+  },
+  [DLSITE_ID]: {
+    name: 'DLsite 正版链接',
+    description: '按日文作品名搜索 DLsite，人工确认后为详情页提供正版商品页链接。',
+    downloadUrl: STORE_RAW_BASE + DLSITE_ID + '.zip',
+    fallbackUrl: STORE_CDN_BASE + DLSITE_ID + '.zip'
   }
 };
 

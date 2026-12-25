@@ -62,6 +62,17 @@ function hasThumb(id) {
   try { return fs.existsSync(thumbPath(id)); } catch (_) { return false; }
 }
 
+/** 作废作品（或合集）的缩略图缓存：删掉 .jpg 与对应的 .meta。
+ *  封面换成另一页后，/thumb 只判缓存文件存在就会继续返回旧图，所以换封面时必须调用这里。 */
+function dropThumb(id) {
+  if (!id) return false;
+  let removed = false;
+  for (const file of [thumbPath(id), thumbMetaPath(id)]) {
+    try { if (fs.existsSync(file)) { fs.unlinkSync(file); removed = true; } } catch (_) {}
+  }
+  return removed;
+}
+
 /** 列表封面地址：已有缩略图则走 /thumb，否则回退原图。 */
 function thumbUrl(id) {
   return hasThumb(id) ? '/thumb?id=' + encodeURIComponent(id) : '';
@@ -148,4 +159,4 @@ function clearCache() {
   return removed;
 }
 
-module.exports = { THUMBS_DIR, thumbPath, hasThumb, thumbUrl, makeThumb, queueThumbs, thumbFresh, writeThumbMeta, readThumbMeta, cacheStats, clearCache };
+module.exports = { THUMBS_DIR, thumbPath, hasThumb, thumbUrl, makeThumb, queueThumbs, thumbFresh, writeThumbMeta, readThumbMeta, dropThumb, cacheStats, clearCache };

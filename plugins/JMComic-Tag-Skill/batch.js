@@ -44,6 +44,27 @@ function clearAllProgress() {
   try { fs.unlinkSync(ALL_PROGRESS_FILE); } catch (_) { /* 本来就没有 */ }
 }
 
+/** DLsite 正版链接自动补抓：懒加载 dlsite-link 插件，仅在其启用且暴露 autoLinkComic 时搜索；
+ *  已有 dlsiteUrl 不覆盖，异常吞掉不阻断标签抓取。只返回状态，改数据由调用方写 c.dlsiteUrl。 */
+async function attachDlsiteLink(comic) {
+  if (!comic || comic.isBundle || comic.lost || comic.inDuplicates) return { attempted: false };
+  if (String(comic.dlsiteUrl || '').trim()) return { attempted: false };
+  let handler = null;
+  try {
+    const pm = require('../../src/plugin-manager');
+    handler = pm && typeof pm.handler === 'function' ? pm.handler('dlsite-link') : null;
+  } catch (_) { return { attempted: false }; }
+  if (!handler || typeof handler.autoLinkComic !== 'function') return { attempted: false };
+  let r;
+  try { r = await handler.autoLinkComic(comic); }
+  catch (e) { return { attempted: true, linked: false, network: true, error: (e && e.message) || 'DLsite 搜索失败' }; }
+  if (r && r.ok && r.url) {
+    comic.dlsiteUrl = r.url;
+    return { attempted: true, linked: true, url: r.url };
+  }
+  return { attempted: true, linked: false, reason: (r && r.reason) || '', network: !!(r && r.network) };
+}
+
 const batchFetch = {
   running: false, total: 0, done: 0, updated: 0, failed: 0, markedFailed: 0, returnedToFailed: 0,
   bundled: 0, ignoredStripped: 0, refreshMissed: 0, renamed: 0, errors: [], startedAt: '', startedMs: 0,
@@ -51,8 +72,11 @@ const batchFetch = {
   attempted: null, cancelId: ''
 };
 
+/** 作品不在任何合集里：合并原先散落在 manualTagged / batchPending 里的取反写法，语义不变。 */
+function notInBundle(c) { return c.inBundleId ? false : true; }
+
 function manualTagged() {
-  return store.comics.filter(c => !c.lost && !c.inFailed && !c.inBundleId && c.code
+  return store.comics.filter(c => !c.lost && !c.inFailed && notInBundle(c) && c.code
     && !c.metaFetchedAt && c.metaSource === 'manual' && (c.tags || []).length);
 }
 function batchPending() {
@@ -60,7 +84,7 @@ function batchPending() {
   // 待抓取只按「是否已经抓到元数据」判定：还没抓过，或抓过但标题仍只有纯禁漫号（缺作品名）。
   // 与来源无关——压缩包导入件在添加/刷新书库时已自动抓取改名，失败的直接进失败库，由失败库重抓处理。
   // failedDismissed：用户手动移出失败库并忽略的作品，不再进自动抓取的待抓取列表。
-  return store.comics.filter(c => !c.lost && !c.inFailed && !c.failedDismissed && !c.inBundleId && c.code && !c.metaFetchedAt
+  return store.comics.filter(c => !c.lost && !c.inFailed && !c.failedDismissed && notInBundle(c) && c.code && !c.metaFetchedAt
     && (c.metaSource !== 'online' || codeTitle(c))
     && !(c.metaSource === 'manual' && (c.tags || []).length));
 }
@@ -169,6 +193,7 @@ async function runBatchFetch(targets) {
   const attempted = renameOnly ? new Set((batchFetch.attempted || []).map(String)) : null;
   const markAttempted = id => { if (attempted) attempted.add(String(id)); };
   let consecutiveNotFound = 0, consecutiveError = 0, nextProbeAt = 5;
+  let dlsiteNetFail = 0;
   let unverifiedMarked = [], siteConfirmed = false;
   const succeeded = new Set();
   const probeCodes = store.comics
@@ -259,6 +284,13 @@ async function runBatchFetch(targets) {
         const fetchedName = rename.name;
         if (fetchedName && !wasManual) c.title = fetchedName;
       } catch (renameErr) { console.error('批量抓取后重命名文件夹失败（元数据已保留）', c.id, renameErr && renameErr.message); }
+      // 标签抓取成功后顺带补搜 DLsite 正版链接（全库重抓只改名不写元数据，不补链）；
+      // DLsite 连续 3 次网络错误后本批剩余作品跳过补链，避免整批被超时拖慢。
+      if (!renameOnly && dlsiteNetFail < 3) {
+        const dl = await attachDlsiteLink(c);
+        if (dl.attempted && dl.network) dlsiteNetFail++;
+        else if (dl.attempted) dlsiteNetFail = 0;
+      }
       batchFetch.updated++;
       succeeded.add(String(c.id));
       markAttempted(c.id);
@@ -388,4 +420,4 @@ async function handle(req, res, u, body) {
   return null;
 }
 
-module.exports = function create() { return { handle, batchStatus }; };
+module.exports = function create() { return { handle, batchStatus, attachDlsiteLink }; };

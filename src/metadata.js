@@ -1,7 +1,7 @@
 'use strict';
 
 const { uniq, nowISO } = require('./util');
-const { pickTitleFromName, titleWorkNames, repairTitle, stripLeadingIndexNumber, hasResidualBrackets } = require('./scanner');
+const { pickTitleFromName, pickTitlesFromName, parseFolderName, titleWorkNames, repairTitle, stripLeadingIndexNumber, hasResidualBrackets } = require('./scanner');
 const { fillAuthorsFromTitle, normalizeAuthorTagsForTitle, normalizeAuthorTags, leadingAuthorNames } = require('./author-tags');
 const { isCanceled, onCancel, cancelError } = require('./cancel');
 
@@ -253,10 +253,41 @@ function photoIdOf(html) {
 }
 
 /**
- * 分集标题主体：保留站点自己的分集名，绝不改写或丢弃名字。
- * 站点分集名一般自带话序（如「第2話 Part 2」），直接原样使用；
- * 有些分集只有名字没有「第X話」（如「后篇」），这时用话序（sort，
- * 其次章节列表里的顺序）补上「第N話 」前缀，方便合集内按话序排列。
+ * 分集命名（2026-12-25 收口，全程序唯一口径）：
+ * 站点分集标签只有话序、没有独立分集名时，统一成「原标题（第N話）」，
+ * 本地目录配合 folderNameOf 生成「原标题_第N話_禁漫号」：
+ *  - 「1 - 原标题」「第1話 1 - 原标题」「第1話 - 原标题」「第1話 1-3 - 原标题」都算这一类；
+ *  - 带独立分集名的（如「第2話 Part 2」「第5話 真步」）不进入此函数，保持原样；
+ *  - 话序优先取显式 sort，其次取标签前缀里的数字；原标题末尾重复的同话序标记会去掉。
+ * 返回 { no, marker, base }（marker 例：第1話）；不是上述形式返回 null。
+ */
+function chapterTitleInfo(label, sort, order) {
+  const t = String(label || '').replace(/\s+/g, ' ').trim();
+  if (!t) return null;
+  const s = String(sort || '').trim();
+  let no = '', base = '', m;
+  if ((m = t.match(/^第\s*(\d+)\s*[話话章回卷]\s*(?:(\d+(?:\s*[-~～]\s*\d+)?)\s*)?[-–—]\s*(.+)$/))) {
+    no = m[1]; base = m[3];
+  } else if ((m = t.match(/^(\d+)(?:\s*[-~～]\s*\d+)?\s+[-–—]\s*(.+)$/))) {
+    no = m[1]; base = m[2];
+  } else {
+    return null;
+  }
+  if (/^\d+$/.test(s) && s !== '0') no = s;
+  else if (!no && /^\d+$/.test(String(order || '')) && String(order) !== '0') no = String(order);
+  no = String(no).replace(/^0+(?=\d)/, '');
+  if (!no) return null;
+  const marker = `第${no}話`;
+  base = String(base || '').replace(/\s+/g, ' ').trim();
+  // 「ヒプノステイ 第1話」这种原标题自带同话序尾缀的，别在显示成「…第1話（第1話）」。
+  const escMarker = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  base = base.replace(new RegExp('\\s+' + escMarker + '$'), '').trim();
+  return { no, marker, base };
+}
+
+/**
+ * 独立分集名的旧式标题主体：保留站点自己的分集名（如「第2話 Part 2」），
+ * 只有名字没有「第X話」（如「后篇」）时按话序补「第N話 」前缀，便于合集内按话序排列。
  */
 function chapterFullName(label, sort, order) {
   const t = String(label || '').replace(/\s+/g, ' ').trim();
@@ -267,9 +298,26 @@ function chapterFullName(label, sort, order) {
   return n ? `第${n}話 ${t}` : t;
 }
 
-/** 从章节名里取话序数字（「第2話 Part 2」→ "2"）；取不到返回 ''. */
+/**
+ * 分集显示标题：有专属编号形式（第N話 + 无独立分集名）统一为「原标题（第N話）」；
+ * 带独立分集名的维持「分集名 - 合集名」旧格式。albumTitle 只在拿不到原标题时兜底。
+ */
+function chapterDisplayTitle(label, sort, order, albumTitle) {
+  const album = cleanTitle(albumTitle) || '';
+  const info = chapterTitleInfo(label, sort, order);
+  if (info) {
+    const base = info.base || album;
+    return base ? `${base}（${info.marker}）` : info.marker;
+  }
+  const full = chapterFullName(label, sort, order);
+  if (full && album && full !== album) return `${full} - ${album}`;
+  return full || album;
+}
+
+/** 从章节名里取话序数字（「第2話 Part 2」→ "2"，「1 - 原标题」→ "1"）；取不到返回 ''. */
 function chapterSortOf(label) {
-  const m = String(label || '').match(/第\s*(\d+)\s*[話话章回卷]/);
+  const t = String(label || '');
+  const m = t.match(/第\s*(\d+)\s*[話话章回卷]/) || t.match(/^(\d+)(?:\s*[-~～]\s*\d+)?\s+[-–—]\s*/);
   return m ? m[1] : '';
 }
 
@@ -398,13 +446,17 @@ async function probeChapterPhoto(rawId, base, albumHtml) {
   if (label) chapter.chapterLabel = label;
   const sortNo = chapter.chapterSort || chapterSortOf(label) || (listedIdx >= 0 ? String(listedIdx + 1) : '');
   if (!chapter.chapterSort && sortNo) chapter.chapterSort = sortNo;
+  const chOrder = listedIdx >= 0 ? listedIdx + 1 : 0;
+  const chInfo = chapterTitleInfo(label, sortNo, chOrder);
   if (album) {
-    // 标题 = 站点自己的分集名（含「第2話 Part 2」这种话序+名字，缺话序才补）+ 合集名归属。
+    // 标题：只有话序没有独立分集名 → 原标题（第N話）；独立分集名保持 分集名 - 合集名。
     // <title> 在合集里可能所有分话都是首话名，所以分集名只认章节列表 / h1，且不改写名字。
-    const full = chapterFullName(label, sortNo, listedIdx >= 0 ? listedIdx + 1 : 0);
     const baseTitle = cleanTitle(album.title) || cleanTitle(chapter.albumPart) || '';
-    if (full && baseTitle && full !== baseTitle) chapter.title = `${full} - ${baseTitle}`;
-    else chapter.title = full || baseTitle || chapter.title;
+    chapter.title = chapterDisplayTitle(label, sortNo, chOrder, baseTitle) || chapter.title;
+    if (chInfo) {
+      chapter.chapterMarker = chInfo.marker;
+      chapter.chapterBaseTitle = chInfo.base || baseTitle;
+    }
     chapter.tags = uniq([...(chapter.tags || []), ...(album.tags || [])]);
     chapter.authors = album.authors || [];
     chapter.characters = album.characters || [];
@@ -414,10 +466,12 @@ async function probeChapterPhoto(rawId, base, albumHtml) {
     chapter.publishDate = album.publishDate || '';
     chapter.albumTitle = baseTitle || album.title || '';
   } else if (label) {
-    const full = chapterFullName(label, sortNo, listedIdx >= 0 ? listedIdx + 1 : 0);
     const baseTitle = cleanTitle(chapter.albumPart) || '';
-    if (full && baseTitle && full !== baseTitle) chapter.title = `${full} - ${baseTitle}`;
-    else chapter.title = full || baseTitle || chapter.title;
+    chapter.title = chapterDisplayTitle(label, sortNo, chOrder, baseTitle) || chapter.title;
+    if (chInfo) {
+      chapter.chapterMarker = chInfo.marker;
+      chapter.chapterBaseTitle = chInfo.base || baseTitle;
+    }
     if (baseTitle) chapter.albumTitle = baseTitle;
   }
   return chapter;
@@ -613,6 +667,7 @@ function comicFromEntry(entry) {
     path: entry.path,
     folderName: entry.folderName,
     title: entry.title,
+    altTitle: entry.altTitle || '',
     code: entry.code || '',
     // 标题头部的「[社团 (作者)]」是本地也能读到的可信作者；抓取成功后 applyMetadata 再合并站点作者。
     authors: expandAuthorReadingAliases(leadingAuthorNames(entry.folderName)),
@@ -698,14 +753,29 @@ function applyMetadata(comic, meta, source, options = {}) {
     // 站点名 / UI 文案永远不写进作品名（导航栏 Logo 就是 h1 的站点常踩这个坑）。
     if (key === 'title' && isSiteName(meta.title)) continue;
     // 抓取页面的标题也可能带括号标签或禁漫号，写入前按作者名/命名规则再修一次。
+    // 分集规范显示名（原标题（第N話））是程序按分集规则生成的，含全角括号，不能再拿去降噪。
     let val = key === 'title' && meta.title
-      ? cleanFetchedTitle(meta.title, meta.code || comic.code, meta.authors, comic.folderName)
+      ? (meta.chapterMarker
+        ? String(meta.title).replace(/\s+/g, ' ').trim()
+        : cleanFetchedTitle(meta.title, meta.code || comic.code, meta.authors, comic.folderName))
       : meta[key];
     if (key === 'description') val = cleanDescription(val);
     // 压缩包导入件入库时 title 先填成禁漫号；后来批量抓取成功必须把真名写回来。
     // 只覆盖「看起来是禁漫号」的标题，不碰用户自己起的名字。
     const codeTitle = key === 'title' && /^(?:JM)?[0-9]{4,9}$/i.test(String(comic.title || '').trim());
     if (val && (options.overwriteText || !comic[key] || codeTitle)) comic[key] = val;
+  }
+  // 双语副标题：抓到的标题或本地文件夹名里同时有中文标题与日文原标题时，中文做主标题，
+  // 日文原标题存 altTitle 供卡片/详情显示在下方（已有副标题不覆盖，章节显示名不派生）。
+  if (!meta.chapterMarker) {
+    const bCode = meta.code || comic.code || '';
+    let alt = '';
+    if (meta.title) {
+      const fromMeta = pickTitlesFromName(meta.title, bCode, { authors: meta.authors });
+      if (fromMeta.altTitle) alt = fromMeta.altTitle;
+    }
+    if (!alt && comic.folderName) alt = parseFolderName(comic.folderName).altTitle || '';
+    if (alt && !comic.altTitle && alt !== comic.title) comic.altTitle = alt;
   }
   const lim = { tags: [30, 40], authors: [40, 10], characters: [40, 10], works: [60, 20] };
   // 用户手工删掉的标签/作者/人物/作品不再被自动抓取写回来（各抓取入口都走这里）。
@@ -762,8 +832,11 @@ function applyMetadata(comic, meta, source, options = {}) {
     comic.albumId = String(meta.albumId);
     if (meta.chapterSort !== undefined) comic.chapterSort = String(meta.chapterSort || '');
     if (meta.albumTitle) comic.albumTitle = String(meta.albumTitle);
+    if (meta.chapterMarker) comic.chapterMarker = String(meta.chapterMarker);
+    if (meta.chapterBaseTitle) comic.chapterBaseTitle = String(meta.chapterBaseTitle);
   } else if (meta.albumId) {
     delete comic.albumId; delete comic.chapterSort; delete comic.albumTitle;
+    delete comic.chapterMarker; delete comic.chapterBaseTitle;
   }
   comic.metaSource = source || comic.metaSource;
   comic.metaUpdatedAt = nowISO();
@@ -1049,13 +1122,15 @@ async function tryOneBase(raw, base, settings, cancelToken = '') {
           if (album) {
             const idx = chs.findIndex(c => c.id === wantId);
             const label = (idx >= 0 ? chs[idx].name : '') || '';
+            const chOrder = idx >= 0 ? idx + 1 : 0;
             const sortNo = chapterSortOf(label) || (idx >= 0 ? String(idx + 1) : '');
-            const full = chapterFullName(label, sortNo, idx >= 0 ? idx + 1 : 0);
+            const chInfo = chapterTitleInfo(label, sortNo, chOrder);
             const baseTitle = album.title || '';
+            const chapterTitle = chapterDisplayTitle(label, sortNo, chOrder, baseTitle) || baseTitle;
             return {
               isChapter: true,
               code: wantId,
-              title: (full && baseTitle && full !== baseTitle) ? `${full} - ${baseTitle}` : (full || baseTitle || ''),
+              title: chapterTitle,
               tags: album.tags || [],
               authors: album.authors || [],
               characters: album.characters || [],
@@ -1065,6 +1140,8 @@ async function tryOneBase(raw, base, settings, cancelToken = '') {
               publishDate: album.publishDate || '',
               albumId: wantId,
               chapterSort: sortNo,
+              chapterMarker: chInfo ? chInfo.marker : '',
+              chapterBaseTitle: chInfo ? (chInfo.base || baseTitle) : '',
               albumTitle: album.title || '',
               chapterLabel: label,
               photoId: wantId
@@ -1423,6 +1500,8 @@ function mergeMeta(a, b) {
     if (b.albumId) out.albumId = b.albumId;
     if (b.chapterSort !== undefined && b.chapterSort !== '') out.chapterSort = b.chapterSort;
     if (b.albumTitle) out.albumTitle = b.albumTitle;
+    if (b.chapterMarker && !out.chapterMarker) out.chapterMarker = b.chapterMarker;
+    if (b.chapterBaseTitle && !out.chapterBaseTitle) out.chapterBaseTitle = b.chapterBaseTitle;
     if (!out.title && b.title) out.title = b.title;
   }
   if (!out.albumId && b && b.albumId) out.albumId = b.albumId;
@@ -1658,4 +1737,4 @@ async function enrich(comic, options = {}) {
   return comic;
 }
 
-module.exports = { parseMetadataHtml, parse18ComicHtml, comicFromEntry, applyMetadata, enrich, fetchOnline, testJmLogin, stopJmWorker, decodeEntities, pickTitle, isSiteName, cleanTitle, guessAlbumId };
+module.exports = { parseMetadataHtml, parse18ComicHtml, comicFromEntry, applyMetadata, enrich, fetchOnline, testJmLogin, stopJmWorker, decodeEntities, pickTitle, isSiteName, cleanTitle, guessAlbumId, chapterTitleInfo, chapterDisplayTitle };

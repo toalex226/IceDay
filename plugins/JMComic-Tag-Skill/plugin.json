@@ -1,7 +1,7 @@
 {
   "id": "JMComic-Tag-Skill",
   "name": "JMComic-Tag-Skill",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "禁漫号抓取与批量抓取。",
   "backend": "backend.js",
   "frontend": "frontend.js",

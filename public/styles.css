@@ -34,7 +34,7 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke
 .app{display:flex;height:100vh;overflow:hidden;position:relative}
 
 /* ---------- sidebar ---------- */
-.sidebar{width:var(--nav-w);flex-shrink:0;background-color:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;position:relative;isolation:isolate;transition:width .18s}
+.sidebar{width:var(--nav-w);flex-shrink:0;background-color:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;position:relative;isolation:isolate}
 /* 左栏字体统一加粗：button 类控件默认不继承字重，导航项 / 标签 / 加号都要显式覆盖。 */
 .sidebar{font-weight:600}
 .sidebar .nav-item,.sidebar .tag-chip,.sidebar .side-head,.sidebar .mini-add{font-weight:600}
@@ -48,6 +48,21 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke
   background-image:var(--nav-bg-image);background-size:var(--nav-bg-size);
   background-position:var(--nav-bg-pos);background-repeat:var(--nav-bg-repeat)}
 .sidebar>*{position:relative;z-index:1}
+/* 侧栏展开 / 收起动效（收纳式与悬停式共用）：
+   1) 过渡只在 body.nav-ready 下启用——启动时导航模式由 bootstrap 异步应用，未就绪前不加过渡，避免首帧从 256px 收到 0 的假动画；
+   2) 动画期间侧栏直接子元素固定为展开宽度（减 1px 给边框），文字与「我的标签」chips 不随宽度变化反复折行；
+   3) 收起态子元素淡出并左移，展开时滑入；背景伪元素固定展开宽度，避免 cover 随宽度每帧重算拉伸。 */
+body.nav-ready.nav-collapsible .sidebar{transition:width .28s cubic-bezier(.22,.61,.36,1)}
+body.nav-ready .hamburger{transition:left .28s cubic-bezier(.22,.61,.36,1)}
+body.nav-ready .topbar{transition:padding-left .28s cubic-bezier(.22,.61,.36,1)}
+body.nav-collapsible .sidebar>*{width:calc(var(--nav-w) - 1px);flex-shrink:0}
+body.nav-collapsible .sidebar::before,body.nav-collapsible .sidebar::after{width:var(--nav-w);right:auto}
+body.nav-ready.nav-collapsible .sidebar>*{transition:opacity .18s ease,transform .24s cubic-bezier(.22,.61,.36,1)}
+body.nav-collapsible:not(.nav-open) .sidebar>*{opacity:0;transform:translateX(-14px)}
+@media (prefers-reduced-motion:reduce){
+  body.nav-ready.nav-collapsible .sidebar,body.nav-ready .hamburger,body.nav-ready .topbar,
+  body.nav-ready.nav-collapsible .sidebar>*{transition:none}
+}
 /* 收纳式：侧栏始终留在 flex 流里，宽度 0 → var(--nav-w) 的过渡把右侧主区域「挤压」变窄，而不是覆盖它 */
 /* 三条杠默认隐藏且不占 flex 空间，只有收纳式才显示成左上角悬浮按钮 */
 .hamburger{display:none}
@@ -87,6 +102,8 @@ body.nav-hover:not(.nav-open) .topbar{padding-left:54px}
 .nav-item.nav-sub .nav-del{font-size:14px;color:#ccc;line-height:1;display:none;margin-left:2px}
 .nav-item.nav-sub:hover .nav-del{display:inline}
 .nav-item.nav-sub .nav-del:hover{color:#e55}
+/* 卡片拖到左侧收藏夹时：拖拽态强制隐藏收藏夹项的删除 ×，避免悬停时误露出；落点虚线高亮仍由 .drop-target 负责 */
+body.card-dragging .nav-item.nav-sub .nav-del{display:none}
 .nav-item.drop-target{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--accent-soft);color:var(--accent)}
 /* 书库导航项：长按 0.1 秒才进入可拖动态，平时是箭头，不给「能随手拖」的暗示 */
 .nav-item.nav-sub{cursor:default}
@@ -317,7 +334,7 @@ body.is-scrolling .card:hover{box-shadow:var(--shadow);transform:none}
 body.is-scrolling .card.kb-focus{transform:scale(1.045)}
 body.is-scrolling .page-btn.kb-focus,body.is-scrolling .more.kb-focus{transform:scale(1.08)}
 body.is-scrolling .card-fav,body.is-scrolling .card-del,body.is-scrolling .card-detail,body.is-scrolling .card-bundle{transition:none}
-body.is-scrolling .card:hover .card-fav,body.is-scrolling .card:hover .card-del,body.is-scrolling .card:hover .card-detail,body.is-scrolling .card:hover .card-bundle{opacity:0}
+body.is-scrolling .card:hover .card-fav:not(.on),body.is-scrolling .card:hover .card-del,body.is-scrolling .card:hover .card-detail,body.is-scrolling .card:hover .card-bundle{opacity:0}
 /* 卡片上每个 hover 按钮都带 backdrop-filter，整页几十上百张卡片滚动时会累积成大量背景采样。
    滚动期间统一关掉，按钮本身是近白色底，去掉模糊肉眼几乎无差别。 */
 body.is-scrolling .card-fav,body.is-scrolling .card-del,body.is-scrolling .card-detail,body.is-scrolling .card-bundle,body.is-scrolling .bundle-badge{backdrop-filter:none;-webkit-backdrop-filter:none}
@@ -344,10 +361,10 @@ body.is-scrolling .card-fav,body.is-scrolling .card-del,body.is-scrolling .card-
 .card-bundle{position:absolute;left:4.4cqw;bottom:4.4cqw;z-index:3;width:14.7cqw;height:14.7cqw;line-height:13.2cqw;text-align:center;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:50%;font-size:9.5cqw;color:#5b6b82;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
 .card:hover .card-bundle{opacity:1}
 .card-bundle:hover{color:var(--accent);border-color:var(--accent)}
-/* 普通状态只显示封面：三个操作按钮一律 hover 才出现，收藏状态靠爱心本身是实心红心区分。 */
-.card-fav{position:absolute;right:22.8cqw;top:4.4cqw;z-index:3;width:14.7cqw;height:14.7cqw;line-height:12.5cqw;text-align:center;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:50%;font-size:11cqw;color:#8a97ab;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
+/* 普通状态只显示封面：删除/详情 hover 才出现；收藏按钮固定在封面左上角，已收藏时红色实心爱心常驻。 */
+.card-fav{position:absolute;left:4.4cqw;top:4.4cqw;z-index:3;width:14.7cqw;height:14.7cqw;line-height:12.5cqw;text-align:center;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:50%;font-size:11cqw;color:#8a97ab;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
 .card:hover .card-fav{opacity:1}
-.card-fav.on{color:#e05561;border-color:#f3c9cd}
+.card-fav.on{color:#e05561;border-color:#f3c9cd;opacity:1}
 .card-fav:hover{color:#e05561;border-color:#e05561}
 .card-del{position:absolute;right:4.4cqw;top:4.4cqw;z-index:3;width:14.7cqw;height:14.7cqw;line-height:13.2cqw;text-align:center;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:50%;font-size:11cqw;color:#8a97ab;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
 .card:hover .card-del{opacity:1}
@@ -408,6 +425,11 @@ body.is-scrolling .card-fav,body.is-scrolling .card-del,body.is-scrolling .card-
 .bundle-editor{display:flex;flex-direction:column;gap:8px}
 .bundle-sec{display:flex;align-items:baseline;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line2);padding-bottom:5px;margin-top:4px}
 .bundle-sec b{font-size:13px;color:#333}
+.bundle-src-sec{border-bottom:none;padding-bottom:0;justify-content:flex-start}
+.bundle-src-tabs{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--line2);border-radius:999px;background:#f5f7fa}
+.bundle-src-tab{border:0;background:transparent;color:#667085;font-size:12px;line-height:18px;padding:3px 11px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.bundle-src-tab:hover{color:#333}
+.bundle-src-tab.active{background:var(--accent);color:#fff}
 .bundle-chosen,.bundle-cands{max-height:180px;overflow:auto;border:1px solid var(--line2);border-radius:3px;background:#fafafa;padding:4px 6px}
 .bundle-chosen{position:relative}
 .bundle-cands{max-height:150px;background:#fff}
@@ -722,6 +744,8 @@ body.cover-resizing,body.cover-resizing *{user-select:none!important;cursor:ew-r
 .drag-ghost svg{width:14px;height:14px;color:var(--accent);flex-shrink:0}
 .drag-ghost span{overflow:hidden;text-overflow:ellipsis}
 .drag-ghost em{font-style:normal;font-size:11px;color:var(--accent);white-space:nowrap;flex-shrink:0}
+/* 长按卡片拖到另一张作品/合集卡片上时：落点卡片虚线描边高亮（松手合并为合集 / 插到最前 / 放到最后） */
+.card.merge-target{outline:2px dashed var(--accent);outline-offset:3px}
 body.card-dragging{user-select:none;-webkit-user-select:none}
 body.card-dragging .nav-subs-favorites{background:var(--accent-soft);border-radius:4px}
 .description{font-size:13px;color:#3f4b5b;line-height:1.9;white-space:pre-wrap;word-break:break-word;margin:6px 0 16px}

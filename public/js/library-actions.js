@@ -243,7 +243,7 @@ async function openBundleEditor(editId = '', selfId = '') {
       title: bundle?.title || '',
       ids,
       names,
-      candidates: [], q: ''
+      candidates: [], q: '', source: 'library'
     };
     state.bundleDraft = draft;
     paintBundleEditor();
@@ -253,9 +253,11 @@ async function openBundleEditor(editId = '', selfId = '') {
 async function loadBundleCandidates(q) {
   const d = state.bundleDraft;
   if (!d) return;
+  const seq = (d.candSeq = (d.candSeq || 0) + 1);
+  const source = d.source === 'favorite' ? 'favorite' : 'library';
   try {
-    const r = await api('/api/bundles/candidates?q=' + encodeURIComponent(q) + '&except=' + encodeURIComponent(d.editId) + '&self=' + encodeURIComponent(d.selfId || '') + '&limit=80');
-    if (state.bundleDraft !== d) return;
+    const r = await api('/api/bundles/candidates?source=' + source + '&q=' + encodeURIComponent(q) + '&except=' + encodeURIComponent(d.editId) + '&self=' + encodeURIComponent(d.selfId || '') + '&limit=80');
+    if (state.bundleDraft !== d || d.candSeq !== seq) return;
     d.candidates = r.items;
     for (const c of r.items) if (c?.id && c.title) d.names[c.id] = c.title;
     paintBundleChosen();
@@ -270,8 +272,13 @@ function paintBundleEditor() {
     <div class="bundle-sec"><b>分册顺序（第 1 部在最前）</b><span class="hint" style="margin:0">也可点 ↑↓ 调整，点 × 移出合集${d.editId ? '；移到只剩 1 部会自动解散合集，作品回到书库（不会删除）' : ''}</span></div>
     <div class="bundle-drag-tip" id="bundleDragTip">按住左侧 ⋮⋮ 手柄上下拖动调整顺序（会高亮插入位置）</div>
     <div id="bundleChosen" class="bundle-chosen"></div>
-    <div class="bundle-sec"><b>从书库添加作品</b></div>
-    <input type="search" id="bundleSearch" class="bundle-search" placeholder="搜索作品名或禁漫号" value="${esc(d.q)}">
+    <div class="bundle-sec bundle-src-sec">
+      <div class="bundle-src-tabs" role="tablist">
+        <button type="button" class="bundle-src-tab${d.source === 'favorite' ? '' : ' active'}" data-bsrc="library" role="tab" aria-selected="${d.source === 'favorite' ? 'false' : 'true'}">从书库添加作品</button>
+        <button type="button" class="bundle-src-tab${d.source === 'favorite' ? ' active' : ''}" data-bsrc="favorite" role="tab" aria-selected="${d.source === 'favorite' ? 'true' : 'false'}">从收藏夹添加作品</button>
+      </div>
+    </div>
+    <input type="search" id="bundleSearch" class="bundle-search" placeholder="${d.source === 'favorite' ? '搜索收藏的作品名或禁漫号' : '搜索作品名或禁漫号'}" value="${esc(d.q)}">
     <div id="bundleCands" class="bundle-cands"></div>
   </div>`;
   const foot = `<span class="spacer"></span><button class="btn" data-close>取消</button>
@@ -286,6 +293,25 @@ function paintBundleEditor() {
     clearTimeout(timer); d.q = e.target.value;
     timer = setTimeout(() => loadBundleCandidates(d.q), 250);
   };
+  const editor = search.closest('.bundle-editor');
+  editor.querySelectorAll('[data-bsrc]').forEach(tab => {
+    tab.onclick = () => {
+      const next = tab.dataset.bsrc === 'favorite' ? 'favorite' : 'library';
+      if (d.source === next) return;
+      d.source = next;
+      editor.querySelectorAll('[data-bsrc]').forEach(t => {
+        const on = t.dataset.bsrc === next;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      search.placeholder = next === 'favorite' ? '搜索收藏的作品名或禁漫号' : '搜索作品名或禁漫号';
+      d.candidates = [];
+      const box = $('#bundleCands');
+      if (box) box.innerHTML = '<div class="hint" style="margin:0">加载中…</div>';
+      clearTimeout(timer);
+      loadBundleCandidates(d.q);
+    };
+  });
   $('#bundleSave').onclick = saveBundle;
 }
 function paintBundleChosen() {
@@ -430,10 +456,13 @@ function paintBundleCandidates() {
   const d = state.bundleDraft, box = $('#bundleCands');
   if (!d || !box) return;
   const list = d.candidates || [];
+  const empty = d.source === 'favorite'
+    ? (d.q ? '收藏夹里没有匹配的作品，换个关键词试试。' : '收藏夹里还没有可添加的作品（失联、重复件、合集与已在其他合集的作品不会出现）。')
+    : '没有找到作品，换个关键词试试。';
   box.innerHTML = list.length ? list.map(c =>
     `<div class="bundle-row cand"><span class="br-name">${esc(c.title)}${c.code ? ` <small>${esc(c.code)}</small>` : ''}</span>
       <button class="br-btn" data-badd="${esc(c.id)}" ${d.ids.includes(c.id) ? 'disabled' : ''}>${d.ids.includes(c.id) ? '已加' : '+ 添加'}</button></div>`).join('')
-    : '<div class="hint" style="margin:0">没有找到作品，换个关键词试试。</div>';
+    : `<div class="hint" style="margin:0">${empty}</div>`;
 }
 async function saveBundle() {
   const d = state.bundleDraft;

@@ -24,7 +24,7 @@ function viewHome() {
   const any = h.favorites.length + h.random.length + h.newlyAdded.length;
   if (!any) return `<div class="page-head"><h1>首页</h1></div><div class="empty"><span class="big">◫</span>书库还是空的<br>点击右上角「+ 添加」选择本地漫画文件夹</div>`;
   return `<div class="page-head"><h1>首页</h1><span class="sub">共 ${state.boot.stats.comics} 部作品 · ${state.boot.stats.pages} 页</span></div>` +
-    section('收藏作品', h.favorites) +
+    section('最近收藏作品', h.favorites) +
     section('随机推荐', h.random, '<button class="more home-reroll" id="reroll">换一批 ↻</button>', '', 'homeRandomGrid') +
     section('最近添加', h.newlyAdded, '', homeRecentFoot(h), 'homeRecentGrid');
 }
@@ -141,7 +141,7 @@ function viewGrid() {
     collection: state.boot?.collections?.find(c => c.id === state.collectionId)?.name || '收藏夹' };
   const sub = [];
   if (state.view === 'tag' && state.tag) sub.push('关键词「' + state.tag + '」');
-  else if (state.q) sub.push('关键词「' + state.q + '」');
+  if (state.q && !(state.view === 'tag' && state.tag === state.q)) sub.push('关键词「' + state.q + '」');
   if (state.aliasHints?.length && state.view === 'search') {
     const labels = { tags: '标签', authors: '作者', characters: '人物', works: '原作' };
     sub.push('已关联同义' + state.aliasHints.map(h => `${labels[h.field] || '标签'}「${h.alias}」→「${h.canonical}」`).join('、'));

@@ -67,9 +67,7 @@ document.addEventListener('click', e => {
     const q = item.dataset.shterm, si = $('#searchInput');
     si.value = q;
     hideSearchHistory();
-    if (!(state.view === 'search' && state.q === q)) state.searchPulse = true;
-    go('search', { q });
-    pushSearchHistory(q);
+    executeSearch(q);
   }
 }, true);
 
@@ -77,18 +75,46 @@ document.addEventListener('click', e => {
  * 只有按 Enter（非输入法组词态）或点历史项才真正发起搜索。 */
 let searchComposing = false;
 const searchInput = $('#searchInput');
+/** 顶部搜索框的就地过滤范围：这些列表页搜索时留在当前页、只过滤当前库/收藏夹/标签范围；
+ *  首页/详情/失败库/历史等其他页面仍进「搜索结果」页搜全库。 */
+const INPLACE_SEARCH_VIEWS = ['library', 'folder', 'favorites', 'collection', 'tag', 'search'];
+/** 当前页面的范围参数（与 go() 的 extra 同形），保留当前正在看的库文件夹 / 收藏夹 / 标签。 */
+function searchScopeExtra(v = state.view) {
+  if (v === 'folder') return { folderPath: state.folderPath };
+  if (v === 'collection') return { collectionId: state.collectionId };
+  if (v === 'tag') return { tag: state.tag, tagField: state.tagField || 'tags' };
+  return {};
+}
+/** 执行一次关键词搜索：有范围的列表页就地过滤当前范围；其他页进搜索结果页搜全库。 */
+function executeSearch(q) {
+  const v = state.view;
+  const scoped = INPLACE_SEARCH_VIEWS.includes(v);
+  if (scoped && state.q === q) return;
+  state.searchPulse = true; // 刚确认搜索：渲染完成后结果区淡入一次
+  if (scoped) {
+    const extra = { ...searchScopeExtra(v), q };
+    go(v, extra);
+  } else {
+    // 走 go()：压入导航历史、清掉推荐阅读链、更新 hash。
+    go('search', { q });
+  }
+  pushSearchHistory(q);
+}
+/** 当前列表页带就地搜索词时，空词确认＝清掉过滤并留在当前页（标签页退回该标签、搜索页回本地库）。 */
+function clearScopedSearch() {
+  if (!state.q || !INPLACE_SEARCH_VIEWS.includes(state.view)) return;
+  if (state.view === 'search') { go('library'); return; }
+  go(state.view, searchScopeExtra());
+}
 function submitSearch() {
   const q = (searchInput?.value || '').trim();
   hideSearchHistory();
   if (!q) {
     if (state.view === 'search') go('library'); // 在搜索页确认空词 = 退出搜索
+    else clearScopedSearch();
     return;
   }
-  if (state.view === 'search' && state.q === q) return; // 同词重复确认不重复压栈/请求
-  state.searchPulse = true; // 刚确认搜索：渲染完成后结果区淡入一次
-  // 走 go()：压入导航历史、清掉推荐阅读链、更新 hash。
-  go('search', { q });
-  pushSearchHistory(q);
+  executeSearch(q);
 }
 searchInput.addEventListener('keydown', e => {
   // 输入法组词中的 Enter 是选词，不能当作确认搜索；keyCode 229 兼容旧内核。

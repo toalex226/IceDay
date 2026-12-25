@@ -50,6 +50,18 @@ function navMode() {
   const m = state.boot?.settings?.navMode;
   return m === 'collapsible' || m === 'hover' ? m : 'fixed';
 }
+/* 开合过渡延后到首帧稳定后启用：导航模式由异步 bootstrap 应用，若立即带过渡，启动时侧栏会从 256px 收到 0 闪一下。
+   双重 requestAnimationFrame 确保浏览器已用「无过渡」状态完成一次布局，再加 body.nav-ready（只加一次）；无 rAF 时退回定时器。 */
+let navReadyArmed = false;
+function armNavReady() {
+  if (navReadyArmed) return;
+  navReadyArmed = true;
+  const body = document.body;
+  const next = typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame
+    : (fn) => setTimeout(fn, 16);
+  next(() => next(() => body.classList.add('nav-ready')));
+}
 function applyNavMode() {
   const mode = navMode(), side = $('.sidebar');
   const stowed = mode === 'collapsible' || mode === 'hover';
@@ -58,6 +70,7 @@ function applyNavMode() {
   document.body.classList.toggle('nav-hover', mode === 'hover');
   document.body.classList.remove('nav-open');
   if (side) side.classList.remove('collapsed', 'nav-open');
+  armNavReady();
 }
 function toggleNavOpen(force) {
   if (navMode() === 'fixed') return;

@@ -312,7 +312,7 @@ function adoptOrphans() {
     const meta = parseFolderName(e.name);
     const rec = comicFromEntry({
       id: idFrom(full.toLowerCase()), path: full, folderName: e.name,
-      title: meta.title, code: meta.code, pageCount: pages.length, cover: pages[0], chapters
+      title: meta.title, altTitle: meta.altTitle || '', code: meta.code, pageCount: pages.length, cover: pages[0], chapters
     });
     const keeper = findKeeper(rec);
     rec.folderRoot = DUPLICATES_DIR;

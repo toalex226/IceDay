@@ -12,7 +12,7 @@ function startCardDrag(d) {
   const c = knownComic(d.id);
   const ghost = document.createElement('div');
   ghost.className = 'drag-ghost';
-  ghost.innerHTML = `${ic.fav}<span>${esc(c?.title || '')}</span><em>松手放到左侧收藏夹</em>`;
+  ghost.innerHTML = `${ic.fav}<span>${esc(c?.title || '')}</span><em>${cardDragHint(d.id, '')}</em>`;
   document.body.appendChild(ghost);
   d.ghost = ghost;
   document.body.classList.add('card-dragging');
@@ -30,7 +30,25 @@ function cancelCardDrag() {
   d.ghost?.remove();
   document.body.classList.remove('card-dragging');
   document.querySelectorAll('.drop-target').forEach(x => x.classList.remove('drop-target'));
+  document.querySelectorAll('.card.merge-target').forEach(x => x.classList.remove('merge-target'));
   setTimeout(() => { suppressClick = false; }, 90);
+}
+/** 拖动提示：随落点变化（收藏夹提示由 mousemove 单独给；卡片/合集落点说明这次松手会怎么合并）。 */
+function cardDragHint(sourceId, targetId) {
+  if (!targetId) return '拖到左侧收藏夹收藏，或拖到作品/合集上合并';
+  const src = knownComic(sourceId);
+  const dst = knownComic(targetId);
+  if (src?.isBundle) return '松手把这组合集放到最后';
+  if (dst?.isBundle) return '松手插到合集最前面';
+  return '松手与它合并为合集';
+}
+/** 松手在另一张卡片/合集上：交给后端一次完成合并（只改合集归属，不删除任何作品或文件）。 */
+async function applyCardMerge(sourceId, targetId) {
+  try {
+    const r = await api('/api/bundles/merge', { method: 'POST', body: { sourceId, targetId } });
+    await bootstrap();
+    toast(r.message || '已合并为合集');
+  } catch (e) { toast(e.message); }
 }
 async function applyCardDrag(id, collectionId) {
   const c = knownComic(id);
@@ -76,8 +94,8 @@ document.addEventListener('mousedown', e => {
   if (e.target.closest('button,input,select,#overlay,#reader,.recycle-row,.delete-bar')) return;
   const card = e.target.closest('.card[data-read]');
   if (!card) return;
-  const d = { id: card.dataset.read, x: e.clientX, y: e.clientY, active: false, target: '' };
-  d.timer = setTimeout(() => startCardDrag(d), 100);
+  const d = { id: card.dataset.read, x: e.clientX, y: e.clientY, active: false, target: '', mergeTarget: '' };
+  d.timer = setTimeout(() => startCardDrag(d), 30);
   cardDrag = d;
 });
 document.addEventListener('mousemove', e => {
@@ -90,6 +108,7 @@ document.addEventListener('mousemove', e => {
   if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) d.moved = true;
   Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
   document.querySelectorAll('.drop-target').forEach(x => x.classList.remove('drop-target'));
+  document.querySelectorAll('.card.merge-target').forEach(x => x.classList.remove('merge-target'));
   const under = document.elementFromPoint(e.clientX, e.clientY);
   let el = under?.closest('[data-collection]');
   if (!el && under?.closest('.nav-subs-favorites')) {
@@ -97,8 +116,17 @@ document.addEventListener('mousemove', e => {
     for (const x of items) if (!el || Math.abs(x.getBoundingClientRect().top + x.getBoundingClientRect().height / 2 - e.clientY)
       < Math.abs(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2 - e.clientY)) el = x;
   }
+  d.mergeTarget = '';
   if (el) { el.classList.add('drop-target'); d.target = el.dataset.collection; }
-  else d.target = '';
+  else {
+    d.target = '';
+    // 卡片落点：只认 #content 里带 data-read 的正常/合集卡片（失联卡片、选择模式、推荐位都不参与），排除拖动自身。
+    const cardEl = under?.closest('#content .card[data-read]');
+    const tid = cardEl?.dataset.read || '';
+    if (tid && tid !== d.id) { cardEl.classList.add('merge-target'); d.mergeTarget = tid; }
+  }
+  const em = d.ghost?.querySelector('em');
+  if (em) em.textContent = d.target ? '松手放到左侧收藏夹' : cardDragHint(d.id, d.mergeTarget);
 });
 document.addEventListener('mouseup', () => {
   const d = cardDrag;
@@ -108,11 +136,14 @@ document.addEventListener('mouseup', () => {
   d.ghost?.remove();
   document.body.classList.remove('card-dragging');
   document.querySelectorAll('.drop-target').forEach(x => x.classList.remove('drop-target'));
+  document.querySelectorAll('.card.merge-target').forEach(x => x.classList.remove('merge-target'));
   const target = d.target;
+  const mergeTarget = d.mergeTarget || '';
   // 0.1 秒很短：若只是按住后原地松手（没真正拖动），仍按普通点击处理，避免吃掉「打开阅读」
-  if (!d.moved && !target) { suppressClick = false; return; }
+  if (!d.moved && !target && !mergeTarget) { suppressClick = false; return; }
   setTimeout(() => { suppressClick = false; }, 90);
   if (target) applyCardDrag(d.id, target);
+  else if (mergeTarget) applyCardMerge(d.id, mergeTarget);
 });
 document.addEventListener('dragstart', e => { if (cardDrag || navDrag || tagSortDrag) e.preventDefault(); });
 window.addEventListener('blur', () => { cancelCardDrag(); cancelNavDrag(); cancelTagSortDrag(); });

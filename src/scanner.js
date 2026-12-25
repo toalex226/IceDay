@@ -247,6 +247,8 @@ function isNoiseSegment(s) {
   if (NAME_NOISE_RE.test(t) || META_NOISE_RE.test(t)) return true;
   if (BATCH_NOISE_RE.test(t)) return true;
   if (TRANSLATION_NOISE_RE.test(t)) return true;
+  // 分集规范显示名「原标题（第N話）」里的（第N話）是话序标记，不是原作/标签。
+  if (/^第\s*\d+\s*[話话章回卷]$/.test(t)) return true;
   // 独立的长数字（5~9 位，等同禁漫号形态）才是噪音；标题里的「2」「2015」要保留。
   if (/^\d{5,9}$/.test(t)) return true;
   return false;
@@ -348,13 +350,54 @@ function cleanBlockPart(text, code) {
  *  - 例：[古月个人汉化] (C79) [1787 (マカロニandチーズ)] R18 (パンティ&ストッキングwithガーターベルト)【中国翻訳]1196139
  *    → 作者是 マカロニandチーズ，作品名取 パンティ&ストッキングwithガーターベルト。
  */
-function pickTitleFromName(raw, code, opts = {}) {
+const KANA_RE = /[\u3040-\u30ff\u31f0-\u31ff]/;
+const HAN_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+
+/** 两个标题候选之间的括号段是否是「标题分界」：汉化组/版本噪音、含假名或汉字的名字块、
+ *  带嵌套括号的「社团 (作者)」块。像「爆乳（Mcup）ギャルが…」这种被尺码小括号拆开的
+ *  同一日文标题不算分界，避免把片段误当成中文标题。 */
+function isTitleBoundaryBlock(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t) return false;
+  if (isNoiseSegment(t)) return true;
+  if (KANA_RE.test(t) || HAN_RE.test(t)) return true;
+  if (/[（(][^()（）]+[)）]/.test(t)) return true;
+  return false;
+}
+
+/** 括号外候选里同时有中文标题与日文原标题时：中文做主标题、日文做副标题。
+ *  中文候选至少 3 个字，或两候选之间隔着真正的标题分界括号块，才承认是一对双语标题。 */
+function pickBilingualPair(plain, segs) {
+  const jp = plain.filter(p => KANA_RE.test(p.text));
+  const zh = plain.filter(p => !KANA_RE.test(p.text) && HAN_RE.test(p.text));
+  if (!jp.length || !zh.length) return null;
+  const longest = arr => arr.slice().sort((a, b) => b.length - a.length)[0] || '';
+  const bestJp = longest(jp.map(p => p.text));
+  const bestZh = longest(zh.map(p => p.text));
+  if (!bestJp || !bestZh || bestJp === bestZh) return null;
+  const z = zh.find(p => p.text === bestZh), j = jp.find(p => p.text === bestJp);
+  const lo = Math.min(z.idx, j.idx), hi = Math.max(z.idx, j.idx);
+  let boundary = false;
+  for (let i = lo + 1; i < hi; i++) {
+    if (segs[i].type === 'block' && isTitleBoundaryBlock(segs[i].text)) { boundary = true; break; }
+  }
+  if ([...bestZh].length < 3 && !boundary) return null;
+  return { title: bestZh, altTitle: bestJp };
+}
+
+/**
+ * 从文件夹名 / 站点标题里取「真正的作品名」与双语副标题。
+ * 返回 { title, altTitle }：title 为界面主标题（有双语时优先中文），altTitle 为日文原标题（无则空）。
+ * 其余规则同原 pickTitleFromName：括号外主标题优先，作者/汉化组/版本括号段排除，严格模式宁缺勿滥。
+ */
+function pickTitlesFromName(raw, code, opts = {}) {
   const c = String(code || '').trim();
   const aKeys = authorKeys(opts && opts.authors);
   const segs = splitNameSegments(raw);
   const plain = [], blockTitles = [], authorLike = [];
   let authorMatched = false; // 是否确实识别并排除了一个作者/社团括号段（严格模式判断可信度用）
-  for (const seg of segs) {
+  for (let idx = 0; idx < segs.length; idx++) {
+    const seg = segs[idx];
     if (seg.type === 'text') {
       const t = cleanPlainPart(seg.text, c);
       // 括号外的整段文本若正好等于作者名（如「NovemberRain 【警告】作品名」），它是作者不是作品名。
@@ -363,7 +406,7 @@ function pickTitleFromName(raw, code, opts = {}) {
         continue;
       }
       // 整段只剩数字（如括号后紧贴的「9519」编号）不算标题；标题里的「2」「2015」是词元，不受影响。
-      if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t)) plain.push(t);
+      if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t)) plain.push({ text: t, idx });
       continue;
     }
     const content = String(seg.text || '').replace(/\s+/g, ' ').trim();
@@ -395,21 +438,25 @@ function pickTitleFromName(raw, code, opts = {}) {
   }
   const pickLongest = arr => arr.slice().sort((a, b) => b.length - a.length)[0] || '';
   // 括号外的主标题优先（[汉化] [社团 (作者)] 作品名 (原作) → 作品名）。
-  if (plain.length) return pickLongest(plain);
+  if (plain.length) {
+    const pair = pickBilingualPair(plain, segs);
+    if (pair) return pair;
+    return { title: pickLongest(plain.map(p => p.text)), altTitle: '' };
+  }
   if (blockTitles.length) {
     // 严格模式（自动改名/写回标题用）：没有括号外主标题时，只有「括号段里出现多个不同候选」
     // 或「根本没有识别到作者段来排除」都说明拿不准哪个才是作品名。
     // 宁可放弃命名（保留原目录名/原标题），也不要猜错。
     if (opts && opts.strict) {
       const uniqTitles = [...new Set(blockTitles)];
-      if (uniqTitles.length !== 1) return '';
-      if (!authorMatched) return '';
-      return uniqTitles[0];
+      if (uniqTitles.length !== 1) return { title: '', altTitle: '' };
+      if (!authorMatched) return { title: '', altTitle: '' };
+      return { title: uniqTitles[0], altTitle: '' };
     }
-    return pickLongest(blockTitles);
+    return { title: pickLongest(blockTitles), altTitle: '' };
   }
   // 严格模式绝不把作者/社团名当作品名：没有可信主标题就返回空。
-  if (opts && opts.strict) return '';
+  if (opts && opts.strict) return { title: '', altTitle: '' };
   // 没有更好选择时才退回「社团 (作者)」块，避免整部作品无标题可显示（仅展示用宽松模式）。
   // 「社团 (41)」里的纯数字是期数/序号，不能当标题；只保留社团名。
   const like = authorLike.map(x => {
@@ -418,8 +465,13 @@ function pickTitleFromName(raw, code, opts = {}) {
       .replace(TITLE_TRIM_RE, '').trim();
     return stripLeadingIndexNumber(stripped);
   }).filter(x => x && x.length >= 2 && !/^\d+$/.test(x) && !isNoiseSegment(x));
-  if (like.length) return pickLongest(like);
-  return '';
+  if (like.length) return { title: pickLongest(like), altTitle: '' };
+  return { title: '', altTitle: '' };
+}
+
+/** 兼容旧调用：只取主标题。 */
+function pickTitleFromName(raw, code, opts = {}) {
+  return pickTitlesFromName(raw, code, opts).title;
 }
 
 /**
@@ -484,10 +536,14 @@ function parseFolderName(folderName, opts = {}) {
   const raw = String(folderName || '');
   const split = splitTitleCode(raw);
   const code = split ? split.code : extractCode(raw);
-  const title = pickTitleFromName(raw, code, opts) || cleanTitle(raw) || raw;
+  const picked = pickTitlesFromName(raw, code, opts);
+  // 分集目录命名规则为「原标题_第N話_禁漫号」：中间的 _第N話 是话序标记，不属于作品名。
+  const stripChapter = s => String(s || '').replace(/_\s*第\s*\d+\s*[話话章回卷]\s*$/, '').trim();
+  const title = stripChapter(picked.title) || cleanTitle(raw) || raw;
+  const altTitle = stripChapter(picked.altTitle);
   const allBracketTexts = uniq(bracketBlocks(raw).map(b => cleanTitle(b.text)).filter(Boolean));
   const bracketTags = allBracketTexts.filter(t => t.length <= 20);
-  return { title, code, bracketTags, allBracketTexts, folderName: raw };
+  return { title, altTitle, code, bracketTags, allBracketTexts, folderName: raw };
 }
 
 /** 目录里的图片文件名（自然序）。collectPages 同步/异步版共用，保证排序规则只有一份。 */
@@ -647,7 +703,7 @@ function scanRoot(root, opts = {}) {
       freshIndex[key] = prev;
       return {
         id: c.id, path: full, folderName: name,
-        title: c.title, code: c.code, bracketTags: c.bracketTags || [],
+        title: c.title, altTitle: c.altTitle || '', code: c.code, bracketTags: c.bracketTags || [],
         cover: c.cover || '', pageCount: c.pageCount || 0,
         pages: [], chapters: c.chapters || [], cached: true
       };
@@ -661,6 +717,7 @@ function scanRoot(root, opts = {}) {
       path: full,
       folderName: name,
       title: meta.title,
+      altTitle: meta.altTitle || '',
       code: meta.code,
       bracketTags: meta.bracketTags,
       cover: pages[0],
@@ -695,6 +752,7 @@ function scanRoot(root, opts = {}) {
           containerPath: full,
           folderName: name,
           title: bundleMeta.title || name,
+          altTitle: bundleMeta.altTitle || '',
           entryIds: []
         };
         for (const sub of workSubs) {
@@ -720,7 +778,7 @@ function scanRoot(root, opts = {}) {
       const meta = parseFolderName(path.basename(abs));
       entries.push({
         id: idFrom(abs.toLowerCase()), path: abs, folderName: path.basename(abs),
-        title: meta.title, code: meta.code, bracketTags: meta.bracketTags,
+        title: meta.title, altTitle: meta.altTitle || '', code: meta.code, bracketTags: meta.bracketTags,
         cover: pages[0], pageCount: pages.length, pages, chapters
       });
     }
@@ -809,4 +867,4 @@ function repairTitle(title, folderName) {
   return out;
 }
 
-module.exports = { parseFolderName, pickTitleFromName, titleWorkNames, completeTitleBrackets, repairTitle, stripLeadingIndexNumber, collectPages, collectPagesAsync, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, simNameKey, splitNameSegments, isNoiseSegment, isIssueInfo, hasResidualBrackets, isChapterFolderName };
+module.exports = { parseFolderName, pickTitleFromName, pickTitlesFromName, titleWorkNames, completeTitleBrackets, repairTitle, stripLeadingIndexNumber, collectPages, collectPagesAsync, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, simNameKey, splitNameSegments, isNoiseSegment, isIssueInfo, hasResidualBrackets, isChapterFolderName };

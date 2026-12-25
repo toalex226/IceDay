@@ -193,6 +193,32 @@ def _album_result(a):
     }
 
 
+def _chapter_title_info(label, sort):
+    """分集命名唯一口径（与 src/metadata.js chapterTitleInfo 一致）：
+    只有话序、没有独立分集名的标签（1 - 原标题 / 第1話 1 - 原标题 / 第1話 - 原标题）
+    统一为「原标题（第N話）」；带独立分集名的（第2話 Part 2 等）返回 None 走旧格式。"""
+    t = re.sub(r"\s+", " ", str(label or "")).strip()
+    if not t:
+        return None
+    m = re.match(r"^第\s*(\d+)\s*[話话章回卷]\s*(?:(\d+(?:\s*[-~～]\s*\d+)?)\s*)?[-–—]\s*(.+)$", t)
+    if m:
+        no, base = m.group(1), m.group(3)
+    else:
+        m = re.match(r"^(\d+)(?:\s*[-~～]\s*\d+)?\s+[-–—]\s*(.+)$", t)
+        if not m:
+            return None
+        no, base = m.group(1), m.group(2)
+    s = str(sort or "").strip()
+    if s.isdigit() and s != "0":
+        no = s
+    no = no.lstrip("0") or ""
+    if not no:
+        return None
+    marker = f"第{no}話"
+    base = re.sub(r"\s+" + re.escape(marker) + r"$", "", base.strip()).strip()
+    return marker, base
+
+
 def _chapter_result(client, code, series_id, album_stub):
     """分集：章节名取章节实体（/chapter），作者/人物/原作/简介/合集名取所属合集。
 
@@ -223,16 +249,24 @@ def _chapter_result(client, code, series_id, album_stub):
         except Exception:  # noqa: BLE001
             photo_tags = []
     album_title = str(getattr(album, 'title', '') or '').strip()
-    # 分集标题保留站点自己的名字；只有名字没话序时补「第N話」前缀，再拼合集名归属。
-    label = title or album_title
-    if title and not re.match(r'^第\s*\d+\s*[話话章回卷]', title):
-        n = str(sort or '').strip()
-        if n and n != '0':
-            label = f"第{n}話 {title}"
-    if label and album_title and label != album_title and album_title not in label:
-        full_title = f"{label} - {album_title}"
+    # 只有话序的分集：显示「原标题（第N話）」，另给 chapterMarker/chapterBaseTitle 供目录命名。
+    info = _chapter_title_info(title, sort) if title else None
+    chapter_marker, chapter_base = "", ""
+    if info:
+        chapter_marker, base = info
+        chapter_base = base or album_title
+        full_title = f"{chapter_base}（{chapter_marker}）" if chapter_base else chapter_marker
     else:
-        full_title = label or album_title
+        # 带独立分集名的分集保持旧格式：站点自己的名字（缺话序才补）+ 合集名归属。
+        label = title or album_title
+        if title and not re.match(r'^第\s*\d+\s*[話话章回卷]', title):
+            n = str(sort or '').strip()
+            if n and n != '0':
+                label = f"第{n}話 {title}"
+        if label and album_title and label != album_title and album_title not in label:
+            full_title = f"{label} - {album_title}"
+        else:
+            full_title = label or album_title
     return {
         "code": code,
         "title": full_title,
@@ -246,6 +280,8 @@ def _chapter_result(client, code, series_id, album_stub):
         "albumId": series_id,
         "albumTitle": album_title,
         "chapterSort": sort,
+        "chapterMarker": chapter_marker,
+        "chapterBaseTitle": chapter_base,
     }
 
 

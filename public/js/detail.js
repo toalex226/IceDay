@@ -218,6 +218,7 @@ function viewDetail() {
           ${c.path ? `<button class="btn path-btn" id="openLocalPath" title="${esc(c.path)}">本地路径</button>` : ''}
           ${window.IceDayJmTag?.detailActionHtml ? window.IceDayJmTag.detailActionHtml(c) : ''}
           ${window.IceDayEhentaiTag?.detailActionHtml ? window.IceDayEhentaiTag.detailActionHtml(c) : ''}
+          ${window.IceDayDlsiteLink?.detailActionHtml ? window.IceDayDlsiteLink.detailActionHtml(c) : ''}
           <button class="btn danger" id="delComic">删除作品</button>`}
       </div>
       ${c.description ? `<div class="description">${esc(c.description)}</div>` : ''}

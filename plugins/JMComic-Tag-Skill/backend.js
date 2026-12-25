@@ -16,7 +16,7 @@ const {
   sendJson
 } = require('../../src/api-shared');
 
-async function handleSingle(req, res, u, body) {
+async function handleSingle(req, res, u, body, attachLink) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
   const m = p.match(/^\/api\/comics\/([^/]+)\/fetch-metadata$/);
@@ -58,6 +58,11 @@ async function handleSingle(req, res, u, body) {
     }
   }
 
+  // 抓取成功后顺带补搜 DLsite 正版链接（严格同名才写入 dlsiteUrl）；失败/未启用不影响标签抓取。
+  if (typeof attachLink === 'function') {
+    try { await attachLink(c); } catch (e) { console.error('单部抓取后补搜 DLsite 链接失败', c.id, e && e.message); }
+  }
+
   // 之前在失败库里的作品抓取成功即移出（与批量重抓一致；只是清标记，不动文件）。
   const clearedFailed = !!c.inFailed;
   if (clearedFailed) {
@@ -78,7 +83,7 @@ module.exports = function create() {
   const batchPlugin = batch();
   return {
     async handle(req, res, u, body) {
-      if (await handleSingle(req, res, u, body)) return true;
+      if (await handleSingle(req, res, u, body, batchPlugin.attachDlsiteLink)) return true;
       return batchPlugin.handle(req, res, u, body);
     },
     batchStatus: batchPlugin.batchStatus
