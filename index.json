@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "IceDay 插件商店",
-  "updatedAt": "2026-12-23T09:09:29.548Z",
+  "updatedAt": "2026-12-25T01:19:54.329324Z",
   "plugins": [
     {
       "id": "JMComic-Tag-Skill",
@@ -38,6 +38,15 @@
       "file": "screen-lock.zip",
       "size": 8419,
       "sha256": "1a60999946e0666473555f18faa17877ee1dd9ce82810e414d594993b89fe18b"
+    },
+    {
+      "id": "breath-bloom",
+      "name": "呼吸柔雾背景色",
+      "version": "1.0.0",
+      "description": "10 组 Air Bloom 呼吸感柔雾渐变，可分别用于内容区与左侧导航栏背景。",
+      "file": "breath-bloom.zip",
+      "size": 6524,
+      "sha256": "4b7feffad8021b831da3133e9a2e63a78bd20aed167006f60b39ec6cacdf7c8c"
     }
   ]
 }
