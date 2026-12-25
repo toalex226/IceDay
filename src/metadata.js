@@ -1,8 +1,8 @@
 'use strict';
 
 const { uniq, nowISO } = require('./util');
-const { pickTitleFromName, repairTitle, stripLeadingIndexNumber, hasResidualBrackets } = require('./scanner');
-const { fillAuthorsFromTitle, normalizeAuthorTagsForTitle } = require('./author-tags');
+const { pickTitleFromName, titleWorkNames, repairTitle, stripLeadingIndexNumber, hasResidualBrackets } = require('./scanner');
+const { fillAuthorsFromTitle, normalizeAuthorTagsForTitle, normalizeAuthorTags, leadingAuthorNames } = require('./author-tags');
 const { isCanceled, onCancel, cancelError } = require('./cancel');
 
 // Electron 下用 Chromium 网络栈（自动带系统代理与会话 Cookie），普通 Node 回退内置 fetch。
@@ -614,12 +614,13 @@ function comicFromEntry(entry) {
     folderName: entry.folderName,
     title: entry.title,
     code: entry.code || '',
-    authors: [],
+    // 标题头部的「[社团 (作者)]」是本地也能读到的可信作者；抓取成功后 applyMetadata 再合并站点作者。
+    authors: expandAuthorReadingAliases(leadingAuthorNames(entry.folderName)),
     // 文件夹名里的括号常含作者、翻译组、版本等，不是作品标签；标签只来自详情页或手工编辑。
     tags: [],
     characters: [],
-    // 角色出处（禁漫 data-type="works"），与作品名 title 分开保存。
-    works: [],
+    // 角色出处（禁漫 data-type="works"），与作品名 title 分开保存；「作品名 (原作)」的括号先落这里。
+    works: titleWorkNames(entry.folderName, entry.code),
     description: '',
     uploader: '',
     pageCount: entry.pageCount,
@@ -651,6 +652,24 @@ function canonicalTagList(field, list) {
     }
     if (storeForTags) return storeForTags.canonicalizeList(field, list);
   } catch (_) { /* 单元测试/独立脚本没有 store 时保持原样 */ }
+  return list;
+}
+
+/**
+ * 同音异写作者补齐钩子：あおそら ↔ Aosora 读音相同即同一作者，出现其一补另一种写法。
+ * 规则唯一实现在 author-tags.js#expandReadingAliases，写法池由 store.authorNamePool() 提供；
+ * 延迟 require 避免与 store/api-shared 形成加载环，单元测试/独立脚本没有 store 时保持原样。
+ */
+let storeForReadingAliases = null;
+function expandAuthorReadingAliases(list, max = 10, blocked = null) {
+  if (!Array.isArray(list) || !list.length) return list;
+  try {
+    if (storeForReadingAliases === null) {
+      const mod = require('./store');
+      storeForReadingAliases = (mod && typeof mod.expandAuthorReadingAliases === 'function') ? mod : false;
+    }
+    if (storeForReadingAliases) return storeForReadingAliases.expandAuthorReadingAliases(list, max, blocked);
+  } catch (_) { /* 没有 store 时保持原样 */ }
   return list;
 }
 
@@ -698,6 +717,14 @@ function applyMetadata(comic, meta, source, options = {}) {
     let clean = cleanList(meta[key], lim[key][0], lim[key][1]);
     // 作者先按 author-tags 规则规范化（去括号别名、按原标题把带空格社团名的碎片合并成整体），再走标签规范化。
     if (key === 'authors') clean = normalizeAuthorTagsForTitle(clean, authorTitles, lim.authors[1]);
+    // 原作：除站点字段外，「作品名 (原作)」括号也补进原作（保留原文，不翻译）。
+    if (key === 'works') {
+      const fromTitle = [];
+      for (const t of [meta.title, comic.folderName, comic.title].filter(Boolean)) {
+        for (const w of titleWorkNames(t, meta.code || comic.code)) fromTitle.push(w);
+      }
+      if (fromTitle.length) clean = canonicalTagList('works', cleanList([...clean, ...fromTitle], lim.works[0], lim.works[1]));
+    }
     clean = canonicalTagList(key, clean);
     // 排除清单按「去空格 + 小写」比对：网站返回的大小写/空格变体同样会被挡住。
     const bannedKey = x => String(x).trim().toLowerCase();
@@ -708,7 +735,13 @@ function applyMetadata(comic, meta, source, options = {}) {
     const withAuthorPairs = arr => {
       if (key !== 'authors') return arr;
       let next = canonicalTagList('authors', fillAuthorsFromTitle(arr, authorTitles, lim.authors[1]));
+      // 标题头部的「[社团 (作者)]」作者段与站点作者合并（标题作者往往比站点作者更准，如漏括号写法的作品）。
+      const fromTitle = [];
+      for (const t of authorTitles) for (const n of leadingAuthorNames(t)) fromTitle.push(n);
+      if (fromTitle.length) next = canonicalTagList('authors', normalizeAuthorTags([...next, ...fromTitle], lim.authors[1]));
       if (banned.size) next = next.filter(x => !banned.has(bannedKey(x)));
+      // 同音异写作者：あおそら ↔ Aosora 是同一作者，出现其一就把另一种写法也补上（excludedMeta 里的不补回）。
+      next = expandAuthorReadingAliases(next, lim.authors[1], excluded.authors || []);
       return next;
     };
     if (excluded[key] && excluded[key].length) {

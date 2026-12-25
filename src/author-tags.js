@@ -339,6 +339,44 @@ function extractAuthorNameGroups(title) {
 }
 
 /**
+ * 只取标题头部（正文开始之前）的「社团 (作者)」括号段作者名，如
+ * `[AXZ (あおそら)] 作品名 (ワンピース) [中国翻訳]` → ['AXZ', 'あおそら']。
+ * 正文之后的括号（原作/版本/汉化）不参与，避免把作品名或原作名当作者。
+ * 漏写右方括号的 `[AXZ (あおそら) 作品名 ...` 由 scanner.splitNameSegments 先补全再切。
+ * @param {string} title 完整原标题或文件夹名
+ * @returns {string[]}
+ */
+function leadingAuthorNames(title) {
+  const out = [], seen = new Set();
+  for (const seg of splitNameSegments(String(title || ''))) {
+    if (!seg || seg.type !== 'block') {
+      const t = trimName(seg && seg.text);
+      if (t && !isNoiseSegment(t)) break; // 正文开始
+      continue;
+    }
+    const content = trimName(seg.text);
+    if (!content || isNoiseSegment(content)) continue;
+    const m = content.match(INNER_RE);
+    if (!m) continue;
+    const outerRaw = trimName(m[1]);
+    const innerRaw = trimName(m[2]);
+    if (outerRaw.length < 2 || innerRaw.length < 2) continue;
+    if (OUTER_BRACKET_RE.test(outerRaw) || OUTER_BRACKET_RE.test(innerRaw)) continue;
+    if (isNoiseSegment(outerRaw) || isNoiseSegment(innerRaw)) continue;
+    if (PURE_NUM_RE.test(innerRaw) || ISSUE_RE.test(outerRaw) || ISSUE_RE.test(innerRaw)) continue;
+    if (UNSUPPORTED_MULTI_RE.test(outerRaw) || UNSUPPORTED_MULTI_RE.test(innerRaw)) continue;
+    for (const raw of [...splitAuthorList(outerRaw), ...splitAuthorList(innerRaw)]) {
+      if (!raw || isNoiseSegment(raw)) continue;
+      const key = simNameKey(raw);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(raw);
+    }
+  }
+  return out.slice(0, 10);
+}
+
+/**
  * 合并旧版误拆的作者片段：按完整标题作者段取新规则下保留顿号的整名（如「ごん。、黒斎」），
  * 若当前作者列表里正好是它被拆开的各片段（「ごん。」「黒斎」），就合并回整名（放在原最先片段处）。
  * 只处理新规则下整串一个作者名的情况；其它作者与顺序原样保留；幂等。
@@ -413,4 +451,132 @@ function fillAuthorsFromTitle(authors, titles, max = 10, blocked = null) {
   return out;
 }
 
-module.exports = { splitAuthorTag, normalizeAuthorTags, normalizeAuthorTagsForTitle, extractAuthorPairs, extractAuthorNameGroups, fillAuthorsFromTitle, mergeSplitSymbolAuthors };
+/* ---------------- 作者同音异写（假名 ↔ 罗马字）：あおそら ↔ Aosora ---------------- */
+
+// 平假名 → 赫本式罗马字（小写、无空格）基础表与拗音表。
+const KANA_BASE = {
+  あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o',
+  か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko',
+  さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so',
+  た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to',
+  な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+  は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+  ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+  や: 'ya', ゆ: 'yu', よ: 'yo',
+  ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+  わ: 'wa', を: 'o', ん: 'n',
+  が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+  ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+  だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+  ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+  ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
+  ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o',
+  ゃ: 'ya', ゅ: 'yu', ょ: 'yo', ゎ: 'wa', ゔ: 'vu'
+};
+const KANA_DIGRAPH = {
+  きゃ: 'kya', きゅ: 'kyu', きょ: 'kyo', しゃ: 'sha', しゅ: 'shu', しょ: 'sho',
+  ちゃ: 'cha', ちゅ: 'chu', ちょ: 'cho', にゃ: 'nya', にゅ: 'nyu', にょ: 'nyo',
+  ひゃ: 'hya', ひゅ: 'hyu', ひょ: 'hyo', みゃ: 'mya', みゅ: 'myu', みょ: 'myo',
+  りゃ: 'rya', りゅ: 'ryu', りょ: 'ryo', ぎゃ: 'gya', ぎゅ: 'gyu', ぎょ: 'gyo',
+  じゃ: 'ja', じゅ: 'ju', じょ: 'jo', びゃ: 'bya', びゅ: 'byu', びょ: 'byo',
+  ぴゃ: 'pya', ぴゅ: 'pyu', ぴょ: 'pyo', ふぁ: 'fa', ふぃ: 'fi', ふぇ: 'fe', ふぉ: 'fo',
+  てぃ: 'ti', でぃ: 'di', うぃ: 'wi', うぇ: 'we', うぉ: 'wo',
+  ゔぁ: 'va', ゔぃ: 'vi', ゔぇ: 've', ゔぉ: 'vo'
+};
+const KANA_ONLY_RE = /^[\u3041-\u3096\u30a1-\u30fa\u30fc\s]+$/;
+const LATIN_NAME_RE = /^[A-Za-z][A-Za-z .'-]*$/;
+
+/** 纯假名（平假名/片假名/长音符）作者名 → 赫本式罗马字小写；不是纯假名返回 ''。 */
+function kanaToRomaji(raw) {
+  const s = trimName(raw);
+  if (!s || !KANA_ONLY_RE.test(s)) return '';
+  const hira = s.replace(/[\u30a1-\u30f6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+  let out = '';
+  for (let i = 0; i < hira.length; i++) {
+    const ch = hira[i];
+    if (/\s/.test(ch)) continue;
+    if (ch === 'ー') {
+      const prev = out[out.length - 1];
+      if (!prev) return '';
+      out += prev;
+      continue;
+    }
+    if (ch === 'っ') {
+      const r = KANA_DIGRAPH[hira.slice(i + 1, i + 3)] || KANA_BASE[hira[i + 1] || ''] || '';
+      if (!r) return '';
+      out += r[0];
+      continue;
+    }
+    const two = hira.slice(i, i + 2);
+    if (KANA_DIGRAPH[two]) { out += KANA_DIGRAPH[two]; i++; continue; }
+    if (KANA_BASE[ch]) { out += KANA_BASE[ch]; continue; }
+    return '';
+  }
+  return out;
+}
+
+/** 作者名的读音键：纯假名经赫本罗马字、纯拉丁名去符号转小写；两者读音相同得到同一个键。 */
+function readingKeyOf(name) {
+  const s = trimName(name);
+  if (!s) return '';
+  if (KANA_ONLY_RE.test(s)) {
+    const r = kanaToRomaji(s);
+    return r.length >= 2 ? 'r:' + r : '';
+  }
+  if (LATIN_NAME_RE.test(s)) {
+    const r = s.toLowerCase().replace(/[^a-z]/g, '');
+    return r.length >= 2 ? 'r:' + r : '';
+  }
+  return '';
+}
+
+/**
+ * 同音异写作者补齐：读音相同（赫本罗马字相等）的假名写法与罗马字写法是同一作者，
+ * 出现一种写法时把另一种也补进作者列表（如 あおそら → 同时有 Aosora）。
+ *  - 只补「库里已经出现过的写法」（pool），不凭空生成罗马字拼写，不做长音/训令等模糊归并；
+ *  - 只把假名写法与罗马字写法互相补齐，不合并同文字体系内的近似写法；
+ *  - 只对传入的已有作者补，不连锁扩散；尊重 excludedMeta（blocked）、上限 max；按 simNameKey 去重。
+ * @param {string[]} authors 已规范化的作者列表
+ * @param {string[]} pool 库内已有作者写法池（按出现次数降序更优先）
+ * @param {number} [max=10]
+ * @param {string[]|Set<string>} [blocked] 不允许新增的作者名（excludedMeta.authors）
+ * @returns {string[]}
+ */
+function expandReadingAliases(authors, pool, max = 10, blocked = null) {
+  const limit = Math.max(1, Number(max) || 10);
+  const out = normalizeAuthorTags(authors, limit);
+  if (!out.length) return out;
+  const blockedKeys = new Set();
+  for (const b of (Array.isArray(blocked) ? blocked : (blocked ? [...blocked] : []))) {
+    const n = trimName(b);
+    if (!n) continue;
+    blockedKeys.add(nameKey(n));
+    blockedKeys.add(simNameKey(n));
+    blockedKeys.add(n.toLowerCase());
+  }
+  const entries = [];
+  for (const raw of (Array.isArray(pool) ? pool : [])) {
+    const n = trimName(raw);
+    if (!n) continue;
+    const key = readingKeyOf(n);
+    if (key) entries.push({ name: n, key, kana: KANA_ONLY_RE.test(n) });
+  }
+  const ownKeys = new Set(out.map(simNameKey).filter(Boolean));
+  for (const cur of out.slice()) {
+    const ck = readingKeyOf(cur);
+    if (!ck) continue;
+    const curKana = KANA_ONLY_RE.test(cur);
+    for (const e of entries) {
+      if (out.length >= limit) return out;
+      if (e.key !== ck || e.kana === curKana) continue;
+      const ek = simNameKey(e.name);
+      if (!ek || ownKeys.has(ek)) continue;
+      if (blockedKeys.has(nameKey(e.name)) || blockedKeys.has(ek) || blockedKeys.has(e.name.toLowerCase())) continue;
+      ownKeys.add(ek);
+      out.push(e.name);
+    }
+  }
+  return out;
+}
+
+module.exports = { splitAuthorTag, normalizeAuthorTags, normalizeAuthorTagsForTitle, extractAuthorPairs, extractAuthorNameGroups, leadingAuthorNames, fillAuthorsFromTitle, mergeSplitSymbolAuthors, kanaToRomaji, readingKeyOf, expandReadingAliases };

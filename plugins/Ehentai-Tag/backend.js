@@ -40,6 +40,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 
 const NS_FIELD = {
   artist: 'authors',
+  group: 'authors',
   character: 'characters',
   parody: 'works',
   manga: 'works',
@@ -175,8 +176,9 @@ function normalizeGallery(item, fallback) {
   return {
     gid,
     token,
-    title: String(src.title || '').trim(),
-    title_jpn: String(src.title_jpn || '').trim(),
+    // gdata 返回的标题带 HTML 实体（如 `&#039;`），解码后参与匹配与写入。
+    title: decodeHtml(src.title || '').trim(),
+    title_jpn: decodeHtml(src.title_jpn || '').trim(),
     category: String(src.category || ''),
     thumb: String(src.thumb || src.thumbnail || '').trim(),
     filecount: Number(src.filecount) || 0,
@@ -234,9 +236,17 @@ async function fetchSearchPage(query) {
 }
 
 function decodeHtml(s) {
+  // 支持十进制/十六进制数字实体（含前导零，如 `&#039;`）与命名实体；`&amp;` 放最后解，避免二次解码。
   return String(s == null ? '' : s)
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ');
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');
+}
+
+function fromCodePoint(n) {
+  return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
 }
 
 /** 抓搜索页拿候选 gid/token，再 gdata 按 gidlist 取完整字段。 */
@@ -568,7 +578,7 @@ function manualTagged(comic) {
  *  已被判定「没有同名作品」而跳过（ehSkipped）或结构上就不该搜的（分话目录 / 禁漫目录下的分册）不再重复搜。 */
 function batchEligible(comic) {
   return !!comic && !comic.lost && !comic.inDuplicates && !comic.isBundle
-    && !comic.inBundleId && !manualTagged(comic) && Number(comic.pageCount) > 0
+    && !(comic.inBundleId) && !manualTagged(comic) && Number(comic.pageCount) > 0
     && comic.metaSource !== 'online' && !comic.ehSkipped && !structuralSkipReason(comic);
 }
 /** 待抓取：本地/未联网且没有 Ehentai 结果的作品。 */

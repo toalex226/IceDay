@@ -6,7 +6,7 @@ const { nowISO, idFrom } = require('./util');
 const { parseFolderName, repairTitle, nameKey } = require('./scanner');
 const { DEFAULT_HABIT_ID, HABIT_IDS } = require('./habits');
 const { tagKey, ignoredKey, findSimilarGroups, similarity } = require('./tag-normalize');
-const { normalizeAuthorTags, fillAuthorsFromTitle, mergeSplitSymbolAuthors } = require('./author-tags');
+const { normalizeAuthorTags, fillAuthorsFromTitle, mergeSplitSymbolAuthors, expandReadingAliases } = require('./author-tags');
 const { detachByIds } = require('./bundles');
 const dataBackup = require('./data-backup');
 
@@ -308,6 +308,37 @@ class Store {
     }
     s.historyLimit = s.historyPages * 64;
     return s.historyPages !== beforePages || s.historyLimit !== beforeLimit;
+  }
+
+  /**
+   * 库内已有作者写法池（按出现次数降序），供「假名 ↔ 罗马字同音同作者」识别使用：
+   * 收集所有作品的 authors 与作者等效组里的名字；只补库里出现过的写法，不凭空造拼写。
+   */
+  authorNamePool() {
+    const cnt = new Map();
+    for (const c of (this.data.comics || [])) {
+      for (const a of ((c && c.authors) || [])) {
+        const n = String(a == null ? '' : a).trim();
+        if (n) cnt.set(n, (cnt.get(n) || 0) + 1);
+      }
+    }
+    for (const g of this.equivalentTags) {
+      if (!g || g.field !== 'authors' || !Array.isArray(g.names)) continue;
+      for (const n of g.names) {
+        const s = String(n == null ? '' : n).trim();
+        if (s && !cnt.has(s)) cnt.set(s, 0);
+      }
+    }
+    return [...cnt.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(x => x[0]);
+  }
+
+  /**
+   * 同音异写作者补齐（规则唯一实现在 author-tags.js#expandReadingAliases）：
+   * 读音相同（赫本罗马字相等）的假名/罗马字写法是同一作者，出现其一就把另一种也补进作者列表，
+   * 如 あおそら → 同时有 Aosora。尊重 excludedMeta（blocked）与作者上限。
+   */
+  expandAuthorReadingAliases(list, max = 10, blocked = null) {
+    return expandReadingAliases(list, this.authorNamePool(), max, blocked);
   }
 
   /**

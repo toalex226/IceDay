@@ -253,7 +253,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
           if (store.isIgnoredTag(k, x)) droppedIgnored.push(x);
           else cleanList.push(x);
         }
-        const next = store.canonicalizeList(k, cleanList);
+        let next = store.canonicalizeList(k, cleanList);
         ignoredDropped.push(...droppedIgnored);
         const before = c[k] || [];
         const nextKeys = new Set(next.map(x => store.canonicalKey(k, x)));
@@ -272,6 +272,9 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
           c.excludedMeta = c.excludedMeta || {};
           c.excludedMeta[k] = [...ex];
         }
+        // 同音异写作者：あおそら ↔ Aosora 读音相同即同一作者，手工保存时出现其一也补另一种写法；
+        // 用户手工删掉的写法已进 excludedMeta，不会在这里被自动补回。
+        if (k === 'authors') next = store.expandAuthorReadingAliases(next, 10, c.excludedMeta?.authors || []);
         c[k] = next;
       }
       for (const k of ['code', 'description', 'uploader']) if (k in body) c[k] = String(body[k] || '');

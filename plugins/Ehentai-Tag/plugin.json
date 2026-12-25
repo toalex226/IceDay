@@ -1,7 +1,7 @@
 {
   "id": "Ehentai-Tag",
   "name": "Ehentai-Tag",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "按作品名匹配 E-Hentai，写入标签与日文标题。",
   "backend": "backend.js",
   "frontend": "frontend.js",

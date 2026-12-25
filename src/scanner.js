@@ -116,8 +116,90 @@ function nameKey(s) {
  * 则连同未闭合内层一起收掉该外层块，避免后续作品名被整串吞进块里；找不到配对开括号时同样收掉当前块
  * （错配闭合，如「【中国翻訳]」）。
  */
-function splitNameSegments(raw) {
+const BRACKET_CLOSE_OF = { '[': ']', '【': '】', '(': ')', '（': '）', '{': '}', '〔': '〕' };
+const BRACKET_OPEN_OF = { ']': '[', '】': '【', ')': '(', '）': '（', '}': '{', '〕': '〔' };
+
+/** 同一类括号的全角/半角视为可配对（「（…）」「（…)」「[…】」都算闭合），只把真正缺边/错位的串判为未闭合。 */
+function bracketMatches(open, close) {
+  if (open === '[' || open === '【') return close === ']' || close === '】';
+  if (open === '(' || open === '（') return close === ')' || close === '）';
+  return BRACKET_CLOSE_OF[open] === close;
+}
+
+function bracketsBalanced(s) {
+  const stack = [];
+  for (const ch of s) {
+    if (BRACKET_CLOSE_OF[ch]) { stack.push(ch); continue; }
+    if (!BRACKET_OPEN_OF[ch]) continue;
+    if (!stack.length || !bracketMatches(stack[stack.length - 1], ch)) return false;
+    stack.pop();
+  }
+  return !stack.length;
+}
+
+/**
+ * 降噪（切段）前先补全原标题里没闭合的括号，让后续括号分词能正常工作：
+ *  - 「括号之后一定会有一个中括号」：`[社团 (作者) 作品名…` 这类方括号未闭合、但内含已闭合圆括号组的，
+ *    右方括号补在圆括号组的右括号之后（任意位置都生效，不限开头）；`[社团 (作者]` 这种内层漏闭的，先在 `]` 前补 `)`；
+ *  - 末尾仍未闭合的开括号，右括号补在末尾（如 `…[中国翻訳` → `…[中国翻訳]`）；
+ *  - 孤立右括号（缺左括号，如 `黑条汉化] (C91)…`）在该段文本开头补左括号；
+ *  - 已经配平（全角/半角同类括号视为配对）的串原样返回，零改动。
+ */
+function completeTitleBrackets(raw) {
   const s = String(raw || '');
+  if (!s || bracketsBalanced(s)) return s;
+  const out = [];
+  // innerClosedAt：直接内层「圆括号组」闭合后的输出位置，用于把外层方括号的 `]` 补在该组之后。
+  const stack = [];
+  const markParent = childCh => {
+    const parent = stack[stack.length - 1];
+    if (parent && (childCh === '(' || childCh === '（') && parent.innerClosedAt < 0) parent.innerClosedAt = out.length;
+  };
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (BRACKET_CLOSE_OF[ch]) { out.push(ch); stack.push({ ch, innerClosedAt: -1 }); continue; }
+    if (!BRACKET_OPEN_OF[ch]) { out.push(ch); continue; }
+    if (stack.length && bracketMatches(stack[stack.length - 1].ch, ch)) {
+      const top = stack.pop();
+      out.push(ch);
+      markParent(top.ch);
+      continue;
+    }
+    let k = -1;
+    for (let j = stack.length - 1; j >= 0; j--) if (bracketMatches(stack[j].ch, ch)) { k = j; break; }
+    if (k >= 0) {
+      // 内层圆括号漏闭（如「[ドラムス元老院 (ドラムス]」）：在当前右括号之前把内层补上。
+      while (stack.length - 1 > k) {
+        const inner = stack.pop();
+        out.push(BRACKET_CLOSE_OF[inner.ch]);
+        markParent(inner.ch);
+      }
+      stack.pop();
+      out.push(ch);
+      markParent(ch);
+      continue;
+    }
+    // 孤立右括号：缺左括号时，在这一段文本（到空白或括号为止）开头补上对应的左括号。
+    let start = out.length;
+    while (start > 0 && !/[\s\[\]【】()（）{}〔〕]/.test(out[start - 1])) start--;
+    out.splice(start, 0, BRACKET_OPEN_OF[ch]);
+    out.push(ch);
+  }
+  if (stack.length) {
+    const inserts = [];
+    stack.forEach((op, depth) => {
+      const isSquare = op.ch === '[' || op.ch === '【';
+      inserts.push({ at: (isSquare && op.innerClosedAt >= 0) ? op.innerClosedAt : out.length, depth, close: BRACKET_CLOSE_OF[op.ch] });
+    });
+    // 同一插入点：外层先插、内层后插（splice 同位置后插者在前），保证嵌套闭合顺序是 `)]` 而不是 `])`。
+    inserts.sort((a, b) => b.at - a.at || a.depth - b.depth);
+    for (const ins of inserts) out.splice(ins.at, 0, ins.close);
+  }
+  return out.join('');
+}
+
+function splitNameSegments(raw) {
+  const s = completeTitleBrackets(String(raw || ''));
   const segs = [];
   let text = '';
   let start = -1;
@@ -338,6 +420,31 @@ function pickTitleFromName(raw, code, opts = {}) {
   }).filter(x => x && x.length >= 2 && !/^\d+$/.test(x) && !isNoiseSegment(x));
   if (like.length) return pickLongest(like);
   return '';
+}
+
+/**
+ * 作品名后面紧跟的括号内容 = 原作名（约定：`作品名 (原作) [翻译/版本噪声]`）。
+ * 只取「括号外主标题」之后、非汉化/版本/期号噪音的第一个括号段，返回清好的名字；拿不准返回 []。
+ */
+function titleWorkNames(raw, code) {
+  const c = String(code || '').trim();
+  const segs = splitNameSegments(raw);
+  let seenTitle = false;
+  for (const seg of segs) {
+    if (seg.type === 'text') {
+      if (seenTitle) continue;
+      const t = cleanPlainPart(seg.text, c);
+      if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t)) seenTitle = true;
+      continue;
+    }
+    if (!seenTitle) continue;
+    const content = String(seg.text || '').replace(/\s+/g, ' ').trim();
+    if (!content || /^\d+$/.test(content) || isNoiseSegment(content)) continue;
+    if (blockInnerTexts(content).length || isIssueInfo(content)) continue;
+    const t = cleanBlockPart(content, c);
+    if (t && t.length >= 2 && !isNoiseSegment(t)) return [t];
+  }
+  return [];
 }
 
 /** 旧版标题提取：只供 repairTitle 的存量书名自愈沿用，避免新解析规则在启动时批量改写旧标题。 */
@@ -702,4 +809,4 @@ function repairTitle(title, folderName) {
   return out;
 }
 
-module.exports = { parseFolderName, pickTitleFromName, repairTitle, stripLeadingIndexNumber, collectPages, collectPagesAsync, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, simNameKey, splitNameSegments, isNoiseSegment, isIssueInfo, hasResidualBrackets, isChapterFolderName };
+module.exports = { parseFolderName, pickTitleFromName, titleWorkNames, completeTitleBrackets, repairTitle, stripLeadingIndexNumber, collectPages, collectPagesAsync, folderStamp, loadScanIndex, scanRoot, browseFolders, nameKey, simNameKey, splitNameSegments, isNoiseSegment, isIssueInfo, hasResidualBrackets, isChapterFolderName };
