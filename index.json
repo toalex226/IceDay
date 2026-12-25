@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "IceDay 插件商店",
-  "updatedAt": "2026-12-25T01:19:54.329324Z",
+  "updatedAt": "2026-12-25T03:13:18.515Z",
   "plugins": [
     {
       "id": "JMComic-Tag-Skill",
@@ -15,11 +15,11 @@
     {
       "id": "Ehentai-Tag",
       "name": "Ehentai-Tag",
-      "version": "1.0.0",
+      "version": "1.0.2",
       "description": "按作品名匹配 E-Hentai，写入标签与日文标题。",
       "file": "Ehentai-Tag.zip",
-      "size": 683723,
-      "sha256": "b3f833e252aab99d765e0f4eae38056221f7dc9e872f8ec74697b2524adc9625"
+      "size": 683948,
+      "sha256": "e74f402f966caaa1dc000787e805905fb7927fc2c284adcb1d7ecce64c523285"
     },
     {
       "id": "harmony-mode",
