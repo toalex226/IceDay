@@ -115,7 +115,7 @@ try {
 process.on('exit', () => { try { store.flushSave(); } catch (_) {} });
 
 // 缩略图缓存由前端回填：/thumb 缺缓存时流式回退原图，前端把已解码的图在画布上缩到
-// 220px 后 POST /api/thumb 写入缓存。主进程不做任何同步图片解码（旧队列是加载卡顿的主因）。
+// 176px 宽并导出 WebP 后 POST /api/thumb 写入缓存。主进程不做任何同步图片解码（旧队列是加载卡顿的主因）。
 
 /**
  * bootstrap 派生数据缓存：facets / 书库计数 / 收藏夹计数 / 书签快照只在数据版本变化时重算。
@@ -914,11 +914,11 @@ function publicComic(c, withPages = false) {
       .filter(x => x && !/^\s*(上傳者|上传者|uploader)\s*[:：]?/i.test(x)).join('\n');
   }
   o.lost = !!c.lost;
-  // 一律走 /thumb：有缓存直接读 220px jpg，没有则按需实时生成（首次一张，之后永久缓存）。
+  // 一律走 /thumb：有缓存直接读 176px webp，没有则回退原图并等前端按需回填（首次一张，之后长期命中）。
   // 避免列表同屏近百张时直接解码原始大图。URL 带封面文件指纹，封面换了地址就变，强制重新加载。
   const coverVer = (!c.lost && c.cover) ? coverFingerprint(c.cover) : '';
   o.coverUrl = (!c.lost && c.cover) ? '/thumb?id=' + encodeURIComponent(c.id) + (coverVer ? '&v=' + coverVer : '') : '';
-  // 原图地址：横版封面在竖卡片里要靠高度撑开，220px 缩略图不够会糊，前端据此按需换原图。
+  // 原图地址：横版封面在竖卡片里要靠高度撑开，176px 缩略图不够会糊，前端据此按需换原图。
   // 只是一段字符串，不额外请求/解码；失效/越界文件留空让前端回退缩略图。
   o.coverFullUrl = (!c.lost && c.cover && isImage(c.cover) && isAllowed(c.cover) && coverVer) ? fileUrl(c.cover) + '&v=' + coverVer : '';
   if (withPages) o.pageUrls = c.lost ? [] : (collectPages(c.path).pages || []).map(fileUrl);
@@ -1088,10 +1088,11 @@ function dissolveBundle(bundle) {
   return ids.length;
 }
 /** 长按拖动合并：把 source 拖到 target 上松手（一次请求完成，只改归属与合集记录，不动作品/文件）。
+ *  合集名只在「普通→普通」新建时由被拖动作品（第一部）确定，之后任何拖拽都不改名。
  *  普通→普通：新建合集 [被拖动, 目标]，标题取被拖动作品原标题；
- *  普通→合集：插到目标合集最前面，目标标题与原有顺序不变；
- *  合集→普通：新建合集 [目标, ...被拖合集全部成员]，标题取目标原标题；
- *  合集→合集：被拖合集成员整体追加到目标合集最后，目标不变，源合集壳解散。 */
+ *  普通→合集：追加到目标合集最后，目标合集标题与原有顺序不变；
+ *  合集→普通：新建合集 [目标, ...被拖合集全部成员]（合集排在目标后面），标题沿用被拖合集原名；
+ *  合集→合集：被拖合集成员整体追加到目标合集最后，目标标题不变，源合集壳解散。 */
 function mergeByDrop(sourceId, targetId) {
   const sid = String(sourceId || '').trim();
   const tid = String(targetId || '').trim();
@@ -1113,24 +1114,30 @@ function mergeByDrop(sourceId, targetId) {
   if (!srcIsBundle && dstIsBundle && src.inBundleId === dst.id) throw new Error('「' + srcShown + '」已在这个合集里');
 
   // 先算好合并后的有序成员与标题，所有校验（成员合法性/容量/重复/标题长度）都在改数据之前完成。
+  // 命名规则：只有「普通→普通」新建合集时取第一部（被拖动作品）标题；其余拖拽一律沿用已有合集标题，不改名。
   let ids;
   let title;
-  let titleFromFirst = false;
+  let altTitleFrom = null;
   if (srcIsBundle && dstIsBundle) {
+    // 合集→合集：被拖合集成员整体追加到目标合集最后，目标标题不变。
     ids = validateBundleIds([...(dst.bundleIds || []), ...(src.bundleIds || [])], dst.id, src.id);
     title = String(dst.title || '').trim() || dstShown || '未命名合集';
   } else if (srcIsBundle) {
+    // 合集→普通：目标作品在前、被拖合集成员依次排在后面；沿用被拖合集原标题（含双语副标题），不因落点改名。
     ids = validateBundleIds([tid, ...(src.bundleIds || [])], '', src.id);
-    titleFromFirst = true;
+    title = String(src.title || '').trim() || srcShown || '未命名合集';
+    altTitleFrom = src;
   } else if (dstIsBundle) {
-    ids = validateBundleIds([sid, ...(dst.bundleIds || [])], dst.id);
+    // 普通→合集：排到目标合集最后一部，目标合集标题与原有顺序不变。
+    ids = validateBundleIds([...(dst.bundleIds || []), sid], dst.id);
     title = String(dst.title || '').trim() || dstShown || '未命名合集';
   } else {
+    // 普通→普通：新建合集 [被拖动作品, 目标作品]，标题取第一部（被拖动作品）原标题。
     ids = validateBundleIds([sid, tid]);
-    titleFromFirst = true;
+    const first = store.comic(ids[0]);
+    title = String(first?.title || '').trim() || '未命名合集';
+    altTitleFrom = first;
   }
-  const first = store.comic(ids[0]);
-  if (titleFromFirst) title = String(first?.title || '').trim() || '未命名合集';
   if (!title) throw new Error('合集名称不能为空');
   if (title.length > 120) throw new Error('合集名称不能超过 120 个字符');
   const srcMemberCount = srcIsBundle ? (src.bundleIds || []).length : 0;
@@ -1145,13 +1152,13 @@ function mergeByDrop(sourceId, targetId) {
   } else {
     const out = createBundle({ ids, title });
     bundle = out.bundle; released = out.released || 0;
-    // 新合集标题取第 1 部原标题；若该作品另有显式双语副标题，一并带上，展示与成员一致。
-    if (first && first.altTitle && !bundle.altTitle) { bundle.altTitle = first.altTitle; store.save(); }
+    // 新合集标题取自约定来源；若该来源另有显式双语副标题，一并带上，展示与成员一致。
+    if (altTitleFrom && altTitleFrom.altTitle && !bundle.altTitle) { bundle.altTitle = altTitleFrom.altTitle; store.save(); }
   }
   let message;
   if (srcIsBundle && dstIsBundle) message = `已把合集「${srcShown}」的 ${srcMemberCount} 部作品追加到「${dstShown}」最后`;
-  else if (srcIsBundle) message = `已把合集「${srcShown}」的 ${srcMemberCount} 部作品放到「${dstShown}」最后，并组成新合集`;
-  else if (dstIsBundle) message = `已把「${srcShown}」插到合集「${dstShown}」最前面`;
+  else if (srcIsBundle) message = `已把合集「${srcShown}」的 ${srcMemberCount} 部作品排到「${dstShown}」后面，并组成新合集`;
+  else if (dstIsBundle) message = `已把「${srcShown}」排到合集「${dstShown}」最后`;
   else message = `已把「${srcShown}」与「${dstShown}」合并为合集`;
   if (released) message += `，其中 ${released} 部已移出抓取失败库`;
   return { bundle, message };
@@ -1513,14 +1520,16 @@ function thumbVersionOf(u) {
   const v = String(u.searchParams.get('v') || '');
   return /^[a-z0-9-]{1,64}$/i.test(v) ? v : '';
 }
-/** 缩略图缓存文件头校验：0 字节或不是 JPEG 的损坏缓存不能进强缓存。 */
-function isJpegFile(file) {
+/** 缩略图缓存文件头校验：必须是以 RIFF....WEBP 开头的非空 WebP，损坏缓存不能进强缓存。 */
+function isWebpFile(file) {
   try {
     const fd = fs.openSync(file, 'r');
-    const head = Buffer.alloc(2);
-    const n = fs.readSync(fd, head, 0, 2, 0);
+    const head = Buffer.alloc(12);
+    const n = fs.readSync(fd, head, 0, 12, 0);
     fs.closeSync(fd);
-    return n === 2 && head[0] === 0xff && head[1] === 0xd8;
+    return n === 12
+      && head.toString('ascii', 0, 4) === 'RIFF'
+      && head.toString('ascii', 8, 12) === 'WEBP';
   } catch (_) { return false; }
 }
 
@@ -1544,12 +1553,12 @@ function serveThumb(res, u, req) {
   if (fs.existsSync(fp)) {
     let usable = false;
     try {
-      // 只排除 0 字节/非 JPEG 的损坏缓存；健康缓存一律直接当封面用。
-      const healthy = fs.statSync(fp).size > 0 && isJpegFile(fp);
+      // 只排除 0 字节/非 WebP 的损坏缓存；健康缓存一律直接当封面用。
+      const healthy = fs.statSync(fp).size > 0 && isWebpFile(fp);
       if (healthy) usable = true;
       else cacheBroken = true;
     } catch (_) { cacheBroken = true; }
-    if (usable) { file = fp; type = 'image/jpeg'; fromThumb = true; }
+    if (usable) { file = fp; type = 'image/webp'; fromThumb = true; }
     else {
       // 缓存损坏：丢弃后本次走原图回退，不进强缓存。
       try { fs.unlinkSync(fp); } catch (_) {}

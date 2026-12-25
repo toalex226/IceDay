@@ -38,8 +38,9 @@ function cardDragHint(sourceId, targetId) {
   if (!targetId) return '拖到左侧收藏夹收藏，或拖到作品/合集上合并';
   const src = knownComic(sourceId);
   const dst = knownComic(targetId);
-  if (src?.isBundle) return '松手把这组合集放到最后';
-  if (dst?.isBundle) return '松手插到合集最前面';
+  if (src?.isBundle && dst?.isBundle) return '松手把这组合集追加到它最后';
+  if (src?.isBundle) return '松手把这组合集排到它后面';
+  if (dst?.isBundle) return '松手排到这个合集最后';
   return '松手与它合并为合集';
 }
 /** 松手在另一张卡片/合集上：交给后端一次完成合并（只改合集归属，不删除任何作品或文件）。 */

@@ -49,18 +49,19 @@ module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
     return sendJson(res, 200, { flushed: !!wasDirty });
   }
 
-  // 前端回填缩略图：/thumb 缺缓存时流式回退原图，前端用已解码的图在画布上缩到 220px 后传回。
+  // 前端回填缩略图：/thumb 缺缓存时流式回退原图，前端用已解码的图在画布上缩到 176px 宽并导出 WebP 后传回。
   // 生成放在渲染进程（浏览器图像解码天然异步），主进程不再被 nativeImage 同步解码卡住。
   if (p === '/api/thumb' && method === 'POST') {
     const id = String(body.id || '');
     const c = store.comic(id);
     if (!/^[a-zA-Z0-9_-]+$/.test(id) || !c) return sendJson(res, 404, { error: '作品不存在' });
-    const m = /^data:image\/jpeg;base64,(.+)$/s.exec(String(body.jpeg || ''));
-    if (!m) return sendJson(res, 400, { error: '只接受 jpeg dataURL' });
+    const m = /^data:image\/webp;base64,(.+)$/s.exec(String(body.webp || ''));
+    if (!m) return sendJson(res, 400, { error: '只接受 webp dataURL' });
     let buf;
     try { buf = Buffer.from(m[1], 'base64'); } catch (_) { buf = null; }
-    // 220px 封面正常只有几十 KB；超半 MB 或不是 JPEG 魔数的一律拒绝。
-    if (!buf || buf.length < 128 || buf.length > 512 * 1024 || buf[0] !== 0xFF || buf[1] !== 0xD8) {
+    // 176px WebP 封面正常只有几 KB；超半 MB 或不是 RIFF/WEBP 魔数的一律拒绝。
+    if (!buf || buf.length < 64 || buf.length > 512 * 1024 || buf.length < 12
+      || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') {
       return sendJson(res, 400, { error: '图片数据无效' });
     }
     healStaleCover(c);

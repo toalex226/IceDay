@@ -72,10 +72,12 @@ async function nextRandomBatch() {
   const need = homeRandomCount();
   // 袋空（首次或刚用完一轮）→ 拉全库 id 洗牌重新装袋
   if (!Array.isArray(state.randomBag) || !state.randomBag.length) {
-    const all = (await api('/api/comics?sort=random')).items || [];
+    // 只取 id（ids=1）：不再把整库作品的完整字段拉进界面再丢掉，省下主进程整库序列化
+    // 与渲染进程 parse 的峰值内存。
+    const r = await api('/api/comics?sort=random&ids=1');
     // 当前首页正显示的那一行也算「已展示」：首次装袋先剔除，避免第一次点换一批就撞车。
     const showing = new Set((state.home?.random || []).map(c => c.id));
-    state.randomBag = shuffleIds(all.filter(c => !c.lost).map(c => c.id).filter(id => !showing.has(id)));
+    state.randomBag = shuffleIds((r.ids || []).filter(id => !showing.has(id)));
     // 接缝防重复：袋尾（下一批会先取到的那端）若等于上批最后一部，换到袋中间去。
     if (state.randomLastId && state.randomBag.length > 1 && state.randomBag[state.randomBag.length - 1] === state.randomLastId) {
       const swap = Math.floor(state.randomBag.length / 2);

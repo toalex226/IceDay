@@ -49,6 +49,12 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
   if (p === '/api/comics' && method === 'GET') {
     const list = queryComics(u.searchParams);
     const total = list.length;
+    // 只取 id 列表（首页「换一批」的洗牌袋用）：不带 ids=1 的全量返回要把 3800+ 部作品的
+    // 完整字段（标签/简介/作者…）序列化再让渲染进程 parse 成几万个对象，最后却只用 id；
+    // 峰值内存与 V8 堆水位白白抬高，这里直接回未失联作品的 id。
+    if (u.searchParams.get('ids') === '1') {
+      return sendJson(res, 200, { total, ids: list.filter(c => !c.lost).map(c => c.id) });
+    }
     // 搜索命中里有多少部属于「抓取失败库」：前端据此提示，避免用户以为这些记录丢了。
     const failedCount = list.filter(c => c.inFailed).length;
     const q = u.searchParams.get('q') || '';

@@ -138,8 +138,8 @@ function viewDetail() {
   const editBar = '';
   // 作品名编辑框已并入顶部 .detail-title 原地编辑，不再单独占一行。
   const titleEditor = '';
-  // 批量删除工具条：只保留全选（蓝色）/ 清空 / 删除所选三项。
-  const pickBar = editing ? `<div class="detail-pick-bar">
+  // 批量删除按钮组：全选（蓝色）/ 清空 / 删除所选三项，放在标题栏「收藏」右边，不再占用标签上方一行。
+  const pickActions = editing ? `<div class="detail-pick-actions">
       <button class="btn primary small" id="detailPickAll">全选</button>
       <button class="btn small" id="detailPickNone">清空</button>
       <button class="btn danger small" id="detailPickDelete" ${pickedCount ? '' : 'disabled'}>删除所选</button></div>` : '';
@@ -175,11 +175,11 @@ function viewDetail() {
   // 详情页只留一个「返回」：统一走导航历史栈，栈顶是什么就回什么
   // （搜索/列表 → 回那个界面；从另一部作品跳过来 → 回上一本详情）。
   return `<button class="detail-back" data-back>‹ 返回</button>
-  <div class="detail-head ${c.harmonyExempt ? 'harmony-exempt' : ''}"><div class="detail-title" title="${esc(c.fullTitle || c.title)}">${editing && !isBundle
-    ? `<input type="text" id="detailTitleInput" class="detail-title-input" maxlength="120" value="${esc(draft.title ?? c.title)}" placeholder="点击输入作品名" title="直接编辑作品名，点「完成编辑」保存" aria-label="作品名">`
+  <div class="detail-head ${c.harmonyExempt ? 'harmony-exempt' : ''}"><div class="detail-title" title="${esc(c.fullTitle || c.title)}">${editing
+    ? `<input type="text" id="detailTitleInput" class="detail-title-input" maxlength="120" value="${esc(draft.title ?? c.title)}" placeholder="${isBundle ? '点击输入合集名' : '点击输入作品名'}" title="直接编辑${isBundle ? '合集名' : '作品名'}，点「完成编辑」保存" aria-label="${isBundle ? '合集名' : '作品名'}">`
     : esc(c.title)}
     ${c.altTitle ? `<div class="detail-alt-title">${esc(c.altTitle)}</div>` : ''}</div>
-    <div class="detail-head-actions">${editToggle}${favBtn}</div></div>
+    <div class="detail-head-actions">${editToggle}${favBtn}${pickActions}</div></div>
   ${c.lost ? `<div class="lost-banner">关联漫画已失联：本地文件夹已移入回收站，书评保留。可在左栏「回收站」一键还原，或彻底清空释放磁盘空间。</div>` : ''}
   ${inBundle}
   <div class="detail ${coverClass(c)}${c.isBundle ? ' has-bundle' : ''}${chapterSide ? ' has-chapters' : ''}${editing ? ' editing' : ''}${effW ? ' custom-w' : ''}${c.harmonyExempt ? ' harmony-exempt' : ''}" style="${coverStyle(c)}${widthStyle}">
@@ -196,7 +196,7 @@ function viewDetail() {
       </div>
     </div>
     <div class="detail-info">
-      ${editBar}${titleEditor}${pickBar}
+      ${editBar}${titleEditor}
       ${window.IceDayJmTag?.detailFieldHtml ? window.IceDayJmTag.detailFieldHtml(c) : ''}
       <div class="field" data-tagfield="works"><label>原作</label><div class="field-values">${chips(c.works, 'works')}</div></div>
       <div class="field" data-tagfield="characters"><label>登场人物</label><div class="field-values">${chips(c.characters, 'characters')}</div></div>
@@ -214,7 +214,7 @@ function viewDetail() {
           <button class="btn danger" id="bundleDissolve">解散合集</button>`
         : c.lost ? '<button class="btn" disabled>无法阅读（已失联）</button>'
         : `<button class="btn primary" data-read="${c.id}">${hasProgress ? `继续阅读 · 第 ${prog + 1} 页` : '开始阅读'}</button>
-          ${!c.inBundleId ? '<button class="btn" id="makeBundle">制作合集</button>' : ''}
+          ${c.inBundleId ? '' : '<button class="btn" id="makeBundle">制作合集</button>'}
           ${c.path ? `<button class="btn path-btn" id="openLocalPath" title="${esc(c.path)}">本地路径</button>` : ''}
           ${window.IceDayJmTag?.detailActionHtml ? window.IceDayJmTag.detailActionHtml(c) : ''}
           ${window.IceDayEhentaiTag?.detailActionHtml ? window.IceDayEhentaiTag.detailActionHtml(c) : ''}

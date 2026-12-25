@@ -168,6 +168,39 @@ let lastError = '';
 let lastRedirect = ''; // 站点把请求编号跳到另一个编号时的落点（作品改号）
 let busy = false;
 
+/* 隐藏抓取窗口空闲自毁：自动抓取用的隐藏 BrowserWindow 之前只 hide() 从不销毁，
+ * 只要本次启动后抓过一次（含批量抓取、自动补链、抓 tag），就会常驻一个完整渲染进程
+ * 连同它自己的 GPU 纹理与网络缓存直到退出，白占几十到上百 MB。
+ * 抓取结束且窗口是「自动隐藏」（用户没手动打开过）时，空闲 30 秒就销毁；下次抓取时
+ * ensureWindow() 会重建一个隐藏窗口。窗口销毁不影响 Electron session 里的登录态，
+ * 禁漫会话 Cookie 也会照常由 session 与 data/jm-session-cookies.json 保存。 */
+const IDLE_CLOSE_MS = (() => {
+  const raw = Number(process.env.ICEDAY_FETCH_IDLE_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 30000;
+})();
+let userOpened = false; // 当前窗口是用户手动「打开抓取窗口」叫出来的（可见窗口，不自动关）
+let idleTimer = null;
+
+function cancelIdleClose() {
+  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+}
+
+function scheduleIdleClose() {
+  cancelIdleClose();
+  if (!alive()) return;
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (!win || busy || userOpened || !alive()) return;
+    let visible = false;
+    try { visible = win.isVisible(); } catch (_) { /* 读不到可见性按不可见处理，交给下面的 destroy 兜底 */ }
+    if (visible) return;
+    try { win.destroy(); } catch (_) { try { win.close(); } catch (_e) { /* 已关 */ } }
+    win = null;
+    userOpened = false;
+  }, IDLE_CLOSE_MS);
+  if (idleTimer.unref) idleTimer.unref();
+}
+
 /**
  * 网页渲染进程是否崩溃。VPN 切换 / 站点访问错误常让 Chromium 渲染进程挂掉，
  * 这时窗口对象还在（isDestroyed()=false），但页面已经打不开、loadURL 也没效果。
@@ -233,6 +266,7 @@ function ensureWindow({ show = true } = {}) {
     }
   });
   win = w;
+  userOpened = !!show; // open() 传 show:true；自动抓取传 show:false，归为空闲自毁的候选
   try { w.webContents.setUserAgent(chromeUA()); } catch (_) {}
   w.webContents.setWindowOpenHandler(({ url }) => {
     // 站内弹窗一律在本窗口里开，避免冒出无主窗口
@@ -240,7 +274,7 @@ function ensureWindow({ show = true } = {}) {
     return { action: 'deny' };
   });
   w.webContents.on('page-title-updated', (_e, t) => { lastTitle = String(t || ''); });
-  w.on('closed', () => { if (win === w) win = null; });
+  w.on('closed', () => { if (win === w) { win = null; userOpened = false; cancelIdleClose(); } });
   // 渲染进程崩溃时立刻清掉引用：下次点「打开」会新建窗口，不会再报「已打开」却打不开。
   const reap = reason => {
     if (win !== w) return;
@@ -270,6 +304,9 @@ async function open(url) {
   if (!el) throw new Error('当前是浏览器/命令行模式，不能打开软件内抓取窗口');
   await restoreSessionCookies();
   const w = ensureWindow({ show: true });
+  // 用户手动打开（或复用已有的隐藏窗口并显示）：不列入空闲自毁，并取消可能已排队的关闭。
+  userOpened = true;
+  cancelIdleClose();
   const target = String(url || '').trim();
   lastError = '';
   if (!target) return { opened: true, url: currentUrl() };
@@ -358,6 +395,8 @@ async function fetchHtml(url, { waitMs = 30000 } = {}) {
       + '未抓取到作品，已入失败库；可在设置→打开抓取窗口完成验证后到失败库重抓。');
   } finally {
     busy = false;
+    // 自动隐藏的窗口在空闲后销毁；手动打开的可见窗口会在计时器里因 userOpened 跳过。
+    scheduleIdleClose();
   }
 }
 
@@ -502,6 +541,8 @@ async function hasLogin(baseUrl) {
 
 /** 关闭抓取窗口（批量结束或用户自己关都可以）。 */
 function close() {
+  cancelIdleClose();
+  userOpened = false;
   if (!win) return { closed: false };
   const wasAlive = alive();
   try { if (!win.isDestroyed()) win.close(); } catch (_) { /* 已关 */ }

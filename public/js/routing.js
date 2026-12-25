@@ -98,6 +98,8 @@ function applyHash(keepPage = false) {
       state.restoreScroll = top.scrollTop || 0;
     } else state.restoreScroll = 0;
   }
+  // hash 变化（浏览器前进/后退、直接改 hash、冷启动恢复）一律按外部入口处理，不承接合集分册放行标记。
+  state.bundleMemberId = '';
   Object.assign(state, { view: v, comicId: '', tag: '', tagField: 'tags', folderPath: '', collectionId: '', q: '' });
   if (v === 'tag') Object.assign(state, parseTagHash(arg));
   if (v === 'detail') state.comicId = arg || '';
@@ -168,6 +170,8 @@ function showRecDetail(id) {
   clearRecReturn();
   discardDetailDraft();
   state.leavingDetailGuard = null;
+  // 切到另一部作品详情时清掉合集分册放行标记，避免残留误放行其他成员。
+  if (!(state.view === 'detail' && state.comicId === id)) state.bundleMemberId = '';
   if (state.view === 'detail' && state.comicId && state.comicId !== id) pushBack();
   Object.assign(state, { view: 'detail', comicId: id, tag: '', folderPath: '', collectionId: '', q: '', page: 1 });
   state.restoreScroll = 0;
@@ -280,10 +284,16 @@ async function go(view, extra = {}, noHistory = false) {
   // 否则页头会一直挂着「关键词「xx」」，旧关键词还会被带进新页面的过滤条件。
   // 返回上一页 / 恢复来源时 extra 会显式带 q，这里不清。
   if (!('q' in extra)) state.q = '';
-  // fromBundle 是一次性放行标记：每次导航先清掉旧的，只在 extra 显式带入时生效。
+  // 合集分册详情放行标记：绑定「当前正在看的那部分册 id」，而不是渲染一次就消费掉的一次性开关。
+  // 从合集点分册（fromBundle:true）或同一分册就地刷新（保存/旋转/清进度等 go 回同一 id）时保留，
+  // 切到其他界面或其他作品详情时清空；否则成员重定向会把正在编辑的分册弹回合集。
+  const prevMemberId = state.bundleMemberId === state.comicId ? state.bundleMemberId : '';
+  const sameDetail = view === 'detail' && prev === 'detail' && extra.comicId === state.comicId;
   delete state.fromBundle;
   const { _noNest, ...rest } = extra;
   Object.assign(state, { view, comicId: '', tag: '', tagField: 'tags', folderPath: '', collectionId: '', ...rest });
+  state.bundleMemberId = view === 'detail' && state.comicId && (extra.fromBundle || (sameDetail && state.comicId === prevMemberId))
+    ? state.comicId : '';
   // 搜索框里的文字始终跟随当前界面：切页清空、标签页显示标签本身、返回时回填搜索词。
   syncSearchBox();
   // 切换界面不丢进度：记下每个列表的页码；再次进入时询问是否恢复。
@@ -336,9 +346,10 @@ function renderNav() {
   const folders = b.folders || [], collections = b.collections || [];
   const big = (v, label, icon, count, extra = '') => {
     const group = (v === 'library' || v === 'favorites') ? v : '';
+    // 收藏夹行：+（新建收藏夹）在展开 › 左侧，与本地库行末尾的 › 对齐。
     return `<div class="nav-row"><button class="nav-item" data-view="${v}">${icon}<span>${label}</span>${count ? `<span class="badge">${count}</span>` : ''}</button>` +
-      (group ? `<button class="nav-expand ${state.expanded[group] ? 'open' : ''}" data-expand="${group}" title="展开/收起">›</button>` : '') +
-      extra + '</div>';
+      extra +
+      (group ? `<button class="nav-expand ${state.expanded[group] ? 'open' : ''}" data-expand="${group}" title="展开/收起">›</button>` : '') + '</div>';
   };
   const subs = (group, html) => state.expanded[group] ? `<div class="nav-subs nav-subs-${group}">${html}</div>` : '';
   const folderRow = (f, top) => {

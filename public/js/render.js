@@ -113,9 +113,10 @@ async function render(opts = {}) {
       if (!fresh()) return;
       // 合集成员不在书库单独显示：除「从合集详情点分册」外，任何入口进到成员详情，
       // 都统一改弹它所属合集的主作品页（由合集页提供分册选择，不再单独暴露成员）。
-      const fromBundle = !!state.fromBundle;
-      delete state.fromBundle;
-      if (detail.bundleInfo?.id && !fromBundle) {
+      // 放行标记绑定当前分册 id，由 go() 维护（同一分册就地刷新保留、切走清空），这里只读不消费，
+      // 否则点编辑/保存后的重绘会因标记已被删而把分册弹回合集。
+      const memberAllowed = state.bundleMemberId === state.comicId;
+      if (detail.bundleInfo?.id && !memberAllowed) {
         // 用 noHistory 替换当前条目，避免返回时又落回成员详情形成循环。
         return go('detail', { comicId: detail.bundleInfo.id }, true);
       }
@@ -337,7 +338,7 @@ function setupCoverLoading(root = document) {
   pumpCovers();
 }
 /* 缩略图渲染进程回填：/thumb 缺缓存时后端流式回退原图，图片已在浏览器侧异步解码完成。
- * 趁解码结果还在，把封面画到 220px 画布导出小 jpeg 上传缓存，之后永久命中 /thumb。
+ * 趁解码结果还在，把封面画到 176px 画布导出 WebP 上传缓存（体积约为原 220px JPEG 的四成），之后长期命中 /thumb。
  * 旧方案在主进程用 nativeImage 每 30ms 同步解码一张排队生成，全库 2700+ 张排队期间
  * 服务进程被反复卡住，是加载卡顿的主因；现在生成与主进程完全解耦。 */
 const thumbFillQueue = [], thumbFillDone = new Set();
@@ -348,8 +349,8 @@ function scheduleThumbFill(img) {
   const m = /[?&]id=([^&]+)/.exec(src);
   if (!m) return;
   const id = decodeURIComponent(m[1]);
-  // naturalWidth=220 说明命中的是已生成的缩略图（或恰好 220px 的原图），不必回填。
-  if (!id || img.naturalWidth === 220) return;
+  // naturalWidth=176 说明命中的是已生成的缩略图（或恰好 176px 的原图），不必回填。
+  if (!id || img.naturalWidth === 176) return;
   // 按「id + 完整地址」去重：封面换了以后 URL 的 v 指纹会变，换了新封面要允许重新回填缩略图。
   const key = id + '|' + src;
   if (thumbFillDone.has(key)) return;
@@ -375,22 +376,23 @@ async function fillThumb({ id, img }) {
     const blob = await (await fetch(img.currentSrc || img.src, { cache: 'no-cache' })).blob();
     source = await createImageBitmap(blob); sw = source.width; sh = source.height;
   }
-  const th = Math.max(1, Math.round(sh * (220 / sw)));
+  const th = Math.max(1, Math.round(sh * (176 / sw)));
   const canvas = document.createElement('canvas');
-  canvas.width = 220; canvas.height = th;
-  canvas.getContext('2d').drawImage(source, 0, 0, 220, th);
+  canvas.width = 176; canvas.height = th;
+  canvas.getContext('2d').drawImage(source, 0, 0, 176, th);
   if (typeof source.close === 'function') source.close();
-  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.74));
-  if (!blob) return;
-  const jpeg = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
-  await api('/api/thumb', { method: 'POST', body: { id, jpeg } });
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/webp', 0.72));
+  // 只回填 WebP；换不了 WebP 的运行时直接跳过，封面仍可走原图显示，不再上传 JPEG。
+  if (!blob || blob.type !== 'image/webp') return;
+  const webp = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
+  await api('/api/thumb', { method: 'POST', body: { id, webp } });
 }
 // IMG 的 load 不冒泡但会经过捕获阶段：一个全局监听器即可覆盖所有渲染入口的封面。
 document.addEventListener('load', e => {
   const img = e.target;
   if (!img || img.tagName !== 'IMG') return;
-  // 详情页仍按原逻辑可把横图换原图；列表卡片保持 220px 缩略图，不再把 /thumb 换成 /media 原图。
-  // 列表横图仍走下面的 scheduleThumbFill（缺缓存时回填 220px 缩略图）与 applyAutoCrop。
+  // 详情页仍按原逻辑可把横图换原图；列表卡片保持 176px 缩略图，不再把 /thumb 换成 /media 原图。
+  // 列表横图仍走下面的 scheduleThumbFill（缺缓存时回填 176px 缩略图）与 applyAutoCrop。
   if (img.closest('.detail') && img.dataset.full && !img.dataset.fullDone && img.src.includes('/thumb?') &&
       img.naturalWidth > 0 && img.naturalWidth > img.naturalHeight * 1.06) {
     img.dataset.fullDone = '1';

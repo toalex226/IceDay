@@ -119,16 +119,16 @@ function cancelDetailEdit() {
   return render();
 }
 const DETAIL_PICK_FIELDS = ['works', 'characters', 'tags', 'authors'];
-/** "完成编辑"：保存作品名与封面宽度并退出；标签删除在勾选时就已即时落库。 */
+/** "完成编辑"：保存作品名/合集名与封面宽度并退出；标签删除在勾选时就已即时落库。 */
 async function saveDetailEdit() {
   const c = state.detail, draft = state.detailDraft;
   if (!c || !draft) return cancelDetailEdit();
   const width = clampCoverW(draft.width);
   const title = String(draft.title ?? '').trim();
-  if (!c.isBundle && !title) return toast('作品名不能为空');
+  if (!title) return toast(c.isBundle ? '合集名不能为空' : '作品名不能为空');
   let renamedFolder = false;
   try {
-    if (!c.isBundle && title !== c.title) {
+    if (title !== c.title) {
       const r = await api('/api/comics/' + encodeURIComponent(c.id) + '/meta',
         { method: 'POST', body: { title, renameFolder: true } });
       renamedFolder = !!r?.renamedFolder;
