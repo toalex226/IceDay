@@ -1,5 +1,5 @@
 /* IceDay 前端 · fetch-tools.js
- * 元数据导入与抓取工具：剪贴板、代理、禁漫账号、抓取窗口、批量抓取状态。
+ * 元数据导入与抓取工具：剪贴板、代理、禁漫账号、浏览器扩展桥接状态、批量抓取状态。
  * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
 'use strict';
@@ -220,7 +220,7 @@ async function saveJmAccount(opts = {}) {
   }
 }
 
-/** 禁漫登录测试：先认「抓取窗口」里的登录态（不依赖 Python），再用账号走 jmcomic 校验。 */
+/** 禁漫登录测试：先认正常浏览器扩展回报的登录态（不依赖 Python），再用账号走 jmcomic 校验。 */
 async function jmTestLogin() {
   const out = $('#jmResult');
   const btn = $('#jmTestBtn');
@@ -245,15 +245,15 @@ async function jmTestLogin() {
     if (out) {
       out.textContent = r.ok
         ? (r.via === 'browser'
-          ? `登录态可用：${r.note || '已在「抓取窗口」里登录禁漫'}，抓取会带这个登录态`
+          ? `登录态可用：${r.note || '正常浏览器已登录禁漫'}，抓取会经扩展复用该登录态`
           : `登录成功${r.user ? '（账号 ' + r.user + '）' : ''}，账号已保存，之后抓取将带登录态`)
-        : `登录失败：${r.loginError || '未知原因'}${r.browserNote ? `（抓取窗口：${r.browserNote}）` : ''}`;
+        : `登录失败：${r.loginError || '未知原因'}${r.browserNote ? `（浏览器扩展：${r.browserNote}）` : ''}`;
     }
     toast(r.ok ? (r.via === 'browser' ? '浏览器登录态可用' : '禁漫登录成功，账号已保存') : '禁漫登录失败');
   } catch (e) {
     const aborted = e && (e.name === 'AbortError' || /abort/i.test(e.message || ''));
     if (out) out.textContent = aborted
-      ? '登录态检查超时（45 秒）：站点没响应，或「抓取窗口」停在验证页。先在窗口里过一次验证，再点一次「测试登录」。'
+      ? '登录态检查超时（45 秒）：站点没响应，或正常浏览器停在验证页。先在浏览器里过一次验证，再点一次「测试登录」。'
       : '登录失败：' + e.message;
   } finally {
     clearInterval(tick); clearTimeout(guard);
@@ -261,7 +261,7 @@ async function jmTestLogin() {
   }
 }
 
-/* ---------------- 设置页：软件内抓取窗口 ---------------- */
+/* ---------------- 设置页：浏览器扩展桥接 ---------------- */
 /** 统一落文案：不管成功、失败、超时，都必须把结论写到界面上，不让用户看见按钮「没反应」。 */
 function browserSay(text, detail) {
   const out = $('#browserResult'), sub = $('#browserDetail');
@@ -273,42 +273,14 @@ async function refreshBrowserStatus(silent = true) {
   try {
     const r = await api('/api/browser/status');
     if (!r.available) {
-      browserSay('不可用：' + (r.error || '未知原因'));
+      browserSay('扩展未连接', r.error || '请按 extension/ 或 extension-firefox/ 的使用说明.txt 安装扩展并保持桥接页开启');
       return;
     }
-    const where = r.mode === 'cdp' ? '外部浏览器的调试端口已被检测到，可直接抓取' : '';
-    if (r.opened) {
-      browserSay('抓取窗口已打开', `${r.url ? '当前页面：' + r.url : ''}${r.title ? '（' + r.title + '）' : ''}`.trim());
-    } else {
-      browserSay('就绪：点「打开抓取窗口」过一次验证，之后自动使用', where);
-    }
+    browserSay(r.loggedIn ? '扩展已连接 · 禁漫已登录' : '扩展已连接 · 禁漫未登录',
+      `软件端口 ${r.port || 17820}；${r.loggedIn ? '抓取会经你正常浏览器复用登录态' : '请在同一个浏览器（Chrome / Firefox）里登录禁漫，再点一次检测'}`);
   } catch (e) {
     browserSay('检测失败：' + (e.message || '请求出错'));
   }
-}
-async function openBrowserWindow() {
-  browserSay('正在打开抓取窗口…', '');
-  try {
-    const r = await api('/api/browser/open', { method: 'POST', body: {} });
-    if (!r.opened) {
-      const msg = r.error || '打开失败';
-      browserSay('打开失败：' + msg);
-      toast('打开失败：' + msg);
-      return;
-    }
-    browserSay('抓取窗口已打开：在里面完成验证后可最小化，批量抓取会自动用它', r.url || '');
-    toast('抓取窗口已打开，过完验证可最小化');
-    refreshBrowserStatus(); // 回读真实状态，若窗口异常退出能立刻在状态栏纠正
-  } catch (e) {
-    browserSay('打开失败：' + e.message);
-    toast('打开失败：' + e.message);
-  }
-}
-async function closeBrowserWindow() {
-  try {
-    const r = await api('/api/browser/close', { method: 'POST', body: {} });
-    browserSay(r.closed ? '抓取窗口已关闭，下次抓取时会重新打开' : '抓取窗口本来就没开', '');
-  } catch (e) { browserSay('关闭失败：' + e.message); }
 }
 
 /* ---------------- 设置页：批量抓取元数据 ---------------- */
@@ -407,7 +379,7 @@ async function startBatchFetch() {
     // 登录预检已在后端改为后台预热、不再阻塞开跑；抓取本身会复用同一登录态。
     // 这里只给一句即时反馈，轮询会很快接上真实进度。
     const st = $('#batchStatus');
-    if (st) st.innerHTML = '<span style="color:#b26a00">正在启动批量抓取…（登录态在后台准备，登不上也会照常匿名抓取）</span>';
+    if (st) st.innerHTML = '<span style="color:#b26a00">正在启动批量抓取…（登录态由正常浏览器里的扩展提供，未连接则匿名抓取）</span>';
     if (scope === 'all') {
       // 全库重抓只改本地文件夹名与界面显示标题，不覆写任何标签/作者等元数据。
       const nAll = ($('#batchAll')?.textContent || '').trim();

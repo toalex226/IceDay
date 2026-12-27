@@ -428,12 +428,12 @@ async function probeChapterPhoto(rawId, base, albumHtml) {
     html = '';
   }
   if (!html || isAlbumMissingPage(html)) {
-    // 匿名直连常被登录墙挡住：本机确有登录 Cookie 才走抓取窗口，避免没登录时白开窗口白等。
+    // 匿名直连常被登录墙挡住：扩展已回报登录态才走浏览器扩展，避免没登录时白等。
     if (browserEnabled && await browserHasLogin(base)) {
       try {
         const viaBrowser = await browserHtml(photoUrl);
         if (viaBrowser && !isAlbumMissingPage(viaBrowser)) html = viaBrowser;
-      } catch (_) { /* 抓取窗口也没拿到就继续按打不开处理 */ }
+      } catch (_) { /* 浏览器扩展也没拿到就继续按打不开处理 */ }
     }
   }
   if (!html || isAlbumMissingPage(html)) return { unavailable: true };
@@ -543,7 +543,7 @@ function parse18ComicHtml(html, code, options = {}) {
   if (!html || typeof html !== 'string') return result;
   const head = html.slice(0, 4000);
   if (/<title[^>]*>\s*(?:Just a moment|Attention Required|403 Forbidden)/i.test(head) || /cf-chl-/i.test(head)) {
-    throw siteError('网站触发了安全验证，软件直连拿不到作品页；请在「设置 → 打开抓取窗口」里过一次验证，或改用数据爬取复制导入');
+    throw siteError('网站触发了安全验证，软件直连拿不到作品页；请在「设置 → 自动抓取设置」里按说明安装浏览器扩展并在正常浏览器登录禁漫，或改用数据爬取复制导入');
   }
   const wantId = (String(code || '').trim().match(/^(?:JM)?(\d+)$/i) || [])[1] || '';
   result.albumId = options.lenient ? albumIdOf(html) : assertAlbumPage(html, wantId);
@@ -872,31 +872,23 @@ function isChallengePage(html) {
 
 /**
  * 站点的「作品不存在」页（/error/album_missing）：这是可信的「没有这部」，
- * 不是站点故障。抓取窗口过完验证后拿到这一页，就该记入失败库，不该停掉整批。
+ * 不是站点故障。浏览器扩展过完验证后拿到这一页，就该记入失败库，不该停掉整批。
  */
 function isAlbumMissingPage(html) {
   return !!html && /\/error\/album_missing|album_missing/i.test(String(html).slice(0, 60000));
 }
 
-/** 浏览器抓取通道：只在直连被反爬挡住时用，拿不到就静默回退，不影响原有流程。 */
-let cdpMod = null;
-function getCdp() {
-  if (cdpMod === null) {
-    try { cdpMod = require('./browser-cdp'); } catch (_) { cdpMod = false; }
+/** 浏览器扩展桥接通道：用户自己的正常 Chrome 已登录，扩展通过本机端口回传页面 HTML。 */
+let bridgeMod = null;
+function getBridge() {
+  if (bridgeMod === null) {
+    try { bridgeMod = require('./extension-bridge'); } catch (_) { bridgeMod = false; }
   }
-  return cdpMod || null;
+  return bridgeMod || null;
 }
-/** 软件内抓取窗口（桌面客户端一体方案）：优先用它，不需要调试端口。 */
-let winMod = null;
-function getWinFetch() {
-  if (winMod === null) {
-    try { winMod = require('./fetch-window'); } catch (_) { winMod = false; }
-  }
-  return winMod || null;
-}
-let cdpCooldownUntil = 0; // 外部浏览器没开时别每部作品都去探一遍
-let lastBrowserError = ''; // 抓取窗口最近一次失败原因，便于把「为什么没拿到」写进错误提示
-let browserEnabled = true; // 设置页开关：站点被拦时是否借浏览器抓
+let lastBrowserError = ''; // 浏览器扩展最近一次失败原因，便于把「为什么没拿到」写进错误提示
+let browserFetchMark = { at: 0, loggedIn: false }; // 最近一次经扩展取回页面的时间与扩展登录态：给结果补 loggedIn
+let browserEnabled = true; // 设置页开关：站点被拦时是否借正常浏览器扩展抓
 let blockedHook = null; // 导入管道传入：一旦站点失控（403/验证页/超时）立即熔断本次联网
 function notifyBlocked(reason) {
   if (typeof blockedHook === 'function') { try { blockedHook(reason); } catch (_) {} }
@@ -904,66 +896,58 @@ function notifyBlocked(reason) {
 async function browserHtml(url) {
   if (!browserEnabled) return '';
   lastBrowserError = '';
-  // 1) 软件内抓取窗口：点一下按钮就有窗口，过完验证一直复用，不需要退出 Chrome 或调试端口。
-  const wf = getWinFetch();
-  if (wf) {
-    try {
-      if (wf.status().available) return (await wf.fetchHtml(url, { waitMs: 25000 })) || '';
-    } catch (e) {
-      // 抓取窗口已经过完验证、站点明确回「没有这部」：这是可信结论，按作品不存在上抛，
-      // 不要退化成站点级失败把整批停掉。
-      if (e && e.soft) throw e;
-      lastBrowserError = (e && e.message) || '抓取窗口不可用';
-    }
-  }
-  // 2) 回退：用户自己用 --remote-debugging-port 启动的 Chrome（浏览器模式 / 老配置）。
-  if (Date.now() < cdpCooldownUntil) return '';
-  const mod = getCdp();
-  if (!mod) return '';
+  const bridge = getBridge();
+  if (!bridge) return '';
   try {
-    const st = await mod.status();
-    if (!st.available) { cdpCooldownUntil = Date.now() + 60000; return ''; }
-  } catch (_) { cdpCooldownUntil = Date.now() + 60000; return ''; }
-  try { return (await mod.fetchHtml(url, { waitMs: 25000 })) || ''; }
-  catch (e) { if (e && e.soft) throw e; lastBrowserError = lastBrowserError || (e && e.message) || '外部调试端口抓取失败'; return ''; }
+    const r = await bridge.requestHtml(url, { waitMs: 25000 });
+    if (r && r.html) {
+      // 记下这次页面确实由正常浏览器扩展取回，以及扩展回报的登录态；
+      // fetchOnlineImpl 据此给结果打 loggedIn，详情提示才不会把已登录误报成「未登录抓取」。
+      const st = bridge.status();
+      browserFetchMark = { at: Date.now(), loggedIn: !!(st && st.online && st.loggedIn) };
+      return r.html;
+    }
+    return '';
+  } catch (e) {
+    if (e && e.soft) throw e;
+    lastBrowserError = (e && e.message) || '浏览器扩展抓取失败';
+    return '';
+  }
 }
 
 /* ---------------- 浏览器通道的登录态 ---------------- */
 /**
- * 用户很可能已经在「抓取窗口」里登录过禁漫：Cookie 留在本机 session 里，
- * 窗口发请求时自动带上，所以那条路的「登录态」同样成立。
- * 这条路完全不依赖 Python/jmcomic，登录判定必须认它，否则会出现
- * 「明明在窗口里登录成功了，软件却说登录失败：No module named 'jmcomic'」。
+ * 用户在自己正常浏览器里登录禁漫后，扩展只回报「是否已登录」的布尔结论，
+ * 不向软件传输任何 Cookie 值；抓取时由扩展在正常浏览器里打开页面并回传 HTML。
  */
 let browserLoginCache = { at: 0, key: '', value: null };
 async function browserLogin(settings, options = {}) {
-  const wf = getWinFetch();
-  if (!wf || typeof wf.loginState !== 'function') return { available: false, loggedIn: false };
+  const bridge = getBridge();
+  if (!bridge) return { available: false, loggedIn: false };
   const base = baseCandidates(settings)[0];
   if (!base) return { available: false, loggedIn: false };
   const cached = browserLoginCache.value;
-  // 已登录的结论缓存久一点（读页面本身要十几秒）；「未登录」只缓存 15 秒——
-  // 用户很可能刚在窗口里登录完就点抓取，不能拿一分钟前的旧结论把他拦下。
+  // 已登录的结论缓存久一点；「未登录」只缓存 15 秒——
+  // 用户很可能刚在正常浏览器里登录完就点抓取，不能拿一分钟前的旧结论把他拦下。
   const ttl = cached && cached.loggedIn ? 60000 : 15000;
   if (!options.force && cached && browserLoginCache.key === base
     && Date.now() - browserLoginCache.at < ttl) return cached;
   let v;
-  try { v = await wf.loginState(base); }
-  catch (e) { v = { available: false, loggedIn: false, error: e.message || '读取浏览器登录态失败' }; }
+  try { v = bridge.loginState(); }
+  catch (e) { v = { available: false, loggedIn: false, error: e.message || '读取扩展登录态失败' }; }
   browserLoginCache = { at: Date.now(), key: base, value: v };
   return v;
 }
 
 /**
- * 用已登录的抓取窗口再取一次作品页：直连是匿名的，登录后才显示的字段（作者、人物、原作）
- * 拿不到时靠这条路补。只在「窗口已经开着」时做——为了补字段去开窗口会打断用户。
+ * 用已登录的浏览器扩展再取一次作品页：直连是匿名的，登录后才显示的字段（作者、人物、原作）
+ * 拿不到时靠这条路补。只在「扩展已连接并已登录」时做，不主动打开任何浏览器。
  */
 async function browserDetailFor(raw, settings) {
-  const wf = getWinFetch();
-  if (!wf) return null;
-  let st;
-  try { st = wf.status(); } catch (_) { return null; }
-  if (!st || !st.available || !st.opened) return null;
+  const bridge = getBridge();
+  if (!bridge) return null;
+  const st = bridge.status();
+  if (!st.online || !st.loggedIn) return null;
   const br = await browserLogin(settings);
   if (!br || !br.loggedIn) return null;
   const id = (String(raw).trim().match(/^(?:JM)?(\d+)$/i) || [])[1];
@@ -971,18 +955,20 @@ async function browserDetailFor(raw, settings) {
   const base = String(lastGoodBase || baseCandidates(settings)[0] || '').replace(/\/+$/, '');
   if (!base) return null;
   try {
-    const html = await wf.fetchHtml(base + '/album/' + id, { waitMs: 20000 });
+    const r = await bridge.requestHtml(base + '/album/' + id, { waitMs: 20000 });
+    const html = r && r.html;
     if (!html) return null;
     const m = parse18ComicHtml(html, raw);
+    if (m && m.loggedIn === undefined && st.loggedIn) m.loggedIn = true;
     return (m && (m.title || (m.tags || []).length)) ? m : null;
   } catch (_) { return null; }
 }
 
-/** 轻量判断本机抓取窗口会话里有没有登录 Cookie（不开窗口、不加载页面）。 */
-async function browserHasLogin(base) {
-  const wf = getWinFetch();
-  if (!wf || typeof wf.hasLogin !== 'function') return false;
-  try { return !!(await wf.hasLogin(base)); } catch (_) { return false; }
+/** 轻量判断扩展回报的登录态（不开窗口、不加载页面），给抓取前的门控用。 */
+async function browserHasLogin() {
+  const bridge = getBridge();
+  if (!bridge) return false;
+  try { return !!bridge.loginState().loggedIn; } catch (_) { return false; }
 }
 
 /**
@@ -1005,7 +991,7 @@ async function requestHtml(url, base, cancelToken = '') {
         headers: Object.assign({}, BROWSER_HEADERS, { Referer: base + '/' })
       });
       if (res.status === 403 || res.status === 429) {
-        throw siteError(`站点拒绝了请求（HTTP ${res.status}）：可能触发了安全验证或反爬，请在「设置 → 打开抓取窗口」里过一次验证，或改用数据爬取复制导入`, res.status);
+        throw siteError(`站点拒绝了请求（HTTP ${res.status}）：可能触发了安全验证或反爬，请在「设置 → 自动抓取设置」里按说明安装浏览器扩展并在正常浏览器登录禁漫，或改用数据爬取复制导入`, res.status);
       }
       if (res.status === 404) {
         const err = new Error('页面不存在（HTTP 404）'); err.status = 404; err.soft = true; throw err;
@@ -1013,7 +999,7 @@ async function requestHtml(url, base, cancelToken = '') {
       if (!res.ok) throw siteError(`网站返回 HTTP ${res.status}`, res.status);
       const html = await res.text();
       if (isChallengePage(html)) {
-        throw siteError('站点返回的是安全验证页，软件直连拿不到作品页；请在「设置 → 打开抓取窗口」里过一次验证，或改用数据爬取复制导入', 403);
+        throw siteError('站点返回的是安全验证页，软件直连拿不到作品页；请在「设置 → 自动抓取设置」里按说明安装浏览器扩展并在正常浏览器登录禁漫，或改用数据爬取复制导入', 403);
       }
       return html;
     } catch (e) {
@@ -1032,13 +1018,13 @@ async function requestHtml(url, base, cancelToken = '') {
       }
       // 明确被站点拒绝/页面不存在/网络硬失败时，重试没有意义。
       if ([403, 404, 429].includes(lastErr.status) || lastErr.noRetry) {
-        // 被 Cloudflare 这类反爬挡在门口：软件直连拿不到，改用软件内抓取窗口取一次。
+        // 被 Cloudflare 这类反爬挡在门口：软件直连拿不到，改用软件内浏览器扩展取一次。
         if (lastErr.status === 403 || lastErr.status === 429) {
           notifyBlocked('browser:' + lastErr.status);
           const viaBrowser = await browserHtml(url);
           if (viaBrowser) return viaBrowser;
           if (lastBrowserError) {
-            lastErr = siteError(`${lastErr.message}；抓取窗口也没拿到：${lastBrowserError}`, lastErr.status);
+            lastErr = siteError(`${lastErr.message}；浏览器扩展也没拿到：${lastBrowserError}`, lastErr.status);
           }
         }
         throw lastErr;
@@ -1085,20 +1071,48 @@ async function tryOneBase(raw, base, settings, cancelToken = '') {
     try {
       let html = await requestHtml(base + '/album/' + wantId, base, cancelToken);
       // 匿名直连常被导到 album_missing：登录后才可见的作品也会这样，不能就此判「不存在」。
-      // 分集号（/photo/<id>）在合集页上常常也打不开；先确认它是不是章节页，
-      // 是分集就按章节抓（保留原禁漫号，合集号记进 albumId）。
+      // 已登录的浏览器扩展先取一次 /album/<id>；分集号（/photo/<id>）打不开合集页时再走章节探测。
+      let chapterChecked = false;
       if (isAlbumMissingPage(html)) {
-        const ch = await probeChapterPhoto(wantId, base, '');
-        if (ch && ch.isChapter) return ch;
-        const viaBrowser = await browserHtml(base + '/album/' + wantId);
-        if (viaBrowser && !isAlbumMissingPage(viaBrowser)) html = viaBrowser;
-        else throw softError(`站点上搜不到禁漫号 ${wantId}（站点返回作品不存在提示页），未填写作品名`);
+        // 匿名直连常被导到 album_missing：登录后才可见的旧作很常见。
+        // 已登录的浏览器扩展先取一次 /album/<id>：单本旧作一次往返就拿到登录态整页，
+        // 不再先花一趟扩展去探测无用的 /photo；只有页面确实指向别处（分集/改号）才做分集探测。
+        let browserPage = '';
+        const browserLoggedIn = browserEnabled && await browserHasLogin();
+        if (browserLoggedIn) browserPage = await browserHtml(base + '/album/' + wantId);
+        if (browserPage && !isAlbumMissingPage(browserPage)) {
+          const bCanon = albumIdOf(browserPage);
+          const bPhoto = photoIdOf(browserPage);
+          if (!bPhoto && (!bCanon || String(bCanon) === String(wantId))) {
+            html = browserPage; // 浏览器回的就是这一部的详情页
+          } else {
+            // 浏览器回的是章节页 / 导去了别的合集号：先按分集确认，别把分集写成单本或合集
+            const ch = await probeChapterPhoto(wantId, base, browserPage);
+            if (ch && ch.isChapter) return ch;
+            if (ch && ch.unavailable) {
+              const err = softError(`站点上打不开禁漫号 ${wantId} 的章节页（可能需要登录），未填写作品名`);
+              err.chapterUnavailable = true;
+              throw err;
+            }
+            chapterChecked = true;
+            html = browserPage; // 确实不是分集：保留站点重新指向的页面，交给后面的改号解析
+          }
+        } else {
+          // 分集号在合集页上常常就是 album_missing：先确认它是不是章节页
+          const ch = await probeChapterPhoto(wantId, base, '');
+          if (ch && ch.isChapter) return ch;
+          if (!browserLoggedIn && browserEnabled) {
+            browserPage = await browserHtml(base + '/album/' + wantId);
+          }
+          if (browserPage && !isAlbumMissingPage(browserPage)) html = browserPage;
+          else throw softError(`站点上搜不到禁漫号 ${wantId}（站点返回作品不存在提示页），未填写作品名`);
+        }
       }
       // 站点把分集号导到了所属合集（canonical 不等于请求号）：先请求章节页确认。
       // 确认是分集就保留原号，不能按「站点改号」写成合集号；
       // 章节页打不开（可能需登录）时不能贸然改成合集号，抛业务错误让登录通道/jmcomic 兜底裁决。
       const canonId = albumIdOf(html);
-      if (canonId && String(canonId) !== String(wantId)) {
+      if (canonId && String(canonId) !== String(wantId) && !chapterChecked) {
         const ch = await probeChapterPhoto(wantId, base, html);
         if (ch && ch.isChapter) return ch;
         if (ch && ch.unavailable) {
@@ -1181,7 +1195,7 @@ async function tryOneBase(raw, base, settings, cancelToken = '') {
     : tpl + encodeURIComponent(raw));
   let searchHtml = await requestHtml(searchUrl, base, cancelToken);
   // 搜索页被导到 album_missing 时先登录复核：匿名看不到、登录能搜到的作品很常见，
-  // 直接判「不存在」会把这些作品全标进失败库（用户明明在抓取窗口里搜得到）。
+  // 直接判「不存在」会把这些作品全标进失败库（用户明明在浏览器扩展里搜得到）。
   if (isAlbumMissingPage(searchHtml)) {
     const viaBrowser = await browserHtml(searchUrl);
     if (viaBrowser && !isAlbumMissingPage(viaBrowser)) searchHtml = viaBrowser;
@@ -1198,7 +1212,7 @@ async function tryOneBase(raw, base, settings, cancelToken = '') {
   // 只有搜索结果里的禁漫号与目标完全一致才认；绝不拿「第一条结果」顶替，那正是失联作品被乱填名字的根源。
   let hit = wantId ? (links.includes(wantId) ? wantId : '') : (links[0] || '');
   if (!hit && wantId && browserEnabled) {
-    // 匿名搜索结果里没有这个号：登录态可能才有（部分作品仅登录可见）。用抓取窗口复核一次。
+    // 匿名搜索结果里没有这个号：登录态可能才有（部分作品仅登录可见）。用浏览器扩展复核一次。
     const viaBrowser = await browserHtml(searchUrl);
     const bLinks = viaBrowser ? [...viaBrowser.matchAll(/href=["'](?:https?:\/\/[^"']*?)?\/album\/(\d+)/gi)].map(m => m[1]) : [];
     if (bLinks.includes(wantId)) { hit = wantId; searchHtml = viaBrowser; }
@@ -1525,8 +1539,8 @@ async function testJmLogin(settings, options = {}) {
     timer = setTimeout(() => resolve({
       ok: false,
       code: 'timeout',
-      loginError: `检查登录态超过 ${Math.round(LOGIN_TEST_MS / 1000)} 秒还没结果：站点没响应，或「抓取窗口」停在验证页。`
-        + '先在窗口里过一次验证再点「测试登录」；不填账号、只在窗口里登录也能用。'
+      loginError: `检查登录态超过 ${Math.round(LOGIN_TEST_MS / 1000)} 秒还没结果：站点没响应，或正常浏览器停在验证页。`
+        + '先在正常浏览器里过一次验证再点「测试登录」；不填账号、只在浏览器里登录也能用。'
     }), LOGIN_TEST_MS);
     if (timer.unref) timer.unref();
   });
@@ -1538,23 +1552,20 @@ async function testJmLogin(settings, options = {}) {
 }
 
 async function testJmLoginInner(settings, options = {}) {
-  // 1) 先看浏览器通道：用户在「抓取窗口」里登录过，Cookie 就在本机 session 里，
-  //    抓取时窗口请求会带上它 —— 这条路不需要 Python/jmcomic，登录态一样成立。
-  //    先查它也能避免「明明窗口里登录成功，却报 No module named 'jmcomic'」这种误导。
+  // 1) 先看浏览器扩展：用户在自己正常 Chrome 里登录过禁漫，扩展只回报布尔结论，
+  //    抓取时由扩展在正常浏览器里打开页面并回传 HTML —— 不需要 Python/jmcomic。
   const br = await browserLogin(settings, { force: !options.reuse });
   if (br && br.loggedIn) {
     return {
       ok: true, loggedIn: true, via: 'browser', user: br.user || '',
-      note: br.note || (br.via === 'cookie'
-        ? '本机有禁漫登录 Cookie（ipb_member_id），窗口请求会带上它'
-        : '抓取窗口页面里有登出入口')
+      note: br.note || '正常浏览器已登录禁漫，抓取会经扩展复用该登录态'
     };
   }
 
   const key = jmWorkerKey(settings);
   if (!key) {
     return {
-      ok: false, loginError: '未填写禁漫账号或密码；也可以在设置里点「打开抓取窗口」，在窗口里登录禁漫',
+      ok: false, loginError: '未填写禁漫账号或密码；也可以在设置里按说明安装浏览器扩展，在正常 Chrome 登录禁漫',
       code: 'no_account',
       browserNote: (br && br.error) || ''
     };
@@ -1582,9 +1593,9 @@ function loginFail(v, br) {
     code: noJm ? 'no_jmcomic' : 'bad_login',
     loginError: noJm
       ? `本机 Python 里没有可用的 jmcomic（${msg}），账号密码没法由 Python 校验。`
-        + '抓取仍可走「抓取窗口」：设置里点「打开抓取窗口」登录禁漫，再点一次测试即可确认。'
+        + '抓取仍可走「浏览器扩展」：在设置里按说明安装扩展并在正常 Chrome 登录禁漫，再点一次测试即可确认。'
       : msg,
-    // 浏览器通道为什么没算作已登录：让用户看到真实原因（窗口没登录 / 卡验证页 / 页面读不到）。
+    // 浏览器通道为什么没算作已登录：让用户看到真实原因（扩展未连 / 未登录 / 停在验证页）。
     browserNote: (br && br.error) || ''
   };
 }
@@ -1613,7 +1624,13 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
   }
   const errors = [];
   let siteFailure = false;
-  // 单部抓取：一上来就并行启动 jmcomic 兜底 —— 站点 403 时 requestHtml 还会去试软件内抓取窗口
+  // 本次抓取开始前扩展取回页面的时间点：只有本次确实经扩展取回过页面，才把扩展登录态算进结果。
+  const browserMarkAt0 = browserFetchMark.at;
+  const withBrowserAuth = m => {
+    if (m && !m.loggedIn && browserFetchMark.loggedIn && browserFetchMark.at > browserMarkAt0) m.loggedIn = true;
+    return m;
+  };
+  // 单部抓取：一上来就并行启动 jmcomic 兜底 —— 站点 403 时 requestHtml 还会去试正常浏览器扩展
   // （最长等 25 秒），等它失败再兜底就太晚了。批量抓取不提前发请求：worker 是常驻的，
   // 但直连能成功的作品没必要再白白消耗一次站点 API（容易触发风控），仍按「直连失败后再兜底」走。
   let jmTask = options.batch ? null : startJmcomicFallback(raw, settings, cancelToken);
@@ -1643,14 +1660,14 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
   if (jmTask) {
     const jmReady = jmTask.promise.then(v => (v && (v.title || (v.tags || []).length)) ? { jm: v } : new Promise(() => {}));
     // 登录只是可选增强，不是抓取前提：jmcomic 登录失败不该让整部作品抓不到。
-    // 直连 / 抓取窗口（匿名或已登录 Cookie）继续跑，拿到什么就用什么；登录失败只记进
+    // 直连 / 浏览器扩展（匿名或已登录 Cookie）继续跑，拿到什么就用什么；登录失败只记进
     // lastBrowserError 供提示，不再中断这一部。jmTask 内部已缓存失败结论，不会每部重试。
     const winner = await Promise.race([directP.then(m => ({ meta: m })), jmReady]);
     if (isCanceled(cancelToken)) throw cancelError();
     if (winner.jm) return winner.jm;
     meta = winner.meta;
     // 直连是匿名的：站点对未登录用户常常不显示作者 / 人物 / 原作。
-    // 用户已经在抓取窗口里登录过的话，借那个窗口再取一次并合并，比等 jmcomic 更直接。
+    // 用户已经在浏览器扩展里登录过的话，借那个正常浏览器再取一次并合并，比等 jmcomic 更直接。
     if (meta && browserEnabled && !(meta.authors || []).length) {
       const bm = await browserDetailFor(raw, settings);
       if (bm) meta = mergeMeta(meta, bm);
@@ -1660,30 +1677,30 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
     // 别让「先返回的那份」把更完整的 API 结果挡掉。
     if (meta && !isRichMeta(meta) && jmTask) {
       const jm = await Promise.race([jmTask.promise, sleep(RICH_WAIT_MS).then(() => null)]);
-      if (jm && (jm.title || (jm.tags || []).length)) return mergeMeta(meta, jm);
+      if (jm && (jm.title || (jm.tags || []).length)) return withBrowserAuth(mergeMeta(meta, jm));
     }
   } else {
     meta = await directP;
     if (isCanceled(cancelToken)) throw cancelError();
-    // 批量抓取不走 jm 并行，同样补一次：没作者时用已登录的抓取窗口取详情页。
+    // 批量抓取不走 jm 并行，同样补一次：没作者时用已登录的浏览器扩展取详情页。
     if (meta && browserEnabled && !(meta.authors || []).length) {
       const bm = await browserDetailFor(raw, settings);
       if (bm) meta = mergeMeta(meta, bm);
     }
   }
   if (isCanceled(cancelToken)) { if (jmTask) jmTask.cancel(); throw cancelError(); }
-  if (meta) { if (jmTask) jmTask.cancel(); return meta; }
+  if (meta) { if (jmTask) jmTask.cancel(); return withBrowserAuth(meta); }
   // 直连全部失败（域名失效 / 被墙 / 改版）时，用本地 jmcomic 兜底；成功即返回，避免误报「不存在」。
   const jm = jmTask ? await jmTask.promise : null;
   if (jm && (jm.title || (jm.tags || []).length)) return jm;
   if (options.strict) {
     const jmErr = (jmTask && jmTask.getError && jmTask.getError()) || '';
     // 登录失败是账号问题，跟站点/域名无关：优先原样告诉用户，别让他去换站点地址。
-    // 但抓取窗口里的登录态是好的时候，不能因为 Python 账号问题把整批拦下来。
+    // 但浏览器扩展里的登录态是好的时候，不能因为 Python 账号问题把整批拦下来。
     const browserOk = !!(browserLoginCache.value && browserLoginCache.value.loggedIn);
     if (/登录失败/.test(jmErr) && !browserOk) {
       const err = new Error(jmErr
-        + '。请到「设置 → 禁漫账号」检查账号密码，或点「打开抓取窗口」在窗口里登录禁漫后再抓');
+        + '。请到「设置 → 禁漫账号」检查账号密码，或按「设置 → 自动抓取设置」的说明装好扩展并在正常浏览器（Chrome / Firefox）登录禁漫后再抓');
       err.siteFailure = false;
       throw err;
     }

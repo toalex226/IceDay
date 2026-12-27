@@ -6,6 +6,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { handle, serveMedia, serveThumb } = require('./src/api');
 const { sendJson, isUnder } = require('./src/util');
+const bridge = require('./src/extension-bridge');
 
 /* 服务只监听 127.0.0.1，但浏览器里任意网页都能向本机端口发请求（CSRF / DNS rebinding），
  * 而本服务能删除、移动磁盘上的漫画文件夹。这里统一拦住：
@@ -22,6 +23,11 @@ function hostOf(raw) {
 function isLocalRequest(req) {
   if (!LOCAL_HOSTS.has(hostOf(req.headers.host))) return false;
   const origin = req.headers.origin;
+  // 本机浏览器扩展只服务 /api/extension/*，令牌由 bridge.checkToken 单独校验；
+  // 普通网页的 Origin 仍会被下面的同源检查拒绝。
+  let pathname = '';
+  try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (_) {}
+  if (bridge.isExtensionOrigin(origin) && pathname.startsWith('/api/extension/')) return true;
   if (origin) {
     if (origin === 'null') return false;
     try { if (!LOCAL_HOSTS.has(new URL(origin).hostname.toLowerCase())) return false; } catch (_) { return false; }
@@ -103,6 +109,7 @@ function start(port = PORT) {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', () => {
       const actual = server.address().port;
+      bridge.setPort(actual);
       console.log(`IceDay v0.42 已启动: http://127.0.0.1:${actual}`);
       resolve({ port: actual, server });
     });

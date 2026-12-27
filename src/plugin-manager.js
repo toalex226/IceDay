@@ -95,6 +95,17 @@ function getFetch() {
   return typeof global.fetch === 'function' ? global.fetch : null;
 }
 
+/** 插件补充件声明（如 JMComic-Tag-Skill 配套的 Chrome / Firefox 浏览器扩展）：只做展示标注，不参与文件访问。 */
+function normalizeSupplements(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(x => x && typeof x === 'object').map(x => ({
+    id: String(x.id || '').trim().slice(0, 60),
+    name: String(x.name || '').trim().slice(0, 80),
+    platform: String(x.platform || '').trim().slice(0, 30),
+    path: String(x.path || '').trim().slice(0, 120)
+  })).filter(x => x.name && x.path);
+}
+
 function normalizeManifest(m, dir) {
   if (!m || typeof m !== 'object') return null;
   const folder = path.basename(dir);
@@ -108,6 +119,7 @@ function normalizeManifest(m, dir) {
     description: String(m.description || ''),
     backend: String(m.backend || 'backend.js'),
     frontend: String(m.frontend || 'frontend.js'),
+    supplements: normalizeSupplements(m.supplements),
     folder,
     _dir: dir
   };
@@ -187,6 +199,7 @@ function entryStatus(manifest) {
     folder: manifest.folder,
     backend: manifest.backend,
     frontend: manifest.frontend,
+    supplements: manifest.supplements || [],
     removable: true,
     installable: false
   };

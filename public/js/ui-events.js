@@ -810,9 +810,7 @@ document.addEventListener('click', async e => {
     catch (e) { toast(e.message); }
     return;
   }
-  if (btn.id === 'browserOpenBtn') return openBrowserWindow();
   if (btn.id === 'browserCheckBtn') return refreshBrowserStatus(false);
-  if (btn.id === 'browserCloseBtn') return closeBrowserWindow();
   if (btn.id === 'batchFetchBtn') return startBatchFetch();
   if (btn.id === 'batchCancelBtn') return cancelBatchFetch();
   if (btn.id === 'exportsOpenDir') return openExportsDir();

@@ -377,6 +377,10 @@ function pluginIconHtml(id) {
 }
 function pluginItemHtml(p) {
   const desc = String(p.description || '').trim();
+  const sups = Array.isArray(p.supplements) ? p.supplements : [];
+  const supHtml = sups.length
+    ? `<p class="plugin-desc" title="该插件配套的浏览器扩展（补充件），不属于独立插件包">补充件：${sups.map(x => `${esc(x.name || x.id)} <code>${esc(x.path || '')}</code>`).join(' · ')}</p>`
+    : '';
   return `<div class="plugin-card" data-pluginid="${esc(p.id)}">
     <div class="plugin-card-top">${pluginIconHtml(p.id)}
       <div class="plugin-card-head">
@@ -385,6 +389,7 @@ function pluginItemHtml(p) {
       </div>
     </div>
     <p class="plugin-desc"${desc ? ` title="${esc(desc)}"` : ''}>${esc(desc || '暂无描述')}</p>
+    ${supHtml}
     <div class="plugin-card-foot">
       <label class="plugin-switch" title="打开或关闭插件加载">
         <input type="checkbox" data-plugintoggle="${esc(p.id)}" ${p.enabled ? 'checked' : ''}>
@@ -590,7 +595,7 @@ const SET_CARD_META = {
   setHotkeys: ['<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>', '查看与修改快捷键'],
   setExtraPlugin: ['<path d="M9 3a2 2 0 014 0v1h4a1 1 0 011 1v4h1a2 2 0 010 4h-1v4a1 1 0 01-1 1h-4v-1a2 2 0 00-4 0v1H5a1 1 0 01-1-1v-4H3a2 2 0 010-4h1V5a1 1 0 011-1h4z"/>', '加载、删除已安装的插件包'],
   setTheme: ['<path d="M12 3a9 9 0 100 18h1.5a2.2 2.2 0 002-3 2.2 2.2 0 012-2.5H19a3 3 0 003-3c0-5-4.5-9.5-10-9.5z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/>', '自定义阅读背景颜色与方案'],
-  setFetch: ['<path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/>', '直连优先，遇验证自动开抓取窗口'],
+  setFetch: ['<path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/>', '直连优先，遇验证由正常浏览器扩展取回页面'],
   setBatch: ['<path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/>', '按禁漫号批量抓取元数据'],
   setEhBatch: ['<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>', '按作品名匹配 E-Hentai'],
   setLost: ['<path d="M10 13a5 5 0 007.5.5l2-2a5 5 0 00-7-7l-1.2 1.2"/><path d="M14 11a5 5 0 00-7.5-.5l-2 2a5 5 0 007 7l1.2-1.2"/>', '本地文件夹丢失后标记为失联'],

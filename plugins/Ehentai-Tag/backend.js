@@ -33,6 +33,8 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING = 50;
 const MAX_CANDIDATES = 8;
 const MAX_GSEARCH = 25;
+// 单个作品最多尝试的查询词数（原名与标点清洗版交替，够覆盖标题/目录名/别名即可）。
+const MAX_QUERY_WORDS = 6;
 const PAGE_TOLERANCE = 1;
 const HASH_MAX_DISTANCE = 8;
 
@@ -210,7 +212,7 @@ async function fetchSearchPage(query) {
     const html = await res.text();
     if (/<title[^>]*>\s*(?:Just a moment|Attention Required|403 Forbidden)/i.test(html.slice(0, 4000))
       || /cf-chl-/i.test(html.slice(0, 4000))) {
-      throw hardError('E-Hentai 触发了安全验证页，请在抓取窗口过一次验证后再试');
+      throw hardError('E-Hentai 触发了安全验证页，请在正常浏览器过一次验证后再试');
     }
     const out = [];
     const seen = new Set();
@@ -362,16 +364,31 @@ function clearEhSkip(comic) {
   delete comic.ehNote;
 }
 
+/** 查询词清洗：连字符/破折号/波浪线改写成空格，其余标点也改写成空格，再折叠空白。
+ *  E-Hentai 搜索会把空格分隔的「1-7」当成排除语法（实测 `… 1-7` 返回 No hits found，
+ *  而 `… 1 7` 能正常命中），所以带这种连字符数字的标题必须再准备一份清洗版查询词。 */
+function cleanQueryName(raw) {
+  return String(raw || '')
+    .replace(/[-–—−~～－﹣]+/g, ' ')
+    .replace(/[^\p{L}\p{N} ]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function searchQueriesOf(comic) {
   const names = localNamesOf(comic);
   const queries = [];
+  const add = v => {
+    const s = String(v || '').replace(/\s+/g, ' ').trim();
+    if (s && !queries.includes(s)) queries.push(s);
+  };
+  // 原名与清洗版交替排列：原名能搜到就用原名（既有作品查询行为不变），
+  // 搜不到（0 条或全是无关作品）时立刻换清洗版。
   for (const n of names) {
-    if (n && !queries.includes(n)) queries.push(n);
+    add(n);
+    add(cleanQueryName(n));
   }
-  // 去掉标点的备用查询（E-Hentai 搜索对特殊符号敏感）
-  const alt = String(comic.title || '').replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
-  if (alt && !queries.includes(alt)) queries.push(alt);
-  return queries.slice(0, 2);
+  return queries.slice(0, MAX_QUERY_WORDS);
 }
 
 /** 在候选里挑「唯一 + 页数一致」的精确命中；多个歧义则返回 null 交给三级确认。 */
@@ -409,6 +426,25 @@ function matchCandidates(comic, candidates) {
   const bindable = titled.filter(c => pagesMatch(c, comic));
   if (!bindable.length) return { tier: 0, reason: 'pageMismatch', gallery: null, candidates: [] };
   return { tier: 3, gallery: null, candidates: bindable.slice(0, MAX_CANDIDATES) };
+}
+
+/**
+ * 依次用 searchQueriesOf 的各查询词检索并匹配，返回 { candidates, match }：
+ *  - 遇到同名命中（tier 1/2/3）或「同名但页数不一致」立即返回，不再多搜；
+ *  - 某查询词返回 0 条、或候选全是无关作品（noTitleMatch）时继续换下一个查询词，
+ *    同时保留已拿到的最有信息量结果作兜底（pageMismatch 优于 noTitleMatch）；
+ *  - 所有查询词都没结果：{ candidates: [], match: null }。网络错误照常抛出。
+ */
+async function searchMatchesFor(comic) {
+  let best = null;
+  for (const q of searchQueriesOf(comic)) {
+    const candidates = await searchGalleries(q);
+    if (!candidates.length) continue;
+    const match = matchCandidates(comic, candidates);
+    if (match.tier !== 0 || match.reason === 'pageMismatch') return { candidates, match };
+    if (!best) best = { candidates, match };
+  }
+  return best || { candidates: [], match: null };
 }
 
 function ensureAlias(field, alias, canonical) {
@@ -657,17 +693,14 @@ async function runBatchFetch(targets) {
         markEhSkip(c, '没有可检索的作品名');
         pushRecent({ ok: false, title: label, ms: Date.now() - startedMs, detail: '没有可检索的作品名，已跳过（不再重搜）' });
       } else {
-        let candidates = [];
-        for (const q of queries) {
-          candidates = await searchGalleries(q);
-          if (candidates.length) break;
-        }
+        const found = await searchMatchesFor(c);
+        const candidates = found.candidates;
         if (!candidates.length) {
           batchState.notFound++;
           markEhSkip(c, '未找到同名作品');
           pushRecent({ ok: false, title: label, ms: Date.now() - startedMs, detail: 'E-Hentai 未找到作品，已跳过（不再重搜）' });
         } else {
-          const match = matchCandidates(c, candidates);
+          const match = found.match;
           if (match.tier === 1 || match.tier === 2) {
             applyGallery(c, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: false });
             // 标签写入成功后顺带补搜 DLsite 正版链接；连续 3 次网络错误后本批剩余作品跳过补链。
@@ -745,11 +778,11 @@ function create(ctx = {}) {
     const queries = searchQueriesOf(comic);
     if (!queries.length) { markEhSkip(comic, '没有可检索的作品名'); return false; }
     let candidates = [];
+    let match = null;
     try {
-      for (const q of queries) {
-        candidates = await searchGalleries(q);
-        if (candidates.length) break;
-      }
+      const found = await searchMatchesFor(comic);
+      candidates = found.candidates;
+      match = found.match;
     } catch (e) {
       // 网络失败是临时的，不写「跳过」标记，下次仍可重试。
       delete comic.ehSkipped; delete comic.ehSkippedAt; delete comic.ehSkipReason;
@@ -760,7 +793,6 @@ function create(ctx = {}) {
       return false;
     }
     if (!candidates.length) { markEhSkip(comic, '未找到同名作品'); return false; }
-    const match = matchCandidates(comic, candidates);
     if (match.tier === 1 || match.tier === 2) {
       applyGallery(comic, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: !ec.deferSave });
       await attachDlsiteLink(comic);
@@ -799,11 +831,11 @@ function create(ctx = {}) {
     }
 
     let candidates = [];
+    let match = null;
     try {
-      for (const q of queries) {
-        candidates = await searchGalleries(q);
-        if (candidates.length) break;
-      }
+      const found = await searchMatchesFor(comic);
+      candidates = found.candidates;
+      match = found.match;
     } catch (e) {
       // 网络失败：恢复原来的跳过标记（不能把上一次的「已跳过」误清掉），下次仍可重试。
       if (prevSkip) Object.assign(comic, prevSkip);
@@ -817,7 +849,6 @@ function create(ctx = {}) {
       return { ok: false, reason: 'E-Hentai 未找到同名作品，已跳过' };
     }
 
-    const match = matchCandidates(comic, candidates);
     if (match.tier === 1 || match.tier === 2) {
       applyGallery(comic, match.gallery, match.tier === 1 ? 'en' : 'jp', { save: true });
       await attachDlsiteLink(comic);
@@ -992,7 +1023,8 @@ function create(ctx = {}) {
     // 供专项脚本直接验证的纯函数/内部能力（不暴露到网络接口）。
     debug: {
       translateTag, buildMeta, matchCandidates, normTitle, pagesMatch,
-      fieldForNamespace, japaneseTitleOf, searchGalleries, applyGallery, fetchOneForDetail, fetchSearchPage,
+      fieldForNamespace, japaneseTitleOf, searchGalleries, searchQueriesOf, searchMatchesFor, cleanQueryName,
+      applyGallery, fetchOneForDetail, fetchSearchPage,
       enrichFallback, structuralSkipReason, isSameTitleCandidate, batchEligible, batchPendingTargets,
       publicPending, pendingList: () => [...pending.values()],
       dictionarySize: () => Object.values(loadDictionary()).reduce((n, m) => n + Object.keys(m || {}).length, 0),

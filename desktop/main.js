@@ -38,7 +38,7 @@ function logMainError(kind, err) {
 try { process.removeAllListeners('uncaughtException'); } catch (_) {}
 process.on('uncaughtException', err => logMainError('uncaughtException', err));
 process.on('unhandledRejection', reason => logMainError('unhandledRejection', reason));
-// 去掉自动化指纹：抓取窗口要过站点的人机验证，不能带 Electron/自动化标识。
+// 去掉自动化指纹，避免页面请求带出 Electron/自动化标识。
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 
 const gotLock = app.requestSingleInstanceLock();
@@ -52,8 +52,11 @@ else app.on('second-instance', () => {
 if (!gotLock) return;
 
 async function createWindow() {
-  // 端口 0 = 由系统分配空闲端口，避免与已运行的服务/浏览器模式冲突
-  const { port, server: srv } = await start(0);
+  // 优先固定 17820（与 server.js 默认端口一致，便于浏览器扩展固定连接）；被占用时回退随机端口。
+  let started;
+  try { started = await start(17820); }
+  catch (_) { started = await start(0); }
+  const { port, server: srv } = started;
   server = srv;
   // 启动即最大化（全屏工作区，保留标题栏，大窗口 8 本/行）。用工作区尺寸做初始尺寸，
   // 让页面首帧就按大档渲染，避免「先窗口化、再跳全屏」的闪烁。
@@ -127,9 +130,8 @@ async function createWindow() {
         fetch('http://127.0.0.1:' + port + '/api/metadata/batch-cancel', { method: 'POST' }).catch(() => {});
       }
       forceClose = true;
-      // 直接 app.quit() 而不只是 win.close()：抓取窗口（隐藏 BrowserWindow）也算窗口，
-      // 只关主窗口不会触发 window-all-closed，进程会带着后台抓取/网络请求继续挂着，
-      // 之后退出代理（Clash）时后台请求失败就会弹错。app.quit 会关掉所有窗口再走 before-quit 清理。
+      // 直接 app.quit() 而不只是 win.close()：确保 before-quit 清理一定执行，
+      // 之后退出代理（Clash）时后台请求失败就不会弹错。app.quit 会关掉所有窗口再走清理。
       app.quit();
     }
   });
@@ -144,8 +146,6 @@ async function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  // 启动先把上次保存的禁漫登录 Cookie 恢复到会话，避免重启/次日打开软件后登录态丢失。
-  try { await require('../src/fetch-window').restoreSessionCookies(); } catch (_) {}
   await createWindow();
 }).catch(e => {
   console.error(e);
@@ -153,14 +153,12 @@ app.whenReady().then(async () => {
   app.quit();
 });
 app.on('window-all-closed', () => app.quit());
-// 退出清理（幂等）：隐藏的抓取窗口不关掉进程就退不干净；Python 抓取子进程也要主动结束。
+// 退出清理（幂等）：唤醒在途桥接任务，结束 Python 抓取子进程。
 let backgroundStopped = false;
 function stopBackground() {
   if (backgroundStopped) return;
   backgroundStopped = true;
-  try { require('../src/fetch-window').flushSessionCookies(); } catch (_) {}
-  try { require('../src/fetch-window').close(); } catch (_) {}
-  try { require('../src/browser-cdp').releaseWorker(); } catch (_) {}
+  try { require('../src/extension-bridge').cancelAll('应用退出'); } catch (_) {}
   try { require('../src/metadata').stopJmWorker('应用退出'); } catch (_) {}
   try { if (server) server.close(); } catch (_) {}
 }

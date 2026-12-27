@@ -75,27 +75,30 @@ const batchFetch = {
 /** 作品不在任何合集里：合并原先散落在 manualTagged / batchPending 里的取反写法，语义不变。 */
 function notInBundle(c) { return c.inBundleId ? false : true; }
 
+/** 手动标注过的作品（改过标题/作者等，metaSource=manual）归用户自己维护，不参与自动批量抓取，
+ *  也不因抓取失败被丢进失败库——不管标签栏是否为空。 */
 function manualTagged() {
   return store.comics.filter(c => !c.lost && !c.inFailed && notInBundle(c) && c.code
-    && !c.metaFetchedAt && c.metaSource === 'manual' && (c.tags || []).length);
+    && !c.metaFetchedAt && c.metaSource === 'manual');
 }
 function batchPending() {
   const codeTitle = c => /^(?:JM)?[0-9]{4,9}$/i.test(String(c.title || '').trim());
   // 待抓取只按「是否已经抓到元数据」判定：还没抓过，或抓过但标题仍只有纯禁漫号（缺作品名）。
   // 与来源无关——压缩包导入件在添加/刷新书库时已自动抓取改名，失败的直接进失败库，由失败库重抓处理。
   // failedDismissed：用户手动移出失败库并忽略的作品，不再进自动抓取的待抓取列表。
+  // manual：手动标注过（含只填了标题/作者、标签为空）的作品一律跳过，不抓取也不标失败。
   return store.comics.filter(c => !c.lost && !c.inFailed && !c.failedDismissed && notInBundle(c) && c.code && !c.metaFetchedAt
-    && (c.metaSource !== 'online' || codeTitle(c))
-    && !(c.metaSource === 'manual' && (c.tags || []).length));
+    && c.metaSource !== 'manual'
+    && (c.metaSource !== 'online' || codeTitle(c)));
 }
 function batchFailedTargets() { return store.comics.filter(c => c.inFailed && !c.lost && c.code); }
 function manualTaggedAny() {
   return store.comics.filter(c => !c.lost && !c.inFailed && !c.isBundle && c.code
-    && !c.metaFetchedAt && c.metaSource === 'manual' && (c.tags || []).length);
+    && !c.metaFetchedAt && c.metaSource === 'manual');
 }
 function batchAllTargets(includeManual = false) {
   return store.comics.filter(c => !c.lost && !c.inFailed && !c.isBundle && !c.inDuplicates && c.code
-    && (includeManual || !(c.metaSource === 'manual' && (c.tags || []).length)));
+    && (includeManual || c.metaSource !== 'manual'));
 }
 function batchStatus() {
   const elapsedMs = batchFetch.running && batchFetch.startedMs ? Date.now() - batchFetch.startedMs : 0;
@@ -140,23 +143,17 @@ function applyFetchedForBatch(comic, meta, source, options = { replaceLists: tru
 // 保留此空函数只是占位，避免改动两处调用点。
 function warmJmLogin() { /* 无副作用：登录交给抓取流程自己完成 */ }
 
-/** 全库重抓开跑前只读确认禁漫登录态：不新建/不关闭窗口、不刷新/不跳转页面。
- *  未登录时拒绝开跑，避免整批抓取全失败后把作品误记进断点；非桌面窗口模式不拦。 */
+/** 全库重抓开跑前只读确认扩展回报的禁漫登录态：不打开浏览器、不读 Cookie。
+ *  扩展未连接时不拦（保持匿名抓取）；扩展已连接但未登录时拒绝开跑，避免整批 album_missing。 */
 async function checkBatchLogin() {
   try {
-    const fw = require('../../src/fetch-window');
-    const st = fw.status();
-    if (!st || !st.available) return { checked: false, ok: true };
+    const bridge = require('../../src/extension-bridge');
+    const st = bridge.status();
+    if (!st.online) return { checked: false, ok: true };
+    const s = bridge.loginState();
     const base = String(store.settings.metadataBaseUrl || 'https://18comic.vip')
-      .split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)[0] || 'https://18comic.vip';
-    // 优先看抓取窗口当前页面是否已登录（站点现在用 AVS / 页面会话，不再总是下发旧的
-    // ipb_member_id；loginState 只读、不导航/不关窗）；读不到页面痕迹再看登录 Cookie。
-    try {
-      const state = await fw.loginState(base);
-      if (state && state.loggedIn) return { checked: true, ok: true, base, via: state.via || '' };
-    } catch (_) { /* 页面读不到就退回 Cookie 判断 */ }
-    const ok = !!(await fw.hasLogin(base));
-    return { checked: true, ok, base };
+      .split(/[,，\s]+/).map(x => x.trim()).filter(Boolean)[0] || 'https://18comic.vip';
+    return { checked: true, ok: !!s.loggedIn, base, via: s.via || '' };
   } catch (_) { return { checked: false, ok: true }; }
 }
 
@@ -245,9 +242,7 @@ async function runBatchFetch(targets) {
     // 全库重抓正常跑完（没有中断/取消）才清掉断点；中断保留，下次开始时跳过已处理的作品。
     if (renameOnly && completed) clearAllProgress();
     try { writeFailureList(); } catch (e) { console.error('重写失败名单出错', e.message); }
-    // 不再关闭抓取窗口：窗口里是用户的禁漫登录态，批量结束/取消后必须留在原地，
-    // 否则下一次又变成未登录。要关窗口由用户手动点关闭（/api/browser/close）。
-    try { require('../../src/browser-cdp').releaseWorker(); } catch (_) {}
+    // 扩展桥接由用户在自己的浏览器里管理，批量结束后保持连接。
     releaseToken(batchFetch.cancelId); batchFetch.cancelId = '';
   };
   for (const c of targets) {
@@ -392,7 +387,7 @@ async function handle(req, res, u, body) {
       if (login.checked && !login.ok) {
         sendJson(res, 200, {
           started: false, total: 0, scope: 'all', needLogin: true,
-          message: '未检测到禁漫登录态：请先在抓取窗口完成登录（不会关闭、刷新或跳转该窗口），登录成功后再开始全库重抓。'
+          message: '未检测到禁漫登录态：请先按「设置 → 自动抓取设置」的说明装好扩展，在你正常的浏览器（Chrome / Firefox）里登录禁漫后再开始全库重抓。'
         });
         return true;
       }

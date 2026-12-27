@@ -100,7 +100,7 @@
     return `  <details class="advanced-net set-card" id="setFetch" data-setcat="extra">
     <summary>自动抓取设置</summary>
     <div class="advanced-body">
-      <div class="hint" style="margin:0 0 10px">直连优先，遇验证自动开抓取窗口。</div>
+      <div class="hint" style="margin:0 0 10px">直连优先，遇验证由你正常浏览器里的扩展取回页面。</div>
       <label class="opt-row"><input type="checkbox" id="setOnline" ${s.onlineMetadata ? 'checked' : ''}>默认启用在线元数据</label>
       <div class="form-row"><label>站点地址</label><input type="text" id="setBase" value="${esc(s.metadataBaseUrl || 'https://18comic.vip')}"></div>
       <div class="form-row" style="margin:-8px 0 4px"><label>常用地址</label><div class="site-presets">
@@ -126,17 +126,15 @@
         <button class="btn small primary" id="jmSaveBtn">保存账号</button>
         <button class="btn small" id="jmTestBtn">测试登录</button>
         <button class="btn small danger" id="jmClearBtn" ${s.jmPassSet ? '' : 'disabled'}>清除账号</button>
-        <span class="hint" id="jmResult" style="margin:0">${s.jmPassSet ? '已配置，抓取以登录态进行' : '可直接在抓取窗口登录'}</span></div>
+        <span class="hint" id="jmResult" style="margin:0">${s.jmPassSet ? '已配置，抓取以登录态进行' : '可装扩展在正常浏览器登录'}</span></div>
       <div class="hint" style="margin:-6px 0 10px 120px">离开输入框自动保存，登录可选、仅存本机。</div>
       <div class="detail-sep" style="margin:6px 0 14px"></div>
-      <label class="opt-row"><input type="checkbox" id="setBrowserFetch" ${s.browserFetch !== false ? 'checked' : ''}>站点被 Cloudflare 拦住时，自动用软件内抓取窗口</label>
-      <div class="hint" style="margin:0 0 10px">过验证后可复用 Cookie。</div>
+      <label class="opt-row"><input type="checkbox" id="setBrowserFetch" ${s.browserFetch !== false ? 'checked' : ''}>站点被 Cloudflare 拦住时，自动用正常浏览器扩展抓取</label>
+      <div class="hint" style="margin:0 0 10px 120px">浏览器扩展（JMComic-Tag-Skill 插件补充件）：按 <code>extension/</code>（Chrome / Edge）或 <code>extension-firefox/</code>（Firefox）里的使用说明.txt 装一次；软件不启动浏览器、不读 Cookie，登录全在你的正常浏览器里完成。</div>
       <div class="form-row" style="margin:-4px 0 8px"><label>&nbsp;</label>
-        <button class="btn primary small" id="browserOpenBtn">打开抓取窗口</button>
-        <button class="btn small" id="browserCheckBtn">检测状态</button>
+        <button class="btn small" id="browserCheckBtn">检测扩展连接</button>
         <span class="hint" id="browserResult" style="margin:0">未检测</span></div>
       <div class="form-row" style="margin:-4px 0 4px"><label>&nbsp;</label>
-        <button class="lnk" id="browserCloseBtn">关闭抓取窗口</button>
         <span class="hint" id="browserDetail" style="margin:0"></span></div>
     </div>
   </details>

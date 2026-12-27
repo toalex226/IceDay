@@ -1,7 +1,7 @@
 'use strict';
 
 /* IceDay · 流程门禁（零依赖）
- * 把「五步 + 归属评估 + 验证」从口头承诺变成可执行的收工检查。
+ * 把「六步 + 归属评估 + 关联清点 + 验证」从口头承诺变成可执行的收工检查。
  * 用法：
  *   node tools/preflight-guard.js plan  <plan.json>   开工前：校验声明齐全，并快照当前工作树基线
  *   node tools/preflight-guard.js check               收工前：校验声明、范围锁、单一真相、语法与日志
@@ -17,7 +17,9 @@ const PLAN_PATH = path.join(ROOT, '.workbuddy', 'preflight-plan.json');
 const LOG_DIR = path.join(ROOT, '.workbuddy', 'memory');
 
 const OWNER = ['owner', 'candidates', 'notDoing'];
-const FIVE = ['discover', 'inspect', 'propose', 'review', 'decide'];
+const STEPS = ['discover', 'related', 'inspect', 'propose', 'review', 'decide'];
+const STEP_LABEL = '发掘/关联清点/检查/提出想法/审视/决策';
+const RELATED_FIELDS = ['op', 'module', 'file', 'action', 'handling'];
 const REQUIRED = [...OWNER, 'allowedFiles', 'verify'];
 
 function gitStatus() {
@@ -88,12 +90,21 @@ function evaluate({ plan, changes = [], baseline = [], syntax = [], duplicates =
   for (const key of REQUIRED) {
     const v = plan[key];
     const empty = Array.isArray(v) ? v.length === 0 : (v === undefined || v === null || String(v).trim() === '');
-    if (empty) errors.push(`开工声明缺少「${key}」——请先走完五步（发掘/检查/提出想法/审视/决策）并给出唯一归属、不做项与允许文件`);
+    if (empty) errors.push(`开工声明缺少「${key}」——请先走完六步（${STEP_LABEL}）并给出唯一归属、不做项与允许文件`);
   }
-  const five = plan.five || {};
-  for (const key of FIVE) {
-    if (typeof five[key] !== 'string' || five[key].trim() === '')
-      errors.push(`五步审视缺少「${key}」——五步（发掘/检查/想法/审视/决策）必须走完`);
+  // 第 2 步「关联清点」必须落成结构化清单，防止只写一句「已检查」或只列正在改的那一个入口
+  const six = plan.six || {};
+  for (const key of STEPS) {
+    if (typeof six[key] !== 'string' || six[key].trim() === '')
+      errors.push(`六步审视缺少「${key}」——六步（${STEP_LABEL}）必须走完，其中 related 需写清关联模块与相关操作清点`);
+  }
+  if (!Array.isArray(plan.relatedOps) || plan.relatedOps.length === 0) {
+    errors.push('关联清点缺少「relatedOps」——必须逐条罗列所有相关操作（op/module/file/action/handling）');
+  } else {
+    plan.relatedOps.forEach((item, i) => {
+      const miss = RELATED_FIELDS.filter(k => !item || typeof item[k] !== 'string' || item[k].trim() === '');
+      if (miss.length) errors.push(`relatedOps 第 ${i + 1} 条缺少「${miss.join('/')}」——每条相关操作必须写清操作/入口、所属模块、文件:位置、动作与处理`);
+    });
   }
   if (!Array.isArray(plan.allowedFiles) || plan.allowedFiles.length === 0)
     errors.push('allowedFiles 不能为空——必须先定唯一归属模块与允许改动的文件');
@@ -112,8 +123,8 @@ function evaluate({ plan, changes = [], baseline = [], syntax = [], duplicates =
   if (plan.dataTouched && !plan.backup)
     errors.push('涉及真实 data/ 改动却未声明备份路径——先备份再动手');
   if (mode === 'check') {
-    if (!/五步/.test(logText))
-      errors.push('当天开发日志缺少「五步」记录——边做边记，收工前补齐');
+    if (!/六步/.test(logText))
+      errors.push('当天开发日志缺少「六步」记录——边做边记，收工前补齐');
     if (delta.length && !/验证/.test(logText))
       errors.push('当天开发日志缺少「验证」记录——改完必须验证并落盘');
   } else if (mode === 'prove' && plan.expectLog && !/验证/.test(logText)) {
@@ -147,16 +158,17 @@ function doCheck() {
   // 把未追踪文件的哈希变化落回声明，供下次 check 作为新基线
   plan.baselineHashes = plan.currentHashes;
   if (!r.ok) { console.error('流程门禁未通过：\n- ' + r.errors.join('\n- ')); process.exit(1); }
-  console.log(`流程门禁通过：五步/归属齐全，本轮改动 ${r.delta.length} 个文件均在声明范围内，语法与日志已核对。`);
+  console.log(`流程门禁通过：六步/归属/关联清点齐全，本轮改动 ${r.delta.length} 个文件均在声明范围内，语法与日志已核对。`);
 }
 
-/* 真实历史错误回放：每例都取自 2026-12-23 日志中的实际纠偏，断言 evaluate() 必然拒绝。 */
+/* 真实历史错误回放：每例都取自 2026-12-23 / 12-26 日志中的实际纠偏，断言 evaluate() 必然拒绝。 */
 function doProve() {
   const basePlan = {
     task: '回放基线', want: '改搜索栏叉号对齐', how: '只改一条 CSS 规则', steps: ['评估', '改', '验证'],
     owner: 'public/styles.css', candidates: ['public/styles.css', 'public/js/search.js'],
     notDoing: ['不改搜索框宽度', '不新增 UI 要素'],
-    five: { discover: 'd', inspect: 'i', propose: 'p', review: 'r', decide: 'c' },
+    six: { discover: 'd', related: 'r', inspect: 'i', propose: 'p', review: 'v', decide: 'c' },
+    relatedOps: [{ op: '改搜索栏叉号', module: 'styles', file: 'public/styles.css .sh-item-del', action: '改样式', handling: '一起改' }],
     allowedFiles: [], verify: ['CSS 花括号平衡'], baseline: []
   };
   const cases = [
@@ -179,14 +191,29 @@ function doProve() {
       expect: '范围越界'
     },
     {
-      name: '12:13 跳过五步直接动手（声明缺失）',
-      plan: { ...basePlan, five: { ...basePlan.five, review: '' } },
-      changes: [], expect: '五步审视缺少'
+      name: '12:13 跳过六步审视直接动手（声明缺失）',
+      plan: { ...basePlan, six: { ...basePlan.six, review: '' } },
+      changes: [], expect: '六步审视缺少'
+    },
+    {
+      name: '12-26 只改单个入口、未做关联清点（related 缺失）',
+      plan: { ...basePlan, six: { ...basePlan.six, related: '' } },
+      changes: [], expect: '六步审视缺少「related」'
+    },
+    {
+      name: '12-26 关联清点只写「已检查」、未罗列相关操作（relatedOps 为空）',
+      plan: { ...basePlan, relatedOps: [] },
+      changes: [], expect: '关联清点缺少「relatedOps」'
+    },
+    {
+      name: '12-26 相关操作清单缺处理方式（relatedOps 字段不全）',
+      plan: { ...basePlan, relatedOps: [{ op: '批量抓取', module: 'batch.js', file: 'plugins/JMComic-Tag-Skill/batch.js', action: '读写 tags' }] },
+      changes: [], expect: 'relatedOps 第 1 条缺少「handling」'
     },
     {
       name: '12:15 只做语法检查、未验证真实交互路径（验证缺失）',
       plan: { ...basePlan, allowedFiles: ['desktop/main.js'] },
-      changes: ['desktop/main.js'], mode: 'check', logText: '### 12:15 五步', expect: '缺少「验证」记录'
+      changes: ['desktop/main.js'], mode: 'check', logText: '### 12:15 六步', expect: '缺少「验证」记录'
     },
     {
       name: 'C4 新增散落 ignoredKey 实现（单一真相被破坏）',
@@ -201,7 +228,7 @@ function doProve() {
   ];
   let pass = 0;
   for (const c of cases) {
-    const r = evaluate({ ...c, logText: c.logText || '### 回放 五步 验证' });
+    const r = evaluate({ ...c, logText: c.logText || '### 回放 六步 验证' });
     const hit = !r.ok && r.errors.some(e => e.includes(c.expect));
     console.log(`${hit ? 'PASS' : 'FAIL'}  ${c.name}${hit ? '' : '  => ' + JSON.stringify(r.errors)}`);
     if (hit) pass++;

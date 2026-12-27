@@ -126,7 +126,7 @@ const DEFAULT = () => ({
     hotkeyImportMeta: 'Ctrl+Shift+KeyV', hotkeyFetchMeta: 'Ctrl+Shift+KeyF',
     hotkeyHarmonyToggle: 'Ctrl+Shift+KeyH', hotkeyScreenLock: 'Ctrl+Shift+KeyL',
     hotkeyFullscreen: 'F11', hotkeyBack: 'Alt+ArrowLeft',
-    // 抓取相关开关：browserFetch=直连被反爬拦住时借抓取窗口。
+    // 抓取相关开关：browserFetch=直连被反爬拦住时借正常浏览器扩展抓取。
     // 禁漫账号：填了就以登录态抓取（登录后能看到未登录隐藏的标签/人物/原作），
     // 密码只留在本地 library.json，不下发前端（见 api.js 的 publicSettings）。
     browserFetch: true, jmUser: '', jmPass: '',
