@@ -1,5 +1,6 @@
 /* IceDay 后端共享子模块 · search-query.js
- * 搜索查询唯一权威：简单搜索（全文词 AND，支持 -词 排除）与复杂搜索（/标签 + 本地标题文本，支持 - 排除）。
+ * 搜索查询唯一权威：简单搜索（全文词 AND，支持 -词 排除；禁漫号字段只做 1:1 精确匹配、不参与包含）
+ * 与复杂搜索（/标签 + 本地标题文本，支持 - 排除）。
  * 纯本地解析与匹配，不联网、不读写 data；store 由调用方显式传入，避免与 api-shared 循环依赖。
  */
 'use strict';
@@ -18,14 +19,85 @@ function normSearch(v) {
 }
 
 /** 搜索原文归一化是长库查询的主要 CPU 开销：同一部作品只在数据版本变化后重算。
- *  hay 供简单搜索（全字段），title 供复杂搜索的无 / 文本段（仅本地文件夹标题名）。 */
-let index = { rev: -1, hay: new Map(), title: new Map() };
-function resetIndex() { index = { rev: -1, hay: new Map(), title: new Map() }; }
+ *  hay 供简单搜索（全字段），title 供复杂搜索的无 / 文本段（仅本地文件夹标题名），
+ *  codes 供纯数字禁漫号词的 1:1 精确匹配。 */
+let index = { rev: -1, hay: new Map(), title: new Map(), codes: new Map() };
+function resetIndex() { index = { rev: -1, hay: new Map(), title: new Map(), codes: new Map() }; }
+function ensureIndex(rev) {
+  if (index.rev !== rev) index = { rev, hay: new Map(), title: new Map(), codes: new Map() };
+  return index;
+}
+
+/** 禁漫号词判定与 1:1 比较键：纯数字（可带 JM 前缀）的词按禁漫号查询处理，
+ *  只与 code 精确相等比较，不做子串包含/模糊匹配；键只去首尾空白、JM 前缀与前导零。 */
+function isCodeTerm(w) {
+  return /^(?:jm)?\d+$/i.test(String(w ?? '').trim());
+}
+function codeKey(v) {
+  return String(v ?? '').trim().replace(/^JM/i, '').replace(/^0+(?=\d)/, '');
+}
+
+const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** 本地文件夹名约定为「标题_禁漫号」或「标题_第N話_禁漫号」：进入包含匹配前必须剥掉末尾禁漫号，
+ *  否则搜「2」会因 `_1490202` 这类后缀命中；标题本身含的数字保留。 */
+function folderTitleText(c) {
+  const raw = String((c && c.folderName) || '');
+  if (!raw) return '';
+  const cands = [...new Set([String((c && c.code) || '').trim(), codeKey(c && c.code)].filter(Boolean))];
+  // 无 code 字段的历史记录：按命名约定兜底识别末尾 5~9 位禁漫号（与 scanner 解析口径一致）
+  if (!cands.length) {
+    const m = /(?:[_\-]|^)(?:JM)?(\d{5,9})\s*$/i.exec(raw);
+    if (m) cands.push(m[1]);
+  }
+  for (const code of cands) {
+    const re = new RegExp('(?:[_\\-\\s]*第\\s*\\d+\\s*[話话章回卷])?[\\s_\\-]*' + escRe(code) + '\\s*$', 'i');
+    if (re.test(raw)) return raw.replace(re, '').trim();
+  }
+  return raw;
+}
+
+/** 作品（含合集成员）的禁漫号精确键集合：普通作品取自身 code；合集壳没有 code，
+ *  取成员的 code（成员不单独显示，搜成员禁漫号要能找到所属合集）。只用于 1:1 精确比较。 */
+function codeKeysOf(c, store, rev) {
+  const idx = ensureIndex(rev);
+  const cacheKey = c.id || c;
+  if (idx.codes.has(cacheKey)) return idx.codes.get(cacheKey);
+  const keys = new Set();
+  const own = codeKey(c.code);
+  if (own) keys.add(own);
+  if (c.isBundle && Array.isArray(c.bundleIds) && store && typeof store.comic === 'function') {
+    for (const id of c.bundleIds) {
+      const m = store.comic(id);
+      const k = m && codeKey(m.code);
+      if (k) keys.add(k);
+    }
+  }
+  idx.codes.set(cacheKey, keys);
+  return keys;
+}
+
+/** 合集的可检索文本：成员只在合集详情里单独列出，但搜成员的分册标题、简介时
+ *  应能找到所属合集（合集壳本身没有 code / folderName）。
+ *  只并入标题等文本，不并入禁漫号（成员 code 由 codeKeysOf 做 1:1 精确匹配）；
+ *  成员的 tags/authors 等元数据仍由 store.withBundleTags 统一派生，避免绕过别名与无效标签库口径。
+ *  store 缺省或成员缺失时安全跳过。 */
+function bundleMemberTexts(c, store, titleOnly = false) {
+  if (!c || !c.isBundle || !Array.isArray(c.bundleIds) || !store || typeof store.comic !== 'function') return [];
+  const out = [];
+  for (const id of c.bundleIds) {
+    const m = store.comic(id);
+    if (!m) continue;
+    const b = splitBilingualTitle(m.title);
+    out.push(b.title, b.altTitle, m.altTitle, folderTitleText(m));
+    if (!titleOnly) out.push(m.description, m.uploader);
+  }
+  return out;
+}
 
 function searchHay(c, store, rev) {
-  if (index.rev !== rev) index = { rev, hay: new Map(), title: new Map() };
+  const idx = ensureIndex(rev);
   const cacheKey = c.id || c; // 正常记录用 id；测试/临时对象没有 id 时按对象身份区分
-  if (index.hay.has(cacheKey)) return index.hay.get(cacheKey);
+  if (idx.hay.has(cacheKey)) return idx.hay.get(cacheKey);
   // 双语标题：中文主名和日文原名分别进检索池，两个名字都能搜到；
   // 用空格隔开而不是整串归一，避免归一化去掉竖线后产生跨段误命中。
   const bilingual = splitBilingualTitle(c.title);
@@ -43,20 +115,22 @@ function searchHay(c, store, rev) {
     }
   }
   const hay = normSearch([bilingual.title, bilingual.altTitle, c.altTitle,
-    c.folderName, c.code, c.description, c.uploader, ...meta].join(' '));
-  index.hay.set(cacheKey, hay);
+    folderTitleText(c), c.description, c.uploader, ...meta, ...bundleMemberTexts(c, store)].join(' '));
+  idx.hay.set(cacheKey, hay);
   return hay;
 }
 
-/** 复杂搜索文本段专用检索池：只含本地文件夹标题名（解析后 title、双语 altTitle、原始 folderName），
- *  不含 tags / authors / characters / works / code / description / uploader。 */
-function titleHay(c, rev) {
-  if (index.rev !== rev) index = { rev, hay: new Map(), title: new Map() };
+/** 复杂搜索文本段专用检索池：只含本地文件夹标题名（解析后 title、双语 altTitle、剥离禁漫号后的 folderName），
+ *  不含 tags / authors / characters / works / code / description / uploader；
+ *  合集额外并入成员的标题文本，便于按分册标题搜到合集。 */
+function titleHay(c, rev, store = null) {
+  const idx = ensureIndex(rev);
   const cacheKey = c.id || c;
-  if (index.title.has(cacheKey)) return index.title.get(cacheKey);
+  if (idx.title.has(cacheKey)) return idx.title.get(cacheKey);
   const bilingual = splitBilingualTitle(c.title);
-  const hay = normSearch([bilingual.title, bilingual.altTitle, c.altTitle, c.folderName].join(' '));
-  index.title.set(cacheKey, hay);
+  const hay = normSearch([bilingual.title, bilingual.altTitle, c.altTitle, folderTitleText(c),
+    ...bundleMemberTexts(c, store, true)].join(' '));
+  idx.title.set(cacheKey, hay);
   return hay;
 }
 
@@ -83,8 +157,12 @@ function queryTerms(q) {
   return parseSimpleQuery(q).include;
 }
 
-/** 简单搜索：全字段多词 AND，并支持 -词 排除（词首 '-' 的词不得出现在全字段 hay 中）。
- *  q 可以是原始字符串，也可以是 parseSearchQuery 返回的 simple 解析结果；terms 可复用于 include。 */
+/** 简单搜索：全字段多词 AND，并支持 -词 排除（词首 '-' 的词不得命中）。
+ *  命中条件 = 禁漫号 1:1 精确相等（纯数字/可带 JM 前缀的词，合集含成员 code）
+ *  或 其余字段（标题/标签/作者/简介/去号后的文件夹标题等）包含该词；
+ *  禁漫号本身不参与包含匹配：搜「2」会命中名字含 2 的作品与 code 恰好为 2 的作品，
+ *  但不会仅因 code 为 12/20/1490202 而命中。q 可以是原始字符串，也可以是
+ *  parseSearchQuery 返回的 simple 解析结果；terms 可复用于 include。 */
 function matchSimple(c, q, terms = null, store = null, rev = 0) {
   if (!q) return true;
   let parsed;
@@ -96,9 +174,11 @@ function matchSimple(c, q, terms = null, store = null, rev = 0) {
   if (parsed && parsed.mode === 'complex') parsed = parseSimpleQuery(parsed.q);
   const include = Array.isArray(terms) ? terms : (parsed.include || []);
   const exclude = parsed.exclude || [];
-  const hay = searchHay(c, store, rev);
-  if (!include.every(w => hay.includes(w))) return false;
-  return exclude.every(w => !hay.includes(w));
+  const needCodes = include.some(isCodeTerm) || exclude.some(isCodeTerm);
+  const codes = needCodes ? codeKeysOf(c, store, rev) : null;
+  const hit = w => ((isCodeTerm(w) && codes.has(codeKey(w))) || searchHay(c, store, rev).includes(w));
+  if (!include.every(hit)) return false;
+  return exclude.every(w => !hit(w));
 }
 
 /** 搜索查询解析唯一入口。
@@ -150,7 +230,7 @@ function parseSearchQuery(q) {
 /** 复杂搜索：所有子句都要命中；neg 子句要求「不命中」（标签按 canonicalKey 含别名与合集继承标签，
  *  文本只在 titleHay 里按全部 terms 命中判定，排除文本时也只按本地标题排除、不扫元数据）。 */
 function matchComplex(c, parsed, store, rev) {
-  const title = titleHay(c, rev);
+  const title = titleHay(c, rev, store);
   let tagKeys = null;
   const getTagKeys = () => {
     if (tagKeys !== null) return tagKeys;

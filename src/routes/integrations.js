@@ -38,6 +38,38 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
     const r = await testJmLogin(settings);
     return sendJson(res, 200, r);
   }
+  // 扩展选择引导页（给默认浏览器打开的 /extension-guide.html 用）：
+  // 是本机设置页的普通接口，不是扩展回传接口，因此放在下面 /api/extension/* 令牌校验之前。
+  if (p === '/api/extension/guide' && method === 'GET') {
+    const fs = require('fs'), path = require('path');
+    const root = path.join(__dirname, '..', '..');
+    const dirs = {
+      chrome: path.join(root, 'extension'),
+      firefox: path.join(root, 'extension-firefox')
+    };
+    const st = require('../extension-bridge').status();
+    return sendJson(res, 200, {
+      online: !!st.online, loggedIn: !!st.loggedIn, port: st.port || 17820,
+      dirs, exists: { chrome: fs.existsSync(dirs.chrome), firefox: fs.existsSync(dirs.firefox) }
+    });
+  }
+  // 只按 chrome / firefox 白名单打开两套扩展目录，不接受任意路径。
+  if (p === '/api/extension/open-dir' && method === 'POST') {
+    const fs = require('fs'), path = require('path');
+    const kind = String((body && body.kind) || '');
+    if (kind !== 'chrome' && kind !== 'firefox') return sendJson(res, 400, { error: '只支持 chrome / firefox' });
+    const dir = path.join(__dirname, '..', '..', kind === 'chrome' ? 'extension' : 'extension-firefox');
+    if (!fs.existsSync(dir)) return sendJson(res, 404, { error: '扩展目录不存在：' + dir });
+    try {
+      const el = require('electron');
+      if (!el.shell || !el.shell.openPath) return sendJson(res, 200, { ok: false, path: dir, error: '仅桌面客户端可打开文件夹，请手动打开该目录' });
+      await el.shell.openPath(dir);
+      return sendJson(res, 200, { ok: true, path: dir });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, path: dir, error: '打开文件夹失败：' + (e.message || '') });
+    }
+  }
+
   // 浏览器扩展桥接：软件不启动浏览器、不碰 Cookie，由用户正常 Chrome 里的扩展回传 HTML 与登录态。
   // server.js 已限定这些路径只能来自 chrome-extension:// 源；这里再校验一次性令牌。
   if (p.startsWith('/api/extension/')) {

@@ -12,6 +12,7 @@
  *  - 用户手动改过合集名时保留自定义名字，不强制改回文件夹名。
  */
 
+const fs = require('fs');
 const { nowISO, idFrom } = require('./util');
 const { clearFailedFlag } = require('./failed');
 const { attachByIds, detachByIds } = require('./bundles');
@@ -153,9 +154,16 @@ function syncAutoBundles(store, descriptors) {
     }
     if (bundle.autoBundleSource !== key) { bundle.autoBundleSource = key; touched = true; }
     const first = store.comic(nextIds[0]);
-    const cover = first?.cover || '';
+    // 手动固定的合集封面（阅读页「设为合集封面」）：来源分册仍在且文件有效时保留，不按第一话覆盖；
+    // 来源分册被移出/删除或文件失效时清标记，退回第一话封面。
+    const pinOk = bundle.coverPinnedBy && nextIds.includes(bundle.coverPinnedBy)
+      && bundle.cover && fs.existsSync(bundle.cover);
+    if (!pinOk) {
+      if (bundle.coverPinnedBy) { delete bundle.coverPinnedBy; touched = true; }
+      const cover = first?.cover || '';
+      if (bundle.cover !== cover) { bundle.cover = cover; touched = true; }
+    }
     const pageCount = nextIds.reduce((n, id) => n + (Number(store.comic(id)?.pageCount) || 0), 0);
-    if (bundle.cover !== cover) { bundle.cover = cover; touched = true; }
     if (Number(bundle.pageCount) !== pageCount) { bundle.pageCount = pageCount; touched = true; }
     const beforeMeta = JSON.stringify(['tags', 'authors', 'characters', 'works'].map(k => bundle[k] || []));
     snapshotBundleMeta(store, bundle);

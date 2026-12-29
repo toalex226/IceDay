@@ -6,6 +6,7 @@
 
 const {
   HABIT_IDS,
+  bundleCoverSources,
   bundleMembers,
   bundleReadingProgress,
   collectPages,
@@ -137,9 +138,42 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       return sendJson(res, 200, { ok: true, members: members.length, changed, comic: publicComic(c, true) });
     }
     if (what === 'cover') {
-      // 阅读器右键「设为作品封面」：把指定页设为封面，仍走同一个封面接口（不另开入口）。
+      // 阅读器右键「设为作品封面 / 设为合集封面」：仍走同一个封面接口（不另开入口）。
       if ('page' in body) {
-        if (c.isBundle) return sendJson(res, 400, { error: '合集没有自己的页面，不能设置封面' });
+        // 合集：从分册阅读页把这一页固定为合集封面（堆叠首图）；分册自身封面不动。
+        // coverPinnedBy 记录来源分册，之后成员改封面/扫描/编辑合集时都不会把固定封面覆盖回第一话。
+        if (c.isBundle) {
+          if (c.lost) return sendJson(res, 400, { error: '失联作品无法更换封面' });
+          const memberId = String(body.memberId || '').trim();
+          if (!memberId) return sendJson(res, 400, { error: '合集封面需要指定来源分册' });
+          if (!Array.isArray(c.bundleIds) || !c.bundleIds.includes(memberId)) {
+            return sendJson(res, 400, { error: '该分册不属于这个合集' });
+          }
+          const m = store.comic(memberId);
+          if (!m || m.isBundle) return sendJson(res, 400, { error: '来源分册不存在' });
+          if (m.lost) return sendJson(res, 400, { error: '失联作品无法更换封面' });
+          const page = Number(body.page);
+          if (!Number.isInteger(page) || page < 0) return sendJson(res, 400, { error: '页码无效' });
+          const { pages } = collectPages(m.path);
+          if (!pages.length) return sendJson(res, 400, { error: '作品目录里没有找到图片，无法设置封面' });
+          if (page >= pages.length) return sendJson(res, 400, { error: `页码超出范围（共 ${pages.length} 页）` });
+          const file = pages[page];
+          if (!file || !isImage(file) || !isAllowed(file) || !fs.existsSync(file)) {
+            return sendJson(res, 400, { error: '这一页的图片文件不存在或不可用' });
+          }
+          const same = c.coverPinnedBy === memberId && !!c.cover && path.resolve(c.cover) === path.resolve(file);
+          if (same) return sendJson(res, 200, { ok: true, unchanged: true, comic: publicComic(c) });
+          c.cover = file;
+          c.coverPinnedBy = memberId;
+          // 旧的旋转/镜像/宽度是相对旧封面调的，换新页后一律回到默认。
+          c.coverRotate = 0;
+          delete c.coverMirror;
+          delete c.coverW;
+          c.coverUpdatedAt = nowISO();
+          try { const fp = thumbPath(c.id); if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch (_) {}
+          store.upsertComic(c);
+          return sendJson(res, 200, { ok: true, page, comic: publicComic(c) });
+        }
         if (c.lost) return sendJson(res, 400, { error: '失联作品无法更换封面' });
         const page = Number(body.page);
         if (!Number.isInteger(page) || page < 0) return sendJson(res, 400, { error: '页码无效' });

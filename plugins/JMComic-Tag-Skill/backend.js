@@ -9,6 +9,7 @@ const batch = require('./batch');
 const { restoreFailed } = require('../../src/failed');
 const {
   applyFetched,
+  canAdoptFetchedCode,
   fetchOnline,
   nowISO,
   publicComic,
@@ -34,6 +35,10 @@ async function handleSingle(req, res, u, body, attachLink) {
     return true;
   }
   if (!remote) { sendJson(res, 400, { error: '抓取失败：未解析到作品信息' }); return true; }
+  if (!canAdoptFetchedCode(c, remote)) {
+    sendJson(res, 400, { error: `抓取结果指向禁漫号 ${remote.code}，但书库里已有另一部作品使用该编号；为避免覆盖作品名与编号，本次未写入` });
+    return true;
+  }
 
   let codeNote = '', authNote = '', renameNote = '', renamedFolder = false;
   // 明确点击抓取时，用网站的分类标签/作者/人物覆盖旧的文件夹伪标签。

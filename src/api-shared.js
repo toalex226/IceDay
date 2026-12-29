@@ -373,6 +373,20 @@ function applyFetched(comic, meta, source, options = { replaceLists: true }) {
 }
 
 /**
+ * 抓取结果里的站点编号能否采纳（写回编号的唯一守卫）：
+ * 目标编号已被书库另一部在册作品占用时拒绝改写，防止分集/合集页把编号覆盖成别人的号，
+ * 导致两条记录撞号、作品名一起被改坏。单部抓取、批量重抓、压缩包导入写回前统一调用。
+ */
+function canAdoptFetchedCode(comic, remote) {
+  const next = String((remote && remote.code) || '').trim();
+  if (!next) return true;
+  const cur = String((comic && comic.code) || '').trim();
+  if (next === cur) return true;
+  const selfId = comic && comic.id;
+  return !(store.data.comics || []).some(x => x && x.id !== selfId && !x.lost && String(x.code || '').trim() === next);
+}
+
+/**
  * 展示用作品名：只留作品名本身，不把「_禁漫号」带进界面。
  * 抓取结果里站点标题常是「[汉化组] (Cxx) [社团 (作者)] 作品名 (原作)【中国翻訳】」格式：
  * 传入抓取到的作者名后，按作者段/作品名段区分（见 scanner.pickTitleFromName），
@@ -445,6 +459,7 @@ function renameComicFolderToTitle(c, originalTitle, chapterMarker) {
   if (!fs.existsSync(c.path) || !fs.statSync(c.path).isDirectory()) return false;
   const dest = uniqueDest(path.join(path.dirname(c.path), name));
   if (dest === c.path) return false;
+  const oldDir = c.path;
   const oldCover = c.cover || '';
   try {
     moveFolderSync(c.path, dest);
@@ -452,10 +467,18 @@ function renameComicFolderToTitle(c, originalTitle, chapterMarker) {
     c.path = dest; c.folderPath = dest; c.folderName = path.basename(dest);
     // folderRoot 不变（同一父目录），id 不变（引用稳定性）。
     if (pages.length) { c.cover = pages[0]; c.pageCount = pages.length; c.chapters = chapters; }
-    // 合集封面沿用第一话：成员目录改名后旧封面路径会失效，同步刷新相关合集记录的封面。
+    // 合集封面：未固定时沿用第一话；手动固定的合集封面若来自这个分册，先把固定页路径跟到新目录，
+    // 再刷新相关合集封面（路径失效时 refreshBundleCover 会清标记回退第一话）。
     for (const b of (store.data.comics || [])) {
       if (!b || !b.isBundle || !Array.isArray(b.bundleIds)) continue;
-      if (b.bundleIds[0] === c.id || (oldCover && b.cover === oldCover)) refreshBundleCover(b);
+      if (b.coverPinnedBy === c.id && b.cover) {
+        const rel = path.relative(oldDir, b.cover);
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+          const nextCover = path.join(dest, rel);
+          if (fs.existsSync(nextCover)) b.cover = nextCover;
+        }
+      }
+      if (b.bundleIds[0] === c.id || b.coverPinnedBy === c.id || (oldCover && b.cover === oldCover)) refreshBundleCover(b);
     }
     c.renamedFrom = cur;
     // 改名只换目录名/路径，不改变「这份重复已经被用户处理过」的结论：不清理 duplicateHandled。
@@ -619,6 +642,11 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
       comic = comicFromEntry(entry);
     }
     if (remote) {
+      // 站点把编号指到书库里已有作品占用中的号：保留压缩包解析出的原号，避免撞号覆盖。
+      if (!canAdoptFetchedCode(comic, remote)) {
+        remote = { ...remote, code: a.code };
+        delete remote.redirectedFrom;
+      }
       const initialTitle = comic.title;
       applyFetched(comic, remote, 'online', { replaceLists: true });
       // 严格命名：只有解析出可信作品名才写回显示标题；拿不准就保留解压时的原名（宁可少命名，不要错命名）。
@@ -922,21 +950,36 @@ function publicComic(c, withPages = false) {
   // 只是一段字符串，不额外请求/解码；失效/越界文件留空让前端回退缩略图。
   o.coverFullUrl = (!c.lost && c.cover && isImage(c.cover) && isAllowed(c.cover) && coverVer) ? fileUrl(c.cover) + '&v=' + coverVer : '';
   if (withPages) o.pageUrls = c.lost ? [] : (collectPages(c.path).pages || []).map(fileUrl);
-  // 合集：把成员封面一起回给前端做堆叠效果（第一话在最前，后面逐张露出边缘）。
-  // 只在成员有效时取前 5 张，避免 20 部合集每次列表都生成几十个缩略图 URL。
+  // 合集：把成员封面一起回给前端做堆叠效果（首图在最前，后面逐张露出边缘）。
+  // 手动固定的合集封面（阅读页「设为合集封面」）优先做首图；其余成员补足并跳过来源分册。
   if (c.isBundle && Array.isArray(c.bundleIds)) {
-    o.bundleCovers = c.bundleIds.slice(0, 5).map(id => {
-      const m = store.comic(id);
-      // 成员第一页被删/替换后，先按目录现状把它的封面纠正到新第一页，
-      // 否则这里拿到的还是旧封面（旧指纹）或已删文件，堆叠图不刷新。
-      if (m && !m.lost) healMemberCover(m);
-      // 成员所有页面都删光时封面已无实体文件：跳过它，别回一个必然 404 的地址。
-      const usable = m && !m.lost && m.cover && fs.existsSync(m.cover) && isImage(m.cover) && isAllowed(m.cover);
-      return usable ? coverUrlOf(id, m.cover) : '';
-    }).filter(Boolean);
+    o.bundleCovers = bundleCoverSources(c).map(s => coverUrlOf(s.id, s.file));
     o.bundleCount = c.bundleIds.length;
   }
   return o;
+}
+
+/** 合集堆叠封面的来源列表（最多 5 张，返回 [{ id, file }]，id 为 /thumb 查询用的作品 id）：
+ *  - 未手动固定：沿用第一话起的前 5 个成员封面（既有行为）；
+ *  - 手动固定（bundle.coverPinnedBy 记录来源分册）：固定页用合集自身 id 做首图，
+ *    其余成员按顺序补足并跳过来源分册，避免同一分册在堆叠里出现两次。 */
+function bundleCoverSources(b) {
+  if (!b || !b.isBundle || !Array.isArray(b.bundleIds)) return [];
+  const out = [];
+  const pinnedId = b.coverPinnedBy && b.bundleIds.includes(b.coverPinnedBy) ? b.coverPinnedBy : '';
+  const pinnedOk = pinnedId && b.cover && fs.existsSync(b.cover) && isImage(b.cover) && isAllowed(b.cover);
+  if (pinnedOk) out.push({ id: b.id, file: b.cover });
+  const ids = pinnedOk ? b.bundleIds.filter(id => id !== pinnedId).slice(0, 4) : b.bundleIds.slice(0, 5);
+  for (const id of ids) {
+    const m = store.comic(id);
+    // 成员第一页被删/替换后，先按目录现状把它的封面纠正到新第一页，
+    // 否则这里拿到的还是旧封面（旧指纹）或已删文件，堆叠图不刷新。
+    if (m && !m.lost) healMemberCover(m);
+    // 成员所有页面都删光时封面已无实体文件：跳过它，别回一个必然 404 的地址。
+    const usable = m && !m.lost && m.cover && fs.existsSync(m.cover) && isImage(m.cover) && isAllowed(m.cover);
+    if (usable) out.push({ id, file: m.cover });
+  }
+  return out;
 }
 
 /* ---------------- 合集（用户手动把多部作品整合成一部） ----------------
@@ -959,7 +1002,8 @@ function bundleMembers(bundle) {
   return bundle.bundleIds.map(id => store.comic(id)).filter(Boolean);
 }
 /** 合集上次阅读位置：从各分册已有的 progress / lastRead 派生（不单存字段，避免成员重排/移出后失真）。
- *  取最近读过的一册（progress > 0 或 lastRead 有值，按 lastRead 最新、同时间取顺序靠后）；无则 null。 */
+ *  仅 progress > 0 才算真正读过（打开详情或阅读器停在第 1 页只写 lastRead/progress=0，不算已读）；
+ *  多册已读时按 lastRead 最新、同时间取顺序靠后；无已读分册则 null。 */
 function bundleReadingProgress(bundle) {
   const members = bundleMembers(bundle);
   let best = null;
@@ -968,7 +1012,7 @@ function bundleReadingProgress(bundle) {
     if (!m || m.lost) continue;
     const page = Math.max(0, Number(m.progress) || 0);
     const lastRead = m.lastRead ? String(m.lastRead) : '';
-    if (page <= 0 && !lastRead) continue;
+    if (page <= 0) continue;
     const t = Date.parse(lastRead) || 0;
     if (!best || t > best.t || (t === best.t && i >= best.index)) best = { index: i, t, m, page, lastRead };
   }
@@ -1071,7 +1115,16 @@ function editBundle(bundle, body) {
   bundle.bundleIds = ids;
   bundle.title = title;
   const first = store.comic(ids[0]);
-  bundle.cover = first?.cover || '';
+  // 手动固定的合集封面（阅读页「设为合集封面」）：来源分册仍在合集且文件有效时保留；
+  // 来源分册被移出或文件失效时清掉固定标记，退回第一话封面。
+  const oldBundleCover = bundle.cover;
+  const pinOk = bundle.coverPinnedBy && ids.includes(bundle.coverPinnedBy) && bundle.cover
+    && fs.existsSync(bundle.cover) && isImage(bundle.cover) && isAllowed(bundle.cover);
+  if (!pinOk) {
+    delete bundle.coverPinnedBy;
+    bundle.cover = first?.cover || '';
+  }
+  if (bundle.cover !== oldBundleCover) dropThumb(bundle.id);
   bundle.pageCount = ids.reduce((n, id) => n + (store.comic(id)?.pageCount || 0), 0);
   // 加入合集的成员同样视为已处理（不再被重复检测反复列出）。
   attachByIds(store, ids, bundle.id);
@@ -1456,6 +1509,25 @@ const coverHealAt = new WeakMap();
  */
 function refreshBundleCover(b) {
   if (!b || !b.isBundle || !Array.isArray(b.bundleIds)) return false;
+  // 手动固定的合集封面（阅读页「设为合集封面」）：来源分册仍在合集且图片有效就保留，
+  // 不按第一话覆盖；来源分册被移出/删除或文件失效时清掉固定标记，退回第一话封面。
+  if (b.coverPinnedBy) {
+    const srcId = b.coverPinnedBy;
+    const usable = b.bundleIds.includes(srcId) && b.cover
+      && fs.existsSync(b.cover) && isImage(b.cover) && isAllowed(b.cover);
+    if (usable) return false;
+    delete b.coverPinnedBy;
+    const firstMember = b.bundleIds.length ? store.comic(b.bundleIds[0]) : null;
+    if (firstMember && !firstMember.lost) healMemberCover(firstMember);
+    let fallback = '';
+    for (const id of b.bundleIds) {
+      const m = store.comic(id);
+      if (m && !m.lost && m.cover && fs.existsSync(m.cover)) { fallback = m.cover; break; }
+    }
+    if (fallback !== b.cover) { b.cover = fallback; dropThumb(b.id); }
+    else b.cover = fallback;
+    return true;
+  }
   const first = b.bundleIds.length ? store.comic(b.bundleIds[0]) : null;
   if (first && !first.lost) healMemberCover(first);
   let cover = '';
@@ -1631,7 +1703,9 @@ module.exports = {
   bootstrapPayload,
   browseFolders,
   bundleMembers,
+  bundleCoverSources,
   bundleReadingProgress,
+  canAdoptFetchedCode,
   HISTORY_PAGE_SIZE,
   clampHistoryLimit,
   clampHistoryPages,

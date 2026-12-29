@@ -810,8 +810,20 @@ class Store {
   addReadStats(seconds, pages) {
     const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
     const rs = this.data.readStats || (this.data.readStats = { seconds: 0, pages: 0 });
-    rs.seconds = (Number.isFinite(rs.seconds) && rs.seconds > 0 ? rs.seconds : 0) + Math.min(num(seconds), 86400);
-    rs.pages = (Number.isFinite(rs.pages) && rs.pages > 0 ? rs.pages : 0) + Math.min(num(pages), 100000);
+    const addSec = Math.min(num(seconds), 86400);
+    const addPages = Math.min(num(pages), 100000);
+    rs.seconds = (Number.isFinite(rs.seconds) && rs.seconds > 0 ? rs.seconds : 0) + addSec;
+    rs.pages = (Number.isFinite(rs.pages) && rs.pages > 0 ? rs.pages : 0) + addPages;
+    // 年度报告按自然年统计：daily 按本地日期累加，从本次生效起记录；
+    // 历史累计的 seconds/pages 无法回溯拆分到具体某一天，报告里另作「累计至今」参考。
+    if (addSec > 0 || addPages > 0) {
+      const daily = rs.daily && typeof rs.daily === 'object' && !Array.isArray(rs.daily) ? rs.daily : (rs.daily = {});
+      const d = new Date();
+      const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const slot = daily[day] && typeof daily[day] === 'object' ? daily[day] : (daily[day] = { seconds: 0, pages: 0 });
+      slot.seconds = (Number(slot.seconds) > 0 ? Math.floor(Number(slot.seconds)) : 0) + addSec;
+      slot.pages = (Number(slot.pages) > 0 ? Math.floor(Number(slot.pages)) : 0) + addPages;
+    }
     this.saveSoon();
     return { seconds: rs.seconds, pages: rs.pages };
   }

@@ -54,10 +54,19 @@ function chapterItemHtml(ch, i, digits, isCurrent) {
 function chapterRangeText(from, to, total, digits) {
   return `${String(from + 1).padStart(digits, '0')}–${String(to).padStart(digits, '0')} / ${total}`;
 }
+/* 合集详情「分类标签」折叠：按真实渲染行数（非标签个数）超过 BUNDLE_TAGS_LINES 行时收起，
+ *  点「查看全部」展开。展开态按作品 id 记忆，切换到另一部合集时默认收起。 */
+const BUNDLE_TAGS_LINES = 3;
+let bundleTagsExpanded = false, bundleTagsExpandedFor = '';
+
 function viewDetail() {
   const c = state.detail;
   const cov = coverState(c);
   const isBundle = !!c.isBundle;
+  if (isBundle && bundleTagsExpandedFor !== c.id) {
+    bundleTagsExpanded = false;
+    bundleTagsExpandedFor = c.id;
+  }
   const editing = !!state.detailEditing;
   // 编辑模式草稿：作品名与封面宽度随「完成编辑」保存；标签沿用原 chip，勾选即时删除。
   if (editing && state.detailEditId !== c.id) {
@@ -71,7 +80,8 @@ function viewDetail() {
   const effW = editing ? (Number(draft.width) || 0) : savedW;
   const widthStyle = effW ? `;--cov-w:${Math.min(clampCoverW(effW) || 160, maxCoverWidth())}px` : '';
   const tags = visibleMeta(c.tags, 'tags');
-  // 合集标签是成员并集，可能很多：一律全部铺开、自然换行，不做折叠；普通作品默认铺 2–3 行。
+  // 合集标签是成员并集，可能很多：默认按实际渲染行数折叠到 3 行（见 setupBundleTagsFold）；
+  // 普通作品默认按数量铺 2–3 行（DETAIL_TAGS_SHOWN）。
   const shown = isBundle ? tags : (state.showAllTags ? tags : tags.slice(0, DETAIL_TAGS_SHOWN));
   // 带删除叉的标签：悬停放大后露出 ×，点 × 只从这部作品移除，不影响同标签的其他作品。
   const delChip = (t, kind) => `<span class="chip click" data-searchtag="${esc(t)}" data-kind="${kind}" title="${esc(t)}">${esc(t)}<span class="chip-del" data-deltag="${esc(t)}" data-delkind="${kind}" title="从这部作品删除">×</span></span>`;
@@ -200,11 +210,15 @@ function viewDetail() {
       ${window.IceDayJmTag?.detailFieldHtml ? window.IceDayJmTag.detailFieldHtml(c) : ''}
       <div class="field" data-tagfield="works"><label>原作</label><div class="field-values">${chips(c.works, 'works')}</div></div>
       <div class="field" data-tagfield="characters"><label>登场人物</label><div class="field-values">${chips(c.characters, 'characters')}</div></div>
-      <div class="field" data-tagfield="tags"><label>分类标签</label><div class="field-values">${editing
-        ? chips(c.tags, 'tags')
-        : isBundle ? tags.map(t => bundleChip(t, 'tags')).join('') + '<span class="chip add" data-addfield="tags">+</span>'
-        : shown.map(t => delChip(t, 'tags')).join('') + '<span class="chip add" data-addfield="tags">+</span>'
-          + (tags.length > DETAIL_TAGS_SHOWN ? `<button type="button" class="chip all" id="toggleTags">${state.showAllTags ? '收起' : '显示全部'}</button>` : '')}</div></div>
+      <div class="field" data-tagfield="tags"><label>分类标签</label>${editing
+        ? `<div class="field-values">${chips(c.tags, 'tags')}</div>`
+        : isBundle
+          ? `<div class="bundle-tags-wrap" id="bundleTagsWrap">
+              <div class="field-values bundle-tags" id="bundleTags">${tags.map(t => bundleChip(t, 'tags')).join('')}<span class="chip add" data-addfield="tags">+</span></div>
+              <button type="button" class="chip all bundle-tags-toggle" id="toggleBundleTags" hidden>${bundleTagsExpanded ? '收起' : '查看全部'}</button>
+            </div>`
+          : `<div class="field-values">${shown.map(t => delChip(t, 'tags')).join('')}<span class="chip add" data-addfield="tags">+</span>`
+            + (tags.length > DETAIL_TAGS_SHOWN ? `<button type="button" class="chip all" id="toggleTags">${state.showAllTags ? '收起' : '显示全部'}</button>` : '') + '</div>'}</div>
       <div class="field" data-tagfield="authors"><label>作者</label><div class="field-values">${chips(c.authors, 'authors')}</div></div>
       ${progressBlock}
       <div class="detail-actions">
@@ -386,7 +400,46 @@ function syncDetailInfoWidth() {
   const next = w + 'px';
   if (info.style.getPropertyValue('--actions-w') !== next) info.style.setProperty('--actions-w', next);
 }
+/** 合集详情分类标签按真实行数折叠：量测每个 chip 顶边分行，超过 3 行时
+ *  把第 3 行底边写入 --bundle-tags-h 并加 .collapsed，同时显示「查看全部」按钮。
+ *  折叠只裁剪容器高度，全部 chip 仍在 DOM 保持真实布局，宽度对齐与事件委托不受影响。 */
+function setupBundleTagsFold() {
+  const wrap = document.getElementById('bundleTagsWrap');
+  const box = document.getElementById('bundleTags');
+  const btn = document.getElementById('toggleBundleTags');
+  if (!wrap || !box || !btn) return;
+  const items = [...box.querySelectorAll('.chip')]
+    .map(el => el.getBoundingClientRect())
+    .filter(r => r.width > 0 && r.height > 0)
+    .sort((a, b) => a.top - b.top || a.left - b.left);
+  const rows = [];
+  for (const r of items) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(r.top - last.top) < 6) last.bottom = Math.max(last.bottom, r.bottom);
+    else rows.push({ top: r.top, bottom: r.bottom });
+  }
+  if (rows.length <= BUNDLE_TAGS_LINES) {
+    box.style.removeProperty('--bundle-tags-h');
+    wrap.classList.remove('collapsed');
+    btn.hidden = true;
+    btn.onclick = null;
+    return;
+  }
+  const h = Math.max(1, Math.round(rows[BUNDLE_TAGS_LINES - 1].bottom - box.getBoundingClientRect().top));
+  const next = h + 'px';
+  if (box.style.getPropertyValue('--bundle-tags-h') !== next) box.style.setProperty('--bundle-tags-h', next);
+  wrap.classList.toggle('collapsed', !bundleTagsExpanded);
+  btn.hidden = false;
+  btn.textContent = bundleTagsExpanded ? '收起' : '查看全部';
+  btn.onclick = () => {
+    bundleTagsExpanded = !bundleTagsExpanded;
+    wrap.classList.toggle('collapsed', !bundleTagsExpanded);
+    btn.textContent = bundleTagsExpanded ? '收起' : '查看全部';
+    syncDetailInfoWidth();
+  };
+}
 function setupDetailInfoRow() {
+  setupBundleTagsFold();
   syncDetailInfoWidth();
   syncChapterPanelSize();
   if (detailInfoRowObs) { detailInfoRowObs.disconnect(); detailInfoRowObs = null; }
@@ -403,7 +456,7 @@ function setupDetailInfoRow() {
     let raf = 0;
     window.addEventListener('resize', () => {
       if (raf) return;
-      raf = requestAnimationFrame(() => { raf = 0; syncDetailInfoWidth(); syncChapterPanelSize(); });
+      raf = requestAnimationFrame(() => { raf = 0; setupBundleTagsFold(); syncDetailInfoWidth(); syncChapterPanelSize(); });
     });
   }
 }

@@ -14,7 +14,7 @@ const { writeFailureList, markFailed, restoreFailed, LIST_FILE: FAILED_LIST_FILE
 const api = require('../../src/api');
 const { cancelToken, releaseToken } = require('../../src/cancel');
 const titleNoiseMemory = require('../../src/title-noise-memory');
-const { applyFetched, renameComicFolderForFetched, displayTitleOf } = api.helpers;
+const { applyFetched, canAdoptFetchedCode, renameComicFolderForFetched, displayTitleOf } = api.helpers;
 
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
 const DEL_DIR = path.join(APP_ROOT, 'delete');
@@ -258,6 +258,9 @@ async function runBatchFetch(targets) {
         strict: true, force: true, batch: true, cancelToken: batchFetch.cancelId
       });
       if (!remote) throw new Error('未解析到作品信息');
+      if (!canAdoptFetchedCode(c, remote)) {
+        throw new Error(`抓取结果指向禁漫号 ${remote.code}，但书库里已有另一部作品使用该编号；为避免覆盖作品名与编号，这部未写入`);
+      }
       const wasManual = c.metaSource === 'manual';
       // 全库重抓只改文件夹名与显示标题，不碰其它元数据；待抓取/失败库重抓才写回完整抓取结果。
       if (!renameOnly) {

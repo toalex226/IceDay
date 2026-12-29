@@ -4,7 +4,8 @@
  * Ehentai-Tag 插件后端。
  *
  * 公共 E-Hentai API（gsearch → gdata）免登录获取 title / title_jpn / tags / thumb / filecount，
- * 按三级顺序匹配本地作品：① 英文全名精确 ② 日文全名精确 ③ 候选弹窗人工确认；
+ * 按三级顺序匹配本地作品：① 英文同名 ② 日文同名 ③ 候选弹窗人工确认；
+ * 同名判定 = 原串或 cleanTitle 核心作品名归一后完全相等（严格 1:1，不做包含/模糊），
  * 三级都必须通过页数一致校验（filecount 与本地 pageCount 最多差 1 页）。
  *
  * 只在被 plugin-manager 加载（显式启用）时生效；缺省不加载、不联网。
@@ -19,6 +20,7 @@ const { toSimplified } = require('../../src/zh-convert');
 const { tagKey } = require('../../src/tag-normalize');
 const { nowISO } = require('../../src/util');
 const { parseFolderName, collectPages, isChapterFolderName } = require('../../src/scanner');
+const { cleanTitle } = require('../../src/metadata');
 const { clearFailedFlag, writeFailureList } = require('../../src/failed');
 
 const API_URL = process.env.ICEDAY_EH_API_BASE || 'https://api.e-hentai.org/api.php';
@@ -285,6 +287,29 @@ function normTitle(raw) {
     .trim();
 }
 
+/** 去分隔符标题键：在 normTitle 基础上删掉全部空白，让空格 / 斜杠 / 无分隔的写法视为同一键
+ *  （如本地「MOE MOE MOMO」与 E-Hentai 核心名「MOE/MOE/MOMO」都归一为「moemoemomo」）；
+ *  仍然要求字面完全相等，不做包含/模糊。 */
+function normCompact(raw) {
+  return normTitle(raw).replace(/\s+/g, '');
+}
+
+/** 标题键：原串归一 + 剥括号元数据后的核心作品名归一（cleanTitle 唯一权威），
+ *  每个形态再追加一份去分隔符键（normCompact）以容忍空格/斜杠差异。
+ *  E-Hentai 的 title/title_jpn 带「(展会) [社团(作者)] 作品名 (原作) [语言/汉化]」整串，
+ *  而本地作品名通常是从文件夹名提取的干净作品名；所有键都要求归一后完全相等（仍严格 1:1，不做包含/模糊）。 */
+function titleKeysOf(raw) {
+  const out = [];
+  const add = v => {
+    for (const k of [normTitle(v), normCompact(v)]) {
+      if (k && !out.includes(k)) out.push(k);
+    }
+  };
+  add(raw);
+  try { add(cleanTitle(raw)); } catch (_) {}
+  return out;
+}
+
 function pagesMatch(gallery, comic) {
   const want = Number(comic && comic.pageCount);
   const got = Number(gallery && (gallery.filecount !== undefined ? gallery.filecount : gallery.pages));
@@ -304,12 +329,13 @@ function localNamesOf(comic) {
   return names;
 }
 
-/** 候选的「标题键」（英文名 / 日文名各自归一），用来和本地作品名做 1:1 精确比对。 */
+/** 候选的「标题键」（英文名 / 日文名的原串与核心作品名各自归一），用来和本地作品名做 1:1 精确比对。 */
 function candidateTitleKeys(c) {
   const out = [];
   for (const v of [c && c.title, c && c.title_jpn]) {
-    const k = normTitle(v);
-    if (k && !out.includes(k)) out.push(k);
+    for (const k of titleKeysOf(v)) {
+      if (!out.includes(k)) out.push(k);
+    }
   }
   return out;
 }
@@ -393,11 +419,11 @@ function searchQueriesOf(comic) {
 
 /** 在候选里挑「唯一 + 页数一致」的精确命中；多个歧义则返回 null 交给三级确认。 */
 function pickExact(candidates, localNames, field, comic) {
-  const keys = new Set(localNames.map(normTitle).filter(Boolean));
+  const keys = new Set(localNames.flatMap(titleKeysOf));
   if (!keys.size) return null;
   const hits = candidates.filter(c => {
-    const key = normTitle(c[field]);
-    return key && keys.has(key) && pagesMatch(c, comic);
+    const ckeys = titleKeysOf(c && c[field]);
+    return ckeys.some(k => keys.has(k)) && pagesMatch(c, comic);
   });
   if (hits.length === 1) return hits[0];
   if (hits.length > 1) {
@@ -408,7 +434,7 @@ function pickExact(candidates, localNames, field, comic) {
 }
 
 /**
- * 三级匹配规则（严格同名，1:1 才认）：
+ * 三级匹配规则（严格同名，1:1 才认；标题键 = 原串或剥括号元数据后的核心作品名，归一后完全相等）：
  *  ① 英文名完全同名 + 页数一致 → 自动绑定；
  *  ② 日文名完全同名 + 页数一致 → 自动绑定；
  *  ③ 只把「作品名和本地完全同名 + 页数一致」的候选交给人工确认；
@@ -420,7 +446,7 @@ function matchCandidates(comic, candidates) {
   if (en) return { tier: 1, gallery: en };
   const jp = pickExact(candidates, locals, 'title_jpn', comic);
   if (jp) return { tier: 2, gallery: jp };
-  const localKeys = new Set(locals.map(normTitle).filter(Boolean));
+  const localKeys = new Set(locals.flatMap(titleKeysOf));
   const titled = candidates.filter(c => isSameTitleCandidate(c, localKeys));
   if (!titled.length) return { tier: 0, reason: 'noTitleMatch', gallery: null, candidates: [] };
   const bindable = titled.filter(c => pagesMatch(c, comic));
@@ -501,9 +527,11 @@ function applyGallery(comic, gallery, via, options = {}) {
   api.applyFetched(comic, meta, 'ehentai', { replaceLists: true });
 
   // 日文标题：只更新记录中的标题与别名，不动本地目录。
+  // 用 usable 而不是 changed：title_jpn 本身已经干净（无作者/语言括号）时 changed=false，
+  // 但仍是正确的日文原名，必须写进 comic.title；失败/歧义/过度清洗时 usable=false，保留原标题。
   const prevTitle = String(comic.title || '').trim();
   const jp = japaneseTitleOf(gallery.title_jpn || '', { code: comic.code, fallbackTitle: prevTitle || comic.folderName || '' });
-  if (jp.changed && jp.title && jp.title !== prevTitle) {
+  if (jp.usable && jp.title && jp.title !== prevTitle) {
     // 原中文/英文名保留到 altTitle 供搜索；不覆盖用户已有的中文别名数据。
     if (prevTitle && !comic.altTitle) comic.altTitle = prevTitle;
     comic.title = jp.title;
@@ -1022,7 +1050,7 @@ function create(ctx = {}) {
     enrichFallback,
     // 供专项脚本直接验证的纯函数/内部能力（不暴露到网络接口）。
     debug: {
-      translateTag, buildMeta, matchCandidates, normTitle, pagesMatch,
+      translateTag, buildMeta, matchCandidates, normTitle, normCompact, titleKeysOf, pagesMatch,
       fieldForNamespace, japaneseTitleOf, searchGalleries, searchQueriesOf, searchMatchesFor, cleanQueryName,
       applyGallery, fetchOneForDetail, fetchSearchPage,
       enrichFallback, structuralSkipReason, isSameTitleCandidate, batchEligible, batchPendingTargets,

@@ -1062,6 +1062,40 @@ function baseCandidates(settings) {
   return list;
 }
 
+/** 用合集页 + 章节列表拼出分集元数据：/photo/<id> 打不开或只拿到合集页时使用。
+ *  始终保留请求号 wantId 作为 code，绝不把合集号 / 首话号写回记录。 */
+function chapterMetaFromAlbumPage(html, wantId, raw, chs) {
+  let album = null;
+  try { album = parse18ComicHtml(html, raw); } catch (_) { album = null; }
+  if (!album) return null;
+  const idx = chs.findIndex(c => String(c.id) === String(wantId));
+  const label = (idx >= 0 ? chs[idx].name : '') || '';
+  const chOrder = idx >= 0 ? idx + 1 : 0;
+  const sortNo = chapterSortOf(label) || (idx >= 0 ? String(idx + 1) : '');
+  const chInfo = chapterTitleInfo(label, sortNo, chOrder);
+  const baseTitle = album.title || '';
+  const chapterTitle = chapterDisplayTitle(label, sortNo, chOrder, baseTitle) || baseTitle;
+  return {
+    isChapter: true,
+    code: String(wantId),
+    title: chapterTitle,
+    tags: album.tags || [],
+    authors: album.authors || [],
+    characters: album.characters || [],
+    works: album.works || [],
+    description: album.description || '',
+    uploader: album.uploader || '',
+    publishDate: album.publishDate || '',
+    albumId: String(album.albumId || wantId),
+    chapterSort: sortNo,
+    chapterMarker: chInfo ? chInfo.marker : '',
+    chapterBaseTitle: chInfo ? (chInfo.base || baseTitle) : '',
+    albumTitle: album.title || '',
+    chapterLabel: label,
+    photoId: String(wantId)
+  };
+}
+
 async function tryOneBase(raw, base, settings, cancelToken = '') {
   await warmup(base);
   if (isCanceled(cancelToken)) throw cancelError();
@@ -1131,36 +1165,21 @@ async function tryOneBase(raw, base, settings, cancelToken = '') {
           try { ch = await probeChapterPhoto(wantId, base, html); } catch (_) { ch = null; }
           if (ch && ch.isChapter) return ch;
           // 章节页打不开（直连被拦/验证页）：用合集页 + 章节列表拼出分集信息，不退回成合集本体。
-          let album = null;
-          try { album = parse18ComicHtml(html, raw); } catch (_) { album = null; }
-          if (album) {
-            const idx = chs.findIndex(c => c.id === wantId);
-            const label = (idx >= 0 ? chs[idx].name : '') || '';
-            const chOrder = idx >= 0 ? idx + 1 : 0;
-            const sortNo = chapterSortOf(label) || (idx >= 0 ? String(idx + 1) : '');
-            const chInfo = chapterTitleInfo(label, sortNo, chOrder);
-            const baseTitle = album.title || '';
-            const chapterTitle = chapterDisplayTitle(label, sortNo, chOrder, baseTitle) || baseTitle;
-            return {
-              isChapter: true,
-              code: wantId,
-              title: chapterTitle,
-              tags: album.tags || [],
-              authors: album.authors || [],
-              characters: album.characters || [],
-              works: album.works || [],
-              description: album.description || '',
-              uploader: album.uploader || '',
-              publishDate: album.publishDate || '',
-              albumId: wantId,
-              chapterSort: sortNo,
-              chapterMarker: chInfo ? chInfo.marker : '',
-              chapterBaseTitle: chInfo ? (chInfo.base || baseTitle) : '',
-              albumTitle: album.title || '',
-              chapterLabel: label,
-              photoId: wantId
-            };
-          }
+          const built = chapterMetaFromAlbumPage(html, wantId, raw, chs);
+          if (built) return built;
+        }
+      }
+      // 站点把分集号导向了合集页（canonical ≠ 请求号）：/photo/<id> 探测失败时也不能当成「改号」。
+      // 章节列表含本号 → 明确是分集，保留原号并用合集页章节表取标题；多章合集却不含本号 → 拒绝覆盖。
+      if (canonId && String(canonId) !== String(wantId)) {
+        const chs = parseChapterList(html);
+        if (chs.some(c => String(c.id) === String(wantId))) {
+          const built = chapterMetaFromAlbumPage(html, wantId, raw, chs);
+          if (built) return built;
+          throw softError(`站点把禁漫号 ${wantId} 导向合集 #${canonId}，但无法从合集页提取分集信息，未填写作品名`);
+        }
+        if (chs.length >= 2) {
+          throw softError(`站点把禁漫号 ${wantId} 导向多章合集 #${canonId}，但章节列表里没有这个号，未填写作品名（避免把合集号当成改号覆盖）`);
         }
       }
       // parse18ComicHtml 内部会校验「这页到底是不是作品详情页」：

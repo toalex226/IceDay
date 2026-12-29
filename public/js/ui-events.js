@@ -181,6 +181,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'failedRetrySel') return retryFailedItems([...state.selected]);
   if (btn.id === 'dupRestoreSel') return restoreSelectedDuplicates();
   if (btn.id === 'failedListBtn') return openFailedList();
+  if (btn.id === 'dupScanBtn') return offerDuplicateCleanup(true);
   if (btn.id === 'failedOpenBtn') return openFailedLocation();
   if (d.recread) { markRecNav(d.recread); return openRecommended(d.recread); }
   // 合集是虚拟作品、没有可阅读的页面：点卡片主体应进合集详情选分册，而不是尝试阅读。

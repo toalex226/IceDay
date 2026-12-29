@@ -138,9 +138,12 @@ module.exports = async function handleDuplicates(req, res, u, body, rawBgUpload)
       }
       const fresh = store.comic(id);
       if (!fresh || fresh.inDuplicates) throw new Error('作品转正失败，请重试');
-      // 合集成员不再参与判重：它们是同一系列的不同分册，不该被拆开重新判重。
-      fresh.duplicateHandled = true;
-      keeper.duplicateHandled = true;
+      // 用户明确判定这两部是不同分册并做成合集：记为显式保留，不再作为重复件提示。
+      fresh.dupExempt = true;
+      keeper.dupExempt = true;
+      delete fresh.duplicateHandled;
+      delete keeper.duplicateHandled;
+      store.save();
       // 2) 正主已在某个合集 → 把新分册追加进去；否则新建合集。
       const owner = keeper.inBundleId ? store.comic(keeper.inBundleId) : null;
       if (owner && owner.isBundle) {

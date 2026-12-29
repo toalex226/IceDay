@@ -155,18 +155,22 @@ function viewGrid() {
   if (pagedView()) sub.push(`每页最多 ${pageCapacity()} 本（${pageCols()} 列 × ${pageRows()} 行）`);
   const body = state.comics.length
     ? `${gridOpen()}${state.comics.map(c => history ? historyCard(c) : failed ? failedCard(c) : dup ? dupCard(c) : card(c)).join('')}</div>`
-    : `<div class="empty"><span class="big">◫</span>${failed ? '失败库是空的' : history ? '还没有阅读记录' : dup ? '检视库是空的' : '没有找到作品<br>' + (state.view === 'library' ? '试试添加书库，或换个搜索词' : '换个条件试试')}${state.backStack.length ? '<div class="empty-back"><button class="btn small" data-back title="快捷键 Alt + ←">‹ 返回上一页</button></div>' : ''}</div>`;
+    : `<div class="empty"><span class="big">◫</span>${failed ? '失败库是空的' : history ? '还没有阅读记录' : dup ? '检视库是空的<br>点击右上角「检测重复」扫描书库，把重复文件夹移进来比对' : '没有找到作品<br>' + (state.view === 'library' ? '试试添加书库，或换个搜索词' : '换个条件试试')}${state.backStack.length ? '<div class="empty-back"><button class="btn small" data-back title="快捷键 Alt + ←">‹ 返回上一页</button></div>' : ''}</div>`;
   const tip = history
     ? `<div class="hint" style="margin:0 0 10px">最近阅读，按时间倒序，保留 <b>${historyPagesCap()} 页（${historyPagesCap() * HISTORY_PAGE_SIZE} 本）</b>。</div>`
     : failed
     ? '<div class="hint" style="margin:0 0 10px">批量抓取失败的作品，文件仍在原书库。</div>'
     : dup
-      ? '<div class="hint" style="margin:0 0 10px">从书库移出的重复文件夹，正主仍在原书库。</div>'
+      ? '<div class="hint" style="margin:0 0 10px">从书库移出的重复文件夹，正主仍在原书库；点右上角「检测重复」可继续扫描书库（同一合集里禁漫号不同的分册不算重复）。</div>'
       : (state.view === 'favorites' || state.view === 'collection') && (state.boot?.collections || []).length > 1
         ? '<div class="hint" style="margin:0 0 10px">长按拖动可移到左侧收藏夹。</div>'
         : (inSearch && state.failedCount > 0)
           ? '<div class="hint" style="margin:0 0 10px">含抓取失败作品，文件仍在原书库。</div>' : '';
-  const actions = failed ? '<span class="spacer"></span><button class="btn small" id="failedRetryAll" title="只重抓失败库里的这一批作品，不会抓全库；建议先在设置里换好站点地址">重抓失败作品</button><button class="btn small" id="failedListBtn">打开失败名单</button>' : '';
+  const actions = failed
+    ? '<span class="spacer"></span><button class="btn small" id="failedRetryAll" title="只重抓失败库里的这一批作品，不会抓全库；建议先在设置里换好站点地址">重抓失败作品</button><button class="btn small" id="failedListBtn">打开失败名单</button>'
+    : dup
+      ? '<span class="spacer"></span><button class="btn small" id="dupScanBtn" title="扫描书库重新检测重复文件夹；已确认保留的不再提示，不会自动移动或删除任何文件">检测重复</button>'
+      : '';
   return `<div class="page-head"><h1>${esc(titles[state.view] || '')}</h1><span class="sub">${esc(sub.join(' · '))}</span>${actions}</div>${tip}${body}${pager()}`;
 }
 /** 失败库卡片：显示失败原因，提供详情与放回原书库；选择模式下换成勾选圈。 */

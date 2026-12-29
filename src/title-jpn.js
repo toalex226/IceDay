@@ -73,12 +73,14 @@ function stripBracketsAndPrefix(s) {
 /**
  * @param {string} raw title_jpn 原始值
  * @param {{code?:string, fallbackTitle?:string}} options
- * @returns {{title:string, changed:boolean, reason:string}}
+ * @returns {{title:string, changed:boolean, reason:string, usable:boolean}}
+ *   usable：title 是否是可采用的日文标题（含本来就干净、无需清洗的 unchanged 标题）；
+ *   changed 只表示是否发生了删减，不能用它判断标题是否可用。
  */
 function japaneseTitleOf(raw, options = {}) {
   const original = String(raw == null ? '' : raw).trim();
   const fallback = String(options.fallbackTitle == null ? '' : options.fallbackTitle).trim();
-  const fail = (reason, title = fallback) => ({ title: title || fallback, changed: false, reason });
+  const fail = (reason, title = fallback) => ({ title: title || fallback, changed: false, reason, usable: false });
 
   // 空或纯符号（没有任何文字）：不改名。
   if (!original) return fail('no-japanese-title');
@@ -96,10 +98,10 @@ function japaneseTitleOf(raw, options = {}) {
   // 双语标题：取含假名的一段。段数不对 / 两段都含或都不含假名时原样返回，不劈开。
   if (/[｜|]/.test(original)) {
     const parts = original.split(/\s*[｜|]\s*/).map(x => x.trim()).filter(Boolean);
-    if (parts.length !== 2) return { title: original, changed: false, reason: 'bilingual-ambiguous' };
+    if (parts.length !== 2) return { title: original, changed: false, reason: 'bilingual-ambiguous', usable: false };
     const jp = parts.filter(p => KANA_RE.test(p));
     const other = parts.filter(p => !KANA_RE.test(p));
-    if (jp.length !== 1 || other.length !== 1) return { title: original, changed: false, reason: 'bilingual-ambiguous' };
+    if (jp.length !== 1 || other.length !== 1) return { title: original, changed: false, reason: 'bilingual-ambiguous', usable: false };
     base = jp[0];
   }
 
@@ -123,13 +125,13 @@ function japaneseTitleOf(raw, options = {}) {
   // [中国翻訳] [DL版]」这类合法标题误杀；只要标题核心本身够长就应当采用。
   const cleanedLen = charLen(cleaned);
   if (cleanedLen < 2 || (cleanedLen < 4 && cleanedLen < charLen(original) * 0.5)) {
-    return { title: original, changed: false, reason: 'over-cleaned' };
+    return { title: original, changed: false, reason: 'over-cleaned', usable: false };
   }
   // 连续子串硬保证：结果必须是原标题的连续子串（只删不改，防止全半角转换等改写混入）。
   if (!original.includes(cleaned)) {
-    return { title: original, changed: false, reason: 'not-substring' };
+    return { title: original, changed: false, reason: 'not-substring', usable: false };
   }
-  return { title: cleaned, changed: cleaned !== original, reason: cleaned !== original ? 'ok' : 'unchanged' };
+  return { title: cleaned, changed: cleaned !== original, reason: cleaned !== original ? 'ok' : 'unchanged', usable: true };
 }
 
 module.exports = { japaneseTitleOf, isNoiseBracket };

@@ -24,6 +24,7 @@ const sections = [
   require('./routes/tags'),
   require('./routes/settings'),
   require('./routes/backgrounds'),
+  require('./routes/year-report'),
   require('./routes/integrations')
 ];
 
@@ -50,6 +51,7 @@ module.exports = {
   // 插件通过这里复用主程序共用的底层能力，避免复制文件夹改名/元数据写回逻辑。
   helpers: {
     applyFetched: shared.applyFetched,
+    canAdoptFetchedCode: shared.canAdoptFetchedCode,
     renameComicFolderToTitle: shared.renameComicFolderToTitle,
     renameComicFolderForFetched: shared.renameComicFolderForFetched,
     displayTitleOf: shared.displayTitleOf,

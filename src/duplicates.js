@@ -108,13 +108,16 @@ function isSequelPair(a, b) {
 }
 
 /** 两份条目是否重复：名称相同或禁漫号相同（禁漫号须非空）。
- *  例外：同合集的不同分集（albumId 相同、分集号不同）不算重复；
+ *  例外：同合集的不同分集（同 inBundleId 或 albumId、禁漫号都非空且不同）不算重复；
  *  标题呈明确分册关系（同前缀 + 1/2 或 一/二 等不同序号）也不算重复。
  *  前缀相同但后缀不清晰的情况仍判重，留给用户比对。 */
 function sameWork(a, b) {
+  const ba = String(a.inBundleId || '').trim(), bb = String(b.inBundleId || '').trim();
+  const ca = normCode(a.code), cb = normCode(b.code);
+  // 同一合集里的不同分册（禁漫号不同）是合集本来就要收的不同作品，不能当重复副本。
+  if (ba && bb && ba === bb && ca && cb && ca !== cb) return '';
   // 同一合集的不同分集（albumId 相同、分集禁漫号不同）明确不算重复，即便标题一样。
   const aa = String(a.albumId || '').trim(), ab = String(b.albumId || '').trim();
-  const ca = normCode(a.code), cb = normCode(b.code);
   if (aa && ab && aa === ab && ca && cb && ca !== cb) return '';
   if (isSequelPair(a.title, b.title)) return '';
   const ta = normTitle(a.title), tb = normTitle(b.title);
@@ -122,6 +125,17 @@ function sameWork(a, b) {
   const codeSame = !!ca && ca === cb;
   if (!titleSame && !codeSame) return '';
   return titleSame && codeSame ? '名称与禁漫号均相同' : (titleSame ? '名称相同' : '禁漫号相同');
+}
+
+/** 用户显式保留、不再作为重复件提示的记录：
+ *  - dupExempt：重复检视库里「移回原书库 / 改用它 / 制作合集」的明确判定；
+ *  - duplicateHandled 仅对非合集记录兼容为豁免（旧版移回/替换的遗留）；
+ *    合集成员上的 duplicateHandled 是旧版 attachMember 入合集时自动写的，不代表用户决定，必须忽略。 */
+function isDupExempt(c) {
+  if (!c) return false;
+  if (c.dupExempt === true) return true;
+  if (c.inBundleId) return false;
+  return c.duplicateHandled === true;
 }
 
 /** 在库里找某份扫描条目的正主：非检视库、非失联、名称/禁漫号相同，取最早入库者。
@@ -135,8 +149,8 @@ function buildKeeperIndex() {
     arr.push(c);
   };
   for (const c of store.comics) {
-    // duplicateHandled：用户已经处理过的重复件（还原/确认重复/改用它），不再反复拿来判重。
-    if (c.lost || c.inDuplicates || c.duplicateHandled || !c.path || inDuplicatesDir(c.path)) continue;
+    // 合集成员与用户已处理的记录同样可以作为正主/比对锚点，只有失联与已在检视库的排除。
+    if (c.lost || c.inDuplicates || !c.path || inDuplicatesDir(c.path)) continue;
     add('T:' + normTitle(c.title), c);
     if (normCode(c.code)) add('C:' + normCode(c.code), c);
   }
@@ -158,7 +172,7 @@ function findKeeper(entry, excludeId, idx) {
   return hits[0] || null;
 }
 function findKeeperSlow(entry, excludeId) {
-  const hits = store.comics.filter(c => !c.lost && !c.inDuplicates && !c.duplicateHandled && c.id !== excludeId &&
+  const hits = store.comics.filter(c => !c.lost && !c.inDuplicates && c.id !== excludeId &&
     c.path && !inDuplicatesDir(c.path) && sameWork(entry, c));
   hits.sort((a, b) => String(a.addedAt || '').localeCompare(String(b.addedAt || '')));
   return hits[0] || null;
@@ -208,76 +222,104 @@ function dupScanKey(roots) {
   return parts.join('|');
 }
 
-/** 扫描所有书库（排除检视库），返回「正主之外」的重复文件夹清单（不改动文件）。 */
+/** 正主排序：有记录优先 → 入库更早优先 → 目录名不带「 (数字)」副本后缀优先 → 路径自然序稳定兜底。 */
+function scanNodeRank(a, b) {
+  const ra = a.own ? 1 : 0, rb = b.own ? 1 : 0;
+  if (ra !== rb) return rb - ra;
+  const ta = String((a.own && a.own.addedAt) || ''), tb = String((b.own && b.own.addedAt) || '');
+  if (ta !== tb) return ta < tb ? -1 : 1;
+  const sa = / \(\d+\)$/.test(a.e.folderName || '') ? 1 : 0;
+  const sb = / \(\d+\)$/.test(b.e.folderName || '') ? 1 : 0;
+  if (sa !== sb) return sa - sb;
+  return naturalCompare(a.e.path || '', b.e.path || '') || String(a.e.path || '').localeCompare(String(b.e.path || ''));
+}
+
+/** 扫描所有书库（排除检视库），返回「正主之外」的重复文件夹清单（不改动文件）。
+ *  判重不看合集归属：合集里的重复副本同样要报出来；同一合集内禁漫号不同的分册由 sameWork 排除。
+ *  同标题/同禁漫号的文件夹按并查集聚成一组，组内挑一个正主，其余（用户明确保留的除外）列为待处理。 */
 function findDuplicates() {
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed && !isReservedAppPath(f.path)).map(f => f.path);
   const key = dupScanKey(roots);
   if (dupScanCache.value && dupScanCache.key === key) return dupScanCache.value;
-  const items = [];
-  const seenIdx = new Map(); // 本次扫描里视为正主的条目，按标题/禁漫号索引，避免两两比较
-  const byPath = new Map();
-  const keeperIdx = buildKeeperIndex();
   // 自动合集的大文件夹（容器）本身就是一个合集，里面的小文件夹已是合集成员，
   // 容器目录不当作单部作品参与判重，否则合集会被反复当成重复项弹出来。
   const bundleContainers = new Set();
+  const bundleById = new Map();
   for (const b of store.comics) {
-    if (b && b.isBundle && b.autoBundleSource) bundleContainers.add(normPathKey(b.autoBundleSource));
+    if (!b || !b.isBundle) continue;
+    bundleById.set(b.id, b);
+    if (b.autoBundleSource) bundleContainers.add(normPathKey(b.autoBundleSource));
   }
-  // 注意：这里必须保留 duplicateHandled 的记录——下面靠 own.duplicateHandled
-  // 把「比对过、已移回书库」的那份跳过。若在此排除，own 会是 undefined，那句
-  // 判断就永远失效，用户会被反复要求判定同一批作品。
-  for (const c of store.comics) if (c.path && !c.lost && !c.inDuplicates) byPath.set(c.path.toLowerCase(), c);
-  const keysOf = o => {
-    const out = [];
-    const t = normTitle(o.title), c = normCode(o.code);
-    if (t) out.push('T:' + t);
-    if (c) out.push('C:' + c);
-    return out;
-  };
-  const addSeen = s => { for (const k of keysOf(s)) { let a = seenIdx.get(k); if (!a) seenIdx.set(k, a = []); a.push(s); } };
-  const findSeen = e => {
-    const visited = new Set();
-    for (const k of keysOf(e)) for (const s of (seenIdx.get(k) || [])) {
-      if (visited.has(s.path)) continue;
-      visited.add(s.path);
-      if (s.path.toLowerCase() === e.path.toLowerCase()) continue;
-      const r = sameWork(e, s);
-      if (r) return { match: s, reason: r };
-    }
-    return null;
-  };
-
+  const byPath = new Map();
+  for (const c of store.comics) {
+    if (c && c.path && !c.lost && !c.inDuplicates) byPath.set(c.path.toLowerCase(), c);
+  }
+  const nodes = [];
+  const seenPaths = new Set();
   for (const root of roots) {
     if (!root || !fs.existsSync(root)) continue;
-    const entries = scanFolderNames(root);
-    for (const e of entries) {
+    for (const e of scanFolderNames(root)) {
       if (!e.path || inDuplicatesDir(e.path)) continue;
-      // 自动合集容器目录：视为一部合集作品（不是单部待判重文件夹）。
       if (bundleContainers.has(normPathKey(e.path))) continue;
-      const own = byPath.get(e.path.toLowerCase());
-      // 用户已经判定的非重复（移回书库 / 确认重复 / 改用它）与已归入合集的作品
-      // （合集内视作一部作品）不再反复列出来让用户重判。
-      if (own && (own.duplicateHandled || own.inBundleId)) continue;
-      const keeper = findKeeper(e, null, keeperIdx);
-      let match = null, reason = '';
-      if (keeper) {
-        // 这份自己已入库且不晚于正主，则它是正主，不列为重复
-        if (own && String(own.addedAt || '') <= String(keeper.addedAt || '')) continue;
-        match = keeper; reason = sameWork(e, keeper) || '名称或禁漫号相同';
-      } else {
-        const hit = findSeen(e);
-        if (hit) { match = hit.match; reason = hit.reason; }
+      const pk = e.path.toLowerCase();
+      if (seenPaths.has(pk)) continue;
+      seenPaths.add(pk);
+      const own = byPath.get(pk) || null;
+      nodes.push({
+        e, own,
+        title: e.title, code: e.code || '',
+        albumId: (own && own.albumId) || '',
+        inBundleId: (own && own.inBundleId) || ''
+      });
+    }
+  }
+  // 并查集：按标题与禁漫号建桶，桶内 only sameWork 的节点连边（同合集异号、分册关系不会连）。
+  const parent = nodes.map((_, i) => i);
+  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
+  const buckets = new Map();
+  const addBucket = (k, i) => { if (!k) return; let arr = buckets.get(k); if (!arr) buckets.set(k, arr = []); arr.push(i); };
+  nodes.forEach((n, i) => {
+    const t = normTitle(n.title), c = normCode(n.code);
+    if (t) addBucket('T:' + t, i);
+    if (c) addBucket('C:' + c, i);
+  });
+  for (const arr of buckets.values()) {
+    if (arr.length < 2) continue;
+    for (let x = 0; x < arr.length; x++) {
+      for (let y = x + 1; y < arr.length; y++) {
+        if (sameWork(nodes[arr[x]], nodes[arr[y]])) union(arr[x], arr[y]);
       }
-      if (match) {
-        items.push({
-          id: e.id, title: e.title, code: e.code || '', folderName: e.folderName,
-          path: e.path, pageCount: e.pageCount || 0, reason,
-          matchTitle: match.title || '', matchPath: match.path || '', matchCode: match.code || '',
-          keeperId: match.id || '', hasRecord: !!own, recordId: own ? own.id : ''
-        });
-      } else {
-        addSeen({ id: e.id, title: e.title, code: e.code || '', path: e.path, addedAt: own ? own.addedAt : '' });
-      }
+    }
+  }
+  const comps = new Map();
+  nodes.forEach((n, i) => {
+    const r = find(i);
+    let arr = comps.get(r);
+    if (!arr) comps.set(r, arr = []);
+    arr.push(n);
+  });
+  const items = [];
+  for (const comp of comps.values()) {
+    if (comp.length < 2) continue;
+    const sorted = [...comp].sort(scanNodeRank);
+    const keeper = sorted[0];
+    for (const n of sorted) {
+      if (n === keeper) continue;
+      // 用户已明确保留的这份不再提示；其余全部列为待处理（含合集成员）。
+      if (isDupExempt(n.own)) continue;
+      const reason = sameWork(n, keeper) || '名称或禁漫号相同';
+      const own = n.own;
+      const bundle = own && own.inBundleId ? bundleById.get(own.inBundleId) : null;
+      items.push({
+        id: n.e.id, title: n.e.title, code: n.e.code || '', folderName: n.e.folderName,
+        path: n.e.path, pageCount: (own && own.pageCount) || n.e.pageCount || 0, reason,
+        matchTitle: keeper.e.title || '', matchPath: keeper.e.path || '', matchCode: keeper.e.code || '',
+        keeperId: keeper.own ? keeper.own.id : (keeper.e.id || ''),
+        hasRecord: !!own, recordId: own ? own.id : '',
+        bundleId: (own && own.inBundleId) || '',
+        bundleTitle: bundle ? (bundle.title || '') : ''
+      });
     }
   }
   items.sort((a, b) => naturalCompare(a.title, b.title) || String(a.path || '').localeCompare(String(b.path || '')));
@@ -327,6 +369,32 @@ function adoptOrphans() {
   return added;
 }
 
+/** 移入检视库后把这条记录从所属合集摘掉：文件夹已经搬走，不能继续占着合集分册位。
+ *  合集只剩 0/1 部时按既有语义自动解散并释放剩余成员；合集仍成立时重算页数并刷新封面。
+ *  调用前 rec 的路径/页数已更新，inBundleId 仍指向原合集。 */
+function detachAfterMove(rec) {
+  const bid = rec && rec.inBundleId;
+  if (!bid) return null;
+  delete rec.inBundleId;
+  const bundle = store.comics.find(x => x && x.isBundle && x.id === bid) || null;
+  if (!bundle || !Array.isArray(bundle.bundleIds)) return { bundleId: bid, title: '', dissolved: false, released: [] };
+  const next = bundle.bundleIds.filter(id => String(id) !== String(rec.id));
+  if (next.length === bundle.bundleIds.length) return { bundleId: bid, title: bundle.title || '', dissolved: false, released: [] };
+  if (next.length < 2) {
+    for (const id of next) {
+      const m = store.comic(id);
+      if (m && m.inBundleId === bid) delete m.inBundleId;
+    }
+    store.data.comics = store.data.comics.filter(x => x.id !== bid);
+    try { require('./thumbs').dropThumb(bid); } catch (_) {}
+    return { bundleId: bid, title: bundle.title || '', dissolved: true, released: next };
+  }
+  bundle.bundleIds = next;
+  bundle.pageCount = next.reduce((n, id) => n + (store.comic(id)?.pageCount || 0), 0);
+  try { require('./api-shared').refreshBundleCover(bundle); } catch (_) {}
+  return { bundleId: bid, title: bundle.title || '', dissolved: false, released: [] };
+}
+
 /** 把勾选的重复文件夹移入检视库并保留记录。
  *  异步搬运（跨盘复制不改原图、只复制图片本体）并合并写盘一次：服务跑在 Electron 主进程，
  *  同步 cpSync + 逐部 save() 会把窗口冻住，这里全程 await fs.promises，循环结束统一落盘。 */
@@ -360,9 +428,14 @@ async function moveDuplicates(ids) {
       rec.originalPath = it.path;
       // 记住它原本属于哪个书库：子目录以后被删掉也能回到同一个库，而不是落进第一个库。
       rec.originalRoot = rootOfPath(it.path, roots) || path.dirname(it.path);
+      const leftBundle = detachAfterMove(rec);
       store.upsertComic(rec, { deferred: true });
       changed = true;
-      moved.push({ id: rec.id, title: rec.title, from: it.path, to: dest, keeperId: rec.duplicateOf });
+      moved.push({
+        id: rec.id, title: rec.title, from: it.path, to: dest, keeperId: rec.duplicateOf,
+        fromBundleTitle: leftBundle ? leftBundle.title : '',
+        bundleDissolved: !!(leftBundle && leftBundle.dissolved)
+      });
     } catch (e) {
       failed.push({ id: it.id, title: it.title, error: e.message });
     }
@@ -455,7 +528,8 @@ async function healDuplicates() {
           if (fresh.pages.length) { c.cover = fresh.pages[0]; c.pageCount = fresh.pages.length; c.chapters = fresh.chapters; }
           delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt;
           delete c.originalPath; delete c.originalRoot; delete c.lost; delete c.lostAt;
-          c.duplicateHandled = true;
+          c.dupExempt = true; // 转正为独立作品，不再作为待处理重复项
+          delete c.duplicateHandled;
           result.promoted++;
           result.promotedIds.push(c.id);
         } catch (_) { /* 移动失败则保留在检视库，下次再试 */ }
@@ -518,7 +592,8 @@ async function restoreDuplicates(ids) {
       if (pages.length) { c.cover = pages[0]; c.pageCount = pages.length; c.chapters = chapters; }
       delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt;
       delete c.originalPath; delete c.originalRoot;
-      c.duplicateHandled = true; // 已处理，下次检测不再提示（改名 / 入合集后也绝不抹掉）
+      c.dupExempt = true; // 用户判为「不是重复」：下次检测不再提示（改名 / 入合集后也绝不抹掉）
+      delete c.duplicateHandled;
       store.upsertComic(c, { deferred: true });
       restored.push({ id: c.id, title: c.title, path: dest, root: parent });
     } catch (e) {
@@ -540,6 +615,8 @@ async function replaceKeeper(id) {
   const src = c.path;
   if (!src || !fs.existsSync(src) || !fs.statSync(src).isDirectory()) throw new Error('检视库里的文件夹已不存在，无法还原');
   const keeper = store.comic(c.duplicateOf);
+  const keeperBundle = keeper && keeper.inBundleId
+    ? (store.comics.find(x => x && x.isBundle && x.id === keeper.inBundleId) || null) : null;
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed && !isReservedAppPath(f.path)).map(f => f.path);
 
   // 目标位置：优先接替正主原来的位置（书库结构不变）；正主已失联则回到移出件原本的位置。
@@ -579,10 +656,31 @@ async function replaceKeeper(id) {
   if (pages.length) { c.cover = pages[0]; c.pageCount = pages.length; c.chapters = chapters; }
   delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt; delete c.originalPath;
   delete c.lost; delete c.lostAt;
-  c.duplicateHandled = true; // 已处理，不再反复提示
+  c.dupExempt = true; // 用户选定留下这份接管书库位置，不再作为待处理重复项
+  delete c.duplicateHandled;
 
   let keeperMoved = null;
   if (keeper) {
+    // 正主原本在合集里：分册身份随「这一部作品」转到留下来的这份上（bundleIds 原位置替换，顺序不变），
+    // 否则合集会丢掉当前分册或留下指向回收站记录的失效分册；固定封面来源也一并转移/映射。
+    if (keeperBundle && Array.isArray(keeperBundle.bundleIds)
+      && keeperBundle.bundleIds.some(id => String(id) === String(keeper.id))) {
+      keeperBundle.bundleIds = keeperBundle.bundleIds.map(id => String(id) === String(keeper.id) ? c.id : id);
+      c.inBundleId = keeperBundle.id;
+      delete keeper.inBundleId;
+      if (keeperBundle.coverPinnedBy === keeper.id) {
+        keeperBundle.coverPinnedBy = c.id;
+        if (keeperDir && keeperBundle.cover) {
+          const rel = path.relative(keeperDir, keeperBundle.cover);
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+            const nextCover = path.join(finalDest, rel);
+            if (fs.existsSync(nextCover)) keeperBundle.cover = nextCover;
+          }
+        }
+      }
+      keeperBundle.pageCount = keeperBundle.bundleIds.reduce((n, id) => n + (store.comic(id)?.pageCount || 0), 0);
+      try { require('./api-shared').refreshBundleCover(keeperBundle); } catch (_) {}
+    }
     // 用户数据迁移到留下来的这份（正主记录进回收站，留着会重复统计书评/进度）
     for (const k of ['views', 'progress']) if (!c[k] && keeper[k]) c[k] = keeper[k];
     if (!c.favorite && keeper.favorite) c.favorite = true;
@@ -648,7 +746,8 @@ async function deleteDuplicates(ids) {
       c.recycledPath = dest;
       c.recycledAt = nowISO();
       c.lost = true;
-      c.duplicateHandled = true; // 已确认重复，回收站还原后也不要再提示
+      c.dupExempt = true; // 已确认重复进回收站，还原后也不要再提示
+      delete c.duplicateHandled;
       c.favorite = false;
       delete c.collectionId;
       // 清掉检视库专属标记（保留 originalPath 供回收站展示原位置）

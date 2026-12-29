@@ -86,11 +86,15 @@ async function importPath(folder) {
 }
 
 /* ---------------- 重复作品：清单 + 移入 duplicates/ 检视 ---------------- */
-/** 扫描重复文件夹，弹出带勾选的清单；确认后把勾选的移入 duplicates/。 */
-async function offerDuplicateCleanup() {
+/** 扫描重复文件夹，弹出带勾选的清单；确认后把勾选的移入 duplicates/。
+ *  manual=true 表示用户从检视库手动点「检测重复」：没有结果时给明确提示，不静默关闭。 */
+async function offerDuplicateCleanup(manual = false) {
   try {
     const r = await withBusy(api('/api/duplicates'), '正在检测重复作品…', false);
-    if (!r.pendingCount) return;
+    if (!r.pendingCount) {
+      if (manual) toast('没有检测到重复作品（同一合集里禁漫号不同的分册不算重复）');
+      return;
+    }
     const ids = await askDuplicateMove(r.pending);
     if (!ids || !ids.length) return;
     // 跨盘搬运大文件夹要时间：立即显示全屏转圈遮罩，移入与刷新完成前不让界面像卡死一样没反应。
@@ -100,6 +104,10 @@ async function offerDuplicateCleanup() {
       return out;
     })(), '正在移入重复检视库…', true);
     const notes = [`已移入 ${res.moved.length} 个重复文件夹到 duplicates/ 供检视`];
+    const leftBundle = (res.moved || []).filter(x => x.fromBundleTitle).length;
+    const dissolved = (res.moved || []).filter(x => x.bundleDissolved).length;
+    if (leftBundle) notes.push(`其中 ${leftBundle} 部已从所属合集移出`);
+    if (dissolved) notes.push(`${dissolved} 个合集不足 2 部已自动解散`);
     if (res.removed) notes.push(`移除 ${res.removed} 条重复记录`);
     if (res.failed.length) notes.push(`${res.failed.length} 个移动失败`);
     toast(notes.join('，'));
@@ -108,11 +116,13 @@ async function offerDuplicateCleanup() {
 /** 勾选清单弹窗，返回要移走的 id 数组（取消为空数组）。 */
 function askDuplicateMove(items) {
   return new Promise(resolve => {
+    const inBundleCount = items.filter(it => it.bundleTitle).length;
     const rows = items.map(it => `<label class="dup-row"><input type="checkbox" class="dup-check" value="${esc(it.id)}" checked>
       <span class="dup-main"><b>${esc(it.title)}</b>${it.code ? ` <span class="dup-code">${esc(it.code)}</span>` : ''}
-        <span class="hint" style="margin:0">${esc(it.reason)} · 与「${esc(it.matchTitle || '已收录作品')}」重复${it.pageCount ? ` · ${it.pageCount} 页` : ''}</span>
+        <span class="hint" style="margin:0">${esc(it.reason)} · 与「${esc(it.matchTitle || '已收录作品')}」重复${it.pageCount ? ` · ${it.pageCount} 页` : ''}${it.bundleTitle ? ` · 在合集「${esc(it.bundleTitle)}」中` : ''}</span>
         <span class="dup-path">${esc(it.path)}</span></span></label>`).join('');
     const body = `<div class="hint" style="margin:0 0 10px">检测到以下 <b>${items.length}</b> 个重复文件夹（名称或禁漫号与已收录作品相同）。勾选确认后会把它们<b>移动到项目内 duplicates/ 目录</b>，方便你集中检视；正主作品与其书评不受影响。</div>
+      ${inBundleCount ? `<div class="hint" style="margin:0 0 10px"><b>其中 ${inBundleCount} 部目前属于合集</b>：移入检视库时会同步从对应合集移出；合集不足 2 部时自动解散，剩余分册恢复独立显示。</div>` : ''}
       <div class="dup-list">${rows}</div>
       <label class="dup-all"><input type="checkbox" id="dupAll" checked> 全选</label>`;
     const foot = `<span class="spacer"></span><button class="btn" id="dupMoveCancel">稍后处理</button><button class="btn primary" id="dupMoveOk">移入选中的文件夹</button>`;

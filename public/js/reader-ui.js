@@ -507,10 +507,12 @@ function openReaderCtxMenu(pageIndex, x, y) {
   closeMenus();
   const m = document.createElement('div');
   m.className = 'reader-ctx-menu';
+  const bundleId = reader.comic.bundleInfo?.id || '';
   m.innerHTML = `<div class="reader-ctx-head">第 ${pageIndex + 1} 页 / 共 ${n} 页</div>
     <button type="button" data-rctx="bg-content">设为内容页背景</button>
     <button type="button" data-rctx="bg-nav">设为导航栏背景</button>
     <button type="button" data-rctx="cover">设为作品封面</button>
+    ${bundleId ? '<button type="button" data-rctx="bundle-cover">设为合集封面</button>' : ''}
     <div class="reader-ctx-sep"></div>
     <button type="button" data-rctx="reveal">打开该页本地路径</button>
     <button type="button" data-rctx="bookmark">收藏书签</button>`;
@@ -533,6 +535,7 @@ async function readerCtxAction(act, pageIndex) {
   if (!reader) return;
   if (act === 'bookmark') return openBookmarkModal(pageIndex);
   if (act === 'cover') return readerSetCover(pageIndex);
+  if (act === 'bundle-cover') return readerSetBundleCover(pageIndex);
   if (act === 'reveal') {
     const id = reader.comic.id;
     try {
@@ -574,6 +577,48 @@ function readerApplyCoverChange(id, comic) {
     if (patch.coverFullUrl) img.dataset.full = patch.coverFullUrl; else delete img.dataset.full;
     if (img.dataset.src) img.dataset.src = patch.coverUrl;
     else img.src = patch.coverUrl;
+  }
+}
+/** 右键「设为合集封面」：把当前分册的这一页固定为所属合集封面（堆叠首图），分册自身封面不动。 */
+let readerBundleCoverBusy = false;
+async function readerSetBundleCover(pageIndex) {
+  if (!reader || readerBundleCoverBusy) return;
+  const c = reader.comic, bundleId = c.bundleInfo?.id;
+  if (!bundleId) return;
+  readerBundleCoverBusy = true;
+  try {
+    const r = await api('/api/comics/' + encodeURIComponent(bundleId) + '/cover',
+      { method: 'POST', body: { page: pageIndex, memberId: c.id } });
+    if (!r || !r.comic) throw new Error('需要重启客户端后生效');
+    if (r.unchanged) { toast('这一页已经是合集封面'); return; }
+    readerApplyBundleCoverChange(bundleId, r.comic);
+    toast('已设为合集封面');
+  } catch (e) {
+    toast('设置合集封面失败：' + (e.message || '未知错误'));
+  } finally { readerBundleCoverBusy = false; }
+}
+/** 合集封面更新后同步当前视图里的合集记录与堆叠首图（分册详情不在此列，退出后回合集重新取数）。 */
+function readerApplyBundleCoverChange(bundleId, b) {
+  const covers = Array.isArray(b.bundleCovers) ? b.bundleCovers.slice() : [];
+  const patch = { coverUrl: b.coverUrl || '', coverFullUrl: b.coverFullUrl || '', bundleCovers: covers };
+  for (const c of state.comics || []) if (c.id === bundleId) Object.assign(c, patch);
+  if (state.detail && state.detail.id === bundleId) {
+    // 详情堆叠的原图列表来自详情接口，退出阅读器后的详情刷新会重新补齐；这里先清掉旧原图避免显示旧封面。
+    Object.assign(state.detail, patch, { bundleFullCovers: [] });
+    for (const stack of document.querySelectorAll('.detail-stack')) {
+      const imgs = stack.querySelectorAll('img.bundle-sheet');
+      covers.forEach((url, i) => { const img = imgs[i]; if (img && url) img.src = url; });
+    }
+  }
+  for (const card of document.querySelectorAll('.card[data-card-id]')) {
+    if (card.dataset.cardId !== bundleId) continue;
+    const imgs = card.querySelectorAll('.bundle-stack img.bundle-sheet');
+    covers.forEach((url, i) => {
+      const img = imgs[i];
+      if (!img || !url) return;
+      if (img.dataset.src) img.dataset.src = url;
+      else img.src = url;
+    });
   }
 }
 /** 右键「设为内容页 / 导航栏背景」只做引导：记住这一页 → 退出阅读器 → 进入设置「软件背景」→ 交给背景模块处理。 */

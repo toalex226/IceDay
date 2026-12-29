@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IceDay · 选择抓取桥接扩展</title>
+<style>
+:root{--bg:#f6f8fb;--card:#fff;--line:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--ok:#16a34a}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 20px 48px;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:960px;margin:0 auto}
+h1{font-size:22px;margin:0 0 6px}
+.sub{color:var(--muted);margin:0 0 18px}
+.status{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:20px}
+.dot{width:10px;height:10px;border-radius:50%;background:#e11d48;flex:none}
+.status.on .dot{background:var(--ok)}
+.status b{font-size:15px}
+.status .port{margin-left:auto;color:var(--muted);font-size:12px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;box-shadow:0 2px 10px rgba(15,23,42,.04)}
+.card h2{margin:0 0 4px;font-size:17px}
+.card .tag{color:var(--muted);font-size:12px;margin-bottom:12px}
+ol{margin:0 0 14px;padding-left:20px}
+li{margin:6px 0}
+code{background:#f1f5f9;border-radius:4px;padding:1px 5px;font:12.5px Consolas,monospace;color:#334155}
+.warn{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:8px;padding:8px 10px;font-size:12.5px;margin:10px 0 14px}
+.path{font:12px Consolas,monospace;color:var(--muted);word-break:break-all;background:#f8fafc;border:1px solid var(--line);border-radius:6px;padding:7px 9px;margin-bottom:10px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+button{border:1px solid var(--line);background:#fff;color:var(--text);border-radius:7px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{background:#1d4ed8;color:#fff}
+.msg{color:var(--muted);font-size:12px;margin-top:8px;min-height:18px}
+.foot{margin-top:20px;color:var(--muted);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>IceDay 抓取桥接扩展 · 选择你的浏览器</h1>
+  <p class="sub">软件不启动浏览器、不读取 Cookie；安装扩展后在你平时登录禁漫的浏览器里完成抓取。</p>
+  <div class="status" id="status"><span class="dot"></span><b id="statusText">正在检测扩展连接…</b><span class="port" id="port"></span></div>
+  <div class="cards">
+    <section class="card">
+      <h2>Chrome / Edge 扩展</h2>
+      <div class="tag">永久安装，重启浏览器仍有效</div>
+      <ol>
+        <li>打开平时用的 Chrome / Edge，地址栏输入 <code>chrome://extensions</code>（Edge 为 <code>edge://extensions</code>）</li>
+        <li>打开右上角「开发者模式」</li>
+        <li>点「加载已解压的扩展程序」，选择下面这个文件夹</li>
+        <li>装好后会自动打开「IceDay 抓取桥接」标签页，保持它开启</li>
+      </ol>
+      <div class="path" id="dirChrome">加载中…</div>
+      <div class="btns">
+        <button class="primary" data-open="chrome">打开扩展文件夹</button>
+        <button data-copy="chrome://extensions">复制扩展管理地址</button>
+        <button data-copy-path="chrome">复制文件夹路径</button>
+      </div>
+      <div class="msg" id="msgChrome"></div>
+    </section>
+    <section class="card">
+      <h2>Firefox 扩展</h2>
+      <div class="tag">临时载入，适合 Firefox 正式版</div>
+      <ol>
+        <li>打开平时用的 Firefox，地址栏输入 <code>about:debugging#/runtime/this-firefox</code></li>
+        <li>点「临时载入附加组件…」</li>
+        <li>选择下面文件夹里的 <code>manifest.json</code></li>
+        <li>载入后会自动打开「IceDay 抓取桥接」标签页，保持它开启</li>
+      </ol>
+      <div class="warn">Firefox 正式版不能永久安装未签名扩展：<b>每次完全退出并重新打开 Firefox 后，都需要重新载入一次</b>，否则扩展不会出现在附加组件列表、也不会连接 IceDay。若只是改过扩展文件，到 about:debugging 点「重新加载」并刷新桥接标签页即可。</div>
+      <div class="path" id="dirFirefox">加载中…</div>
+      <div class="btns">
+        <button class="primary" data-open="firefox">打开扩展文件夹</button>
+        <button data-copy="about:debugging#/runtime/this-firefox">复制扩展管理地址</button>
+        <button data-copy-path="firefox">复制文件夹路径</button>
+      </div>
+      <div class="msg" id="msgFirefox"></div>
+    </section>
+  </div>
+  <p class="foot">装好扩展并保持桥接标签页开启后，回到 IceDay → 设置 → 自动抓取设置 → 点「检测扩展连接」即可。若桥接页提示端口不一致，请把桥接页里的「软件端口」改成下面显示的端口。</p>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+let guide = null;
+async function api(p, opts) {
+  const r = await fetch(p, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  return r.json();
+}
+async function poll() {
+  try {
+    const r = await api('/api/browser/status');
+    const on = !!r.available;
+    $('#status').classList.toggle('on', on);
+    $('#statusText').textContent = on
+      ? (r.loggedIn ? '扩展已连接 · 禁漫已登录，可以回到 IceDay 继续' : '扩展已连接 · 禁漫未登录，请在同一浏览器登录禁漫')
+      : '扩展未连接，请按下面步骤选择并安装扩展';
+  } catch (e) {
+    $('#statusText').textContent = '无法连接 IceDay 服务：' + (e.message || '请确认软件正在运行');
+  }
+}
+async function init() {
+  try {
+    guide = await api('/api/extension/guide');
+    $('#dirChrome').textContent = guide.dirs.chrome;
+    $('#dirFirefox').textContent = guide.dirs.firefox;
+    $('#port').textContent = 'IceDay 端口：' + guide.port;
+  } catch (e) {
+    $('#dirChrome').textContent = $('#dirFirefox').textContent = '读取目录失败：' + (e.message || '');
+  }
+  await poll();
+  setInterval(poll, 2000);
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const msgId = b.dataset.open === 'chrome' ? '#msgChrome' : b.dataset.open === 'firefox' ? '#msgFirefox'
+    : b.dataset.copyPath === 'chrome' ? '#msgChrome' : b.dataset.copyPath === 'firefox' ? '#msgFirefox' : null;
+  const say = (t) => { if (msgId && $(msgId)) $(msgId).textContent = t; };
+  if (b.dataset.open) {
+    const kind = b.dataset.open;
+    try {
+      const r = await api('/api/extension/open-dir', { method: 'POST', body: JSON.stringify({ kind }) });
+      say(r.ok ? '已打开文件夹，在文件选择框里选中它即可' : (r.error || '打开失败，请手动复制路径'));
+    } catch (err) { say('打开失败：' + (err.message || '')); }
+    return;
+  }
+  if (b.dataset.copyPath && guide) {
+    const p = guide.dirs[b.dataset.copyPath];
+    try { await navigator.clipboard.writeText(p); say('文件夹路径已复制'); }
+    catch (_) { say('复制失败，请手动选中上方路径复制'); }
+    return;
+  }
+  if (b.dataset.copy) {
+    try { await navigator.clipboard.writeText(b.dataset.copy); say('地址已复制，粘贴到浏览器地址栏打开'); }
+    catch (_) { say('复制失败，请手动输入：' + b.dataset.copy); }
+  }
+});
+init();
+</script>
+</body>
+</html>
