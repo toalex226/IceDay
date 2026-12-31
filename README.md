@@ -7,7 +7,9 @@
 
 
 一个轻量的本地漫画书库管理与阅读**桌面客户端**。界面参考简洁的桌面书库风格，作品详情页参考常见漫画站的信息布局。
-**v0.45**，纯本地运行，不上传任何文件，也不内置任何漫画内容。项目原名 ChasteStorage，自 v0.31 起更名为 IceDay。各版本的完整改动见 [更新日志 CHANGELOG.md](CHANGELOG.md)。
+**v0.46**，纯本地运行，不上传任何文件，也不内置任何漫画内容。项目原名 ChasteStorage，自 v0.31 起更名为 IceDay。各版本的完整改动见 [更新日志 CHANGELOG.md](CHANGELOG.md)。
+
+> **绿色便携版**：运行 `npm run build:portable` 可在 `output/` 下生成无需安装 Node.js 的绿色瘦身目录与 zip 分发包（裁剪冗余语言包后约 312 MB / zip 约 140 MB），双击 `IceDay.exe` 即可使用；运行 `npm run verify:portable` 可一键验收体积、语法与启动冒烟。
 
 ## 运行（桌面客户端）
 

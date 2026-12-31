@@ -1,20 +1,25 @@
 # 更新日志
 
-IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.45**；v0.31 及以后各版发布于 2026-12-08 至 2026-12-31。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
+IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.46**；v0.31 及以后各版发布于 2026-12-08 至 2026-12-31。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
 本地 git tag 与 GitHub 上的 tag / Release 一一对应，详细功能说明见 [README.md](README.md)。
 
-## 未发布（v0.45+ 模块化拆分与架构护栏升级）
+## v0.46 — 前后端模块化重构 · 绿色便携瘦身版 · 架构门禁升级 · 50 项自动化测试
 
-- **架构门禁升级（P0）**：`tests/arch/check.js` 新增单文件行数只降不升棘轮（新文件上限 400 行）、前端单脚本导出上限 12 个、`public/js/` 子目录禁令、统一 `wc -l` 行数口径、结构巡检 Top 10 输出，以及拆文件专用 `--allow-split` 重基线开关。
-- **前端模块化（P1 / P2 / P3）**：
-  - `public/js/settings.js`（989 行）拆分为 `settings-hotkeys.js`、`settings-tags.js`、`settings-plugins.js`、`settings-cards.js` 与精简版 `settings.js`（226 行）。
-  - `public/js/ui-events.js`（865 行）拆分为 98 行分发器 + 4 个按原优先级顺序执行的点击处理器（`clicks-nav-reader.js` / `clicks-library-detail.js` / `clicks-settings-tags.js` / `clicks-settings-misc.js`，经 `window.IceDay.clicks` 挂载，零新增跨文件全局调用）。
-  - `public/styles.css`（2,277 行）按功能域无损拆分为 `public/styles/` 下 10 个独立样式文件（逐字节拼接校验与原文件一致）。
-  - 统一个人中心「精选 / 我的书评 / 我的收藏 / 最近书评」四处空态卡片的高度与居中对齐。
-- **后端模块化（P4）**：
-  - `src/store.js`（2,002 行）拆分为 21 行门面 + `src/store/` 下 8 个原型混入模块（`shared / class / normalize / persist / save / tags / ignored / library`），保持 88 个原型方法/访问器与单例 API 零变化、零循环依赖。
-  - `src/metadata.js`（1,794 行）拆分为 18 行门面 + `src/metadata/` 下 8 个严格无环子模块（`http / html-util / parse / apply / chapters / jm-worker / try-base / online`），保持 17 个对外导出函数行为不变。
-- **插件纳管与测试补齐（P5）**：`.gitignore` 放行并纳入内置锁屏插件 `plugins/screen-lock/`；新增 `tests/unit/store-normalize.test.js`、`tests/unit/metadata-parse.test.js` 与 `tests/api/plugin-lifecycle.test.js`。
+> 在完全保留现有功能、界面与数据兼容的前提下完成全面模块化拆解、冗余清理、绿色便携版瘦身打包与测试护栏扩容（2026-12-31）。
+
+- **绿色便携瘦身版**：新增零依赖构建与验收工具 `tools/build-portable.js`（`npm run build:portable`）与 `tools/verify-portable.js`（`npm run verify:portable`）；裁剪 53 个非必需 Electron 语言包（保留 `zh-CN.pak` / `en-US.pak`）并剔除 `.git`、测试与开发期依赖，保留全部功能、内置插件与浏览器扩展，绿色目录实测 **312.00 MB**（相比 374 MB 仓库瘦身约 62 MB）、zip 分发包 **140.16 MB**，双击 `IceDay.exe` 免装 Node.js 直接运行。
+- **架构门禁升级**：`tests/arch/check.js` 新增单文件行数只降不升棘轮（新文件上限 400 行）、前端单脚本导出上限 12 个、`public/js/` 子目录禁令、统一 `wc -l` 行数口径、结构巡检 Top 10 输出与拆文件专用 `--allow-split` 重基线开关。
+- **前端大文件拆分与冗余清理**：
+  - `public/js/profile.js`（1,226 行）拆分为 6 个模块（`profile-avatar / profile-state / profile-cards / profile-edit-ui / profile-edit / profile`，均 ≤ 393 行）。
+  - `public/js/settings.js`（989 行）拆分为 5 个模块（`settings-hotkeys / settings-tags / settings-plugins / settings-cards / settings`，均 ≤ 227 行）。
+  - `public/js/ui-events.js`（865 行）拆分为 98 行分发器 + 4 个按原优先级顺序执行的点击处理器（`clicks-*`，经 `window.IceDay.clicks` 挂载，零新增跨文件全局调用）。
+  - `public/js/reader-ui.js`（776 行）拆分为 4 个模块（`reader-ui / reader-bookmarks / reader-bundle / reader-ctx`，均 ≤ 379 行）。
+  - `public/styles.css`（2,277 行）按功能域无损拆分为 `public/styles/` 下 10 个独立样式文件（逐字节拼接 SHA-256 与原文件一致）；统一个人中心「精选 / 我的书评 / 我的收藏 / 最近书评」空态区域高度与居中对齐。
+  - 清理 4 处无引用冗余函数（`resetAboutPage` / `bgLayerActive` / `moveBar` / `yrDate`）并同步全量 49 个脚本在 `public/js/modules.json` 中的行数记录。
+- **后端大文件拆分**：
+  - `src/store.js`（2,002 行）拆分为 21 行门面 + `src/store/` 下 8 个原型混入模块（`shared / class / normalize / persist / save / tags / ignored / library`），保持 88 个原型方法/访问器与单例 API 零变化、0 循环依赖。
+  - `src/metadata.js`（1,794 行）拆分为 18 行门面 + `src/metadata/` 下 8 个无环子模块（`http / html-util / parse / apply / chapters / jm-worker / try-base / online`），保持 17 个导出函数与 `jmcomic_fetch.py` 路径不变。
+- **内置插件纳管与测试扩容**：`.gitignore` 放行并纳入内置锁屏插件 `plugins/screen-lock/`；新增 `tests/unit/store-normalize.test.js`、`tests/unit/metadata-parse.test.js`、`tests/api/plugin-lifecycle.test.js`、`tests/api/core-flows.test.js`，自动化测试由 26 项扩充至 **50 / 50 全通过**。
 
 ## v0.45 — 作品数据加密防篡改 · 收藏夹菜单与排序 · 个人中心编辑方式 · 重复检视库插件化 · 测试护栏与架构降耦
 
