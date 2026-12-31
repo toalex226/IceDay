@@ -25,6 +25,7 @@ const sections = [
   require('./routes/settings'),
   require('./routes/backgrounds'),
   require('./routes/year-report'),
+  require('./routes/stats'),
   require('./routes/integrations')
 ];
 

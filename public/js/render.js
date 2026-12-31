@@ -161,6 +161,7 @@ async function render(opts = {}) {
       if (state.sort === 'rating') state.sort = 'added';
       const params = new URLSearchParams({ sort: state.sort });
       if (state.q) params.set('q', state.q);
+      if (state.q && state.searchField) params.set('searchField', state.searchField);
       if (v === 'favorites') params.set('favorite', 'true');
       if (v === 'collection') params.set('collection', state.collectionId);
       if (v === 'folder') params.set('folder', state.folderPath);
@@ -249,13 +250,41 @@ async function render(opts = {}) {
   renderTags();
 }
 
+/** 卡片标签行排序唯一权威：第 1 位作者，其后分类标签按全库出现频次降序。
+ *  boot.facets.tags 由后端 store.facets() 按作品数降序给出（已排除无效标签、失联、
+ *  合集成员、失败件、停用书库，并按别名归一），前端只读不重算统计口径。 */
+function cardTagRank() {
+  const list = state.boot?.facets?.tags || [];
+  const map = new Map();
+  list.forEach((f, i) => {
+    for (const k of [f.name, f.key, ...(f.variants || []).map(v => v.name)]) {
+      if (k != null && !map.has(String(k))) map.set(String(k), i);
+    }
+  });
+  return map;
+}
+function cardTagSub(c, tagList, maxTags = 4) {
+  const authors = visibleMeta(c.authors, 'authors').filter(Boolean).map(String);
+  const tags = visibleMeta(tagList || c.tags, 'tags').filter(Boolean).map(String);
+  const rank = cardTagRank();
+  const order = t => {
+    const k = String(t).trim();
+    return rank.has(k) ? rank.get(k) : (rank.has(String(t)) ? rank.get(String(t)) : Infinity);
+  };
+  const sorted = [...tags].sort((a, b) => order(a) - order(b));
+  return {
+    sub: [...authors.slice(0, 1), ...sorted.slice(0, maxTags)].join(' · '),
+    tip: [authors.length ? '作者：' + authors.join('、') : '', tags.length ? '分类标签：' + sorted.join('、') : ''].filter(Boolean).join('　')
+  };
+}
 function card(c, subText, subTitle, fromRec = false) {
-  // 默认副标题只显示前几个 tag（超出的靠 CSS 单行省略），鼠标悬停可看完整列表。
+  // 默认副标题：第 1 作者 + 全库高频分类标签（超出的靠 CSS 单行省略），
+  // 鼠标悬停可看完整作者与分类标签。
   // 注意：调用处必须传明确的对象，不能用 list.map(card)——map 的第二参数是索引，
   // 会被当成 subText，把 tag 显示成 0、1、2…
-  const tags = visibleMeta(c.tags, 'tags').filter(Boolean).map(String);
-  const sub = subText === undefined ? (tags.length ? tags.slice(0, 4).join(' · ') : '') : subText;
-  const tip = subTitle === undefined && subText === undefined ? tags.join(' · ') : subTitle;
+  const auto = cardTagSub(c, c.tags, 4);
+  const sub = subText === undefined ? auto.sub : subText;
+  const tip = subTitle === undefined && subText === undefined ? auto.tip : subTitle;
   // 删除模式连失联作品（本地文件夹已不存在）也能选中，直接移除记录；移动模式只允许非失联的收藏作品
   const sel = state.selectMode && (state.selectKind === 'delete' || (c.favorite && !c.lost));
   // 相似推荐里的卡片走「推荐阅读」通道：退出后要落到被阅读作品的详情页，而不是原详情

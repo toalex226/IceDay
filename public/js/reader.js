@@ -220,22 +220,43 @@ let progressAt = 0, lastProgressPage = -1;
 
 /* ---- 阅读统计：阅读时长（秒）与翻页数 ----
  * 开阅读器开始计时，页面隐藏时暂停，关阅读器/定时把增量上报后端累加。
- * 只上报「本次新增」的增量，后端统一累加，避免多标签页互相覆盖。 */
-const readTrack = { active: false, lastTick: 0, seconds: 0, pages: 0, lastPage: -1, timer: 0, flushing: false };
+ * 只上报「本次新增」的增量并携带作品/标签/作者，后端统一累加，避免多标签页互相覆盖。
+ * 年度报告 2027 起按这些片段统计单日最长、时段、最爱标签等，故 comicId/tags/authors 必须随片段落盘。 */
+const readTrack = { active: false, lastTick: 0, seconds: 0, pages: 0, lastPage: -1, timer: 0, flushing: false,
+  comicId: '', tags: [], authors: [] };
 const READ_FLUSH_MS = 15000; // 每 15 秒落盘一次，异常退出最多丢 15 秒
+function readTrackMeta() {
+  const c = reader && reader.comic;
+  return c
+    ? { id: String(c.id || ''), tags: Array.isArray(c.tags) ? c.tags.slice(0, 12) : [], authors: Array.isArray(c.authors) ? c.authors.slice(0, 8) : [] }
+    : { id: '', tags: [], authors: [] };
+}
 function readTrackFlush() {
   if (!readTrack.active || readTrack.flushing) return Promise.resolve();
   if (!readTrack.seconds && !readTrack.pages) return Promise.resolve();
   const seconds = readTrack.seconds, pages = readTrack.pages;
   readTrack.seconds = 0; readTrack.pages = 0; // 先清零：失败时下面再滚回去，下个周期重试
   readTrack.flushing = true;
-  return api('/api/read-stats', { method: 'POST', body: { seconds, pages } })
+  const body = {
+    seconds, pages,
+    comicId: readTrack.comicId, tags: readTrack.tags, authors: readTrack.authors,
+    at: new Date().toISOString()
+  };
+  return api('/api/read-stats', { method: 'POST', body })
     .catch(() => { readTrack.seconds += seconds; readTrack.pages += pages; })
     .finally(() => { readTrack.flushing = false; });
 }
 function readTrackStart() {
-  if (readTrack.active) return;
+  const meta = readTrackMeta();
+  if (readTrack.active) {
+    if (readTrack.comicId === meta.id) return;
+    // 顺序播放直接切下一部：先把上一部的片段落盘，再按新作品重新计时。
+    readTrackFlush();
+    readTrack.active = false;
+    clearInterval(readTrack.timer); readTrack.timer = 0;
+  }
   readTrack.active = true;
+  readTrack.comicId = meta.id; readTrack.tags = meta.tags; readTrack.authors = meta.authors;
   readTrack.lastTick = Date.now();
   readTrack.seconds = 0; readTrack.pages = 0;
   readTrack.lastPage = -1;
@@ -248,6 +269,8 @@ function readTrackStart() {
     if (!document.hidden && delta > 0 && delta < 60000) readTrack.seconds += Math.floor(delta / 1000);
     readTrackFlush();
   }, READ_FLUSH_MS);
+  // 打开阅读器记一次观看事件（第九页「反复看得最多」的数据源）。
+  if (meta.id) api('/api/read-stats', { method: 'POST', body: { view: true, comicId: meta.id } }).catch(() => {});
 }
 function readTrackPage(index) {
   if (!readTrack.active) return;
@@ -258,12 +281,12 @@ function readTrackPage(index) {
 }
 function readTrackStop() {
   if (!readTrack.active) return;
-  readTrack.active = false;
   clearInterval(readTrack.timer); readTrack.timer = 0;
-  // 关阅读器前把最后这段时长（距上次 tick 不足一个周期的零头）也补上。
+  // 关阅读器前把最后这段时长（距上次 tick 不足一个周期的零头）也补上，再在 active 仍为 true 时落盘。
   const now = Date.now(), delta = now - readTrack.lastTick;
   if (!document.hidden && delta > 0 && delta < 60000) readTrack.seconds += Math.floor(delta / 1000);
   readTrackFlush();
+  readTrack.active = false;
 }
 // 页面隐藏/关闭时立即落盘，尽量不丢已读时长。
 document.addEventListener('visibilitychange', () => { if (document.hidden) readTrackFlush(); });

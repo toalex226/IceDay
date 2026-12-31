@@ -15,7 +15,8 @@ const ARCHIVE_RE = /\.(zip|rar|7z|cbz|cbr|cb7)$/i;
 
 /** Windows 文件名非法字符 + 尾部空白/点，避免改名后资源管理器打不开。 */
 function safeFolderName(s) {
-  let out = String(s || '').replace(/[\\/:*?"<>|\r\n\t]/g, '').replace(/\s+/g, ' ').trim();
+  // 站点分集标题里的 |（如「合集名 | 第2話 無修正版」）是 Windows 非法字符，统一换成 _ 而非删掉。
+  let out = String(s || '').replace(/\|/g, '_').replace(/[\\/:*?"<>\r\n\t]/g, '').replace(/\s+/g, ' ').trim();
   out = out.replace(/[. ]+$/g, '').slice(0, 120).trim();
   // Windows 保留设备名不能作文件夹名。
   if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(out)) out = '_' + out;

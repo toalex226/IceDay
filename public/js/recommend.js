@@ -110,7 +110,7 @@ function viewRecommendations() {
       // 相似推荐展示与本作的共同标签，随机推荐退化为该作品自己的标签，悬停可看完整列表。
       const raw = fallback ? c.tags : (c.sharedTags && c.sharedTags.length ? c.sharedTags : c.tags);
       const tags = visibleMeta(raw, 'tags').filter(Boolean).map(String);
-      const sub = tags.slice(0, 4).join(' · ');
+      const sub = cardTagSub(c, raw, 4).sub;
       return card(c, sub, tags.join(' · '), true);
     }).join('')}</div></div>
     <div class="rec-controls">

@@ -21,12 +21,14 @@ function normSearch(v) {
 /** 搜索原文归一化是长库查询的主要 CPU 开销：同一部作品只在数据版本变化后重算。
  *  hay 供简单搜索（全字段），title 供复杂搜索的无 / 文本段（仅本地文件夹标题名），
  *  codes 供纯数字禁漫号词的 1:1 精确匹配。 */
-let index = { rev: -1, hay: new Map(), title: new Map(), codes: new Map() };
-function resetIndex() { index = { rev: -1, hay: new Map(), title: new Map(), codes: new Map() }; }
+let index = { rev: -1, hay: new Map(), title: new Map(), codes: new Map(), field: new Map() };
+function resetIndex() { index = { rev: -1, hay: new Map(), title: new Map(), codes: new Map(), field: new Map() }; }
 function ensureIndex(rev) {
-  if (index.rev !== rev) index = { rev, hay: new Map(), title: new Map(), codes: new Map() };
+  if (index.rev !== rev) index = { rev, hay: new Map(), title: new Map(), codes: new Map(), field: new Map() };
   return index;
 }
+/** 搜索栏字段白名单：与详情页四类标签一一对应（作者/原作/登场人物/分类标签）。 */
+const SEARCH_FIELD_KEYS = ['authors', 'works', 'characters', 'tags'];
 
 /** 禁漫号词判定与 1:1 比较键：纯数字（可带 JM 前缀）的词按禁漫号查询处理，
  *  只与 code 精确相等比较，不做子串包含/模糊匹配；键只去首尾空白、JM 前缀与前导零。 */
@@ -181,6 +183,39 @@ function matchSimple(c, q, terms = null, store = null, rev = 0) {
   return exclude.every(w => !hit(w));
 }
 
+/** 指定字段的检索池：原文 + 别名解析后的规范写法 + 规范标签的全部别名，
+ *  与 searchHay 的元数据展开同口径；按字段与数据版本缓存，避免长库逐条重算。 */
+function fieldHay(c, field, store, rev) {
+  const idx = ensureIndex(rev);
+  if (!idx.field.has(field)) idx.field.set(field, new Map());
+  const sub = idx.field.get(field);
+  const cacheKey = c.id || c;
+  if (sub.has(cacheKey)) return sub.get(cacheKey);
+  const parts = [];
+  for (const v of (c[field] || [])) {
+    const raw = String(v ?? '');
+    if (!raw) continue;
+    parts.push(raw);
+    const resolved = store?.resolveAlias?.(field, raw);
+    if (resolved && resolved !== raw) parts.push(resolved);
+    for (const a of (store?.aliasesOf?.(field, resolved || raw) || [])) parts.push(a);
+  }
+  const hay = normSearch(parts.join(' '));
+  sub.set(cacheKey, hay);
+  return hay;
+}
+
+/** 搜索栏字段包含匹配：只在指定字段内做归一化包含（沿用简单搜索的多词 AND 与 -词 排除）。
+ *  字段模式不做禁漫号 1:1 精确匹配、不触发 / 与 + 复杂语法；非法字段回落简单搜索。 */
+function matchField(c, q, field, store, rev = 0) {
+  if (!q) return true;
+  if (!SEARCH_FIELD_KEYS.includes(field)) return matchSimple(c, q, null, store, rev);
+  const parsed = parseSimpleQuery(q);
+  const hay = fieldHay(c, field, store, rev);
+  if (!parsed.include.every(w => hay.includes(w))) return false;
+  return parsed.exclude.every(w => !hay.includes(w));
+}
+
 /** 搜索查询解析唯一入口。
  *  - 无 / 且无 +：simple 模式，按空白切词，词首 - 为排除词（匹配全字段）；
  *  - 含 / 或 +：complex 模式，+ 与 - 是并列运算符（+ 包含、- 排除，可连续/可缺省前项），
@@ -255,5 +290,6 @@ function matchComplex(c, parsed, store, rev) {
 }
 
 module.exports = {
-  normSearch, queryTerms, parseSimpleQuery, searchHay, titleHay, parseSearchQuery, matchSimple, matchComplex, resetIndex
+  SEARCH_FIELD_KEYS, normSearch, queryTerms, parseSimpleQuery, searchHay, titleHay, fieldHay,
+  parseSearchQuery, matchSimple, matchField, matchComplex, resetIndex
 };

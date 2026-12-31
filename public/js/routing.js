@@ -4,8 +4,6 @@
  */
 'use strict';
 
-/** 详情页分类标签默认铺开的数量：约 2–3 行，超出才折叠（合集仍全部铺开）。 */
-const DETAIL_TAGS_SHOWN = 24;
 /**
  * 搜索框里显示的文字：当前页有就地搜索词时显示搜索词；标签视图没有搜索词时显示标签本身。
  * 点标签后看起来与手动输入这个词搜索完全一样；实际过滤仍由 tag / tagField 决定。
@@ -19,6 +17,7 @@ function syncSearchBox() {
   if (!si) return;
   const v = searchBoxText();
   if (si.value !== v) si.value = v;
+  syncSearchFieldBtn?.();
 }
 /** 把字段编进 hash：#tag/characters|娜美；旧 hash #tag/娜美 仍按分类标签解析。 */
 function tagHashValue() {
@@ -32,6 +31,23 @@ function parseTagHash(arg) {
   return TAG_FIELDS.includes(f)
     ? { tagField: f, tag: raw.slice(sep + 1) }
     : { tagField: 'tags', tag: raw };
+}
+/** 搜索栏字段白名单与显示名：与详情页四类标签一致，空串表示综合（全部字段）。
+ *  定义在 routing.js（先于 search.js 加载），供路由与搜索交互共用。 */
+const SEARCH_FIELDS = ['authors', 'works', 'characters', 'tags'];
+const SEARCH_FIELD_LABELS = { authors: '作者', works: '原作', characters: '登场人物', tags: '分类标签' };
+/** 把字段编进 hash：#search/authors|灰川；旧 hash #search/灰川 仍按综合全文搜索解析。 */
+function searchHashValue() {
+  const f = state.searchField || '';
+  return f ? f + '|' + (state.q || '') : (state.q || '');
+}
+function parseSearchHash(arg) {
+  const raw = decodeURIComponent(arg || '');
+  const sep = raw.indexOf('|');
+  const f = sep >= 0 ? raw.slice(0, sep) : '';
+  return SEARCH_FIELDS.includes(f)
+    ? { searchField: f, q: raw.slice(sep + 1) }
+    : { searchField: '', q: raw };
 }
 
 /* ---------------- bootstrap / navigation ---------------- */
@@ -87,9 +103,9 @@ function applyHash(keepPage = false) {
   } else if (state.view === 'detail') {
     // 浏览器 hash 后退离开详情：只有返回栈顶正好就是目标界面时才消费它（恢复滚动位置），
     // 否则保留来源记录，避免外部直接改 hash 把返回栈弹坏。
-    const target = { q: '', folderPath: '', collectionId: '', tag: '', tagField: 'tags' };
+    const target = { q: '', searchField: '', folderPath: '', collectionId: '', tag: '', tagField: 'tags' };
     if (v === 'tag') Object.assign(target, parseTagHash(arg));
-    else if (v === 'search') target.q = decodeURIComponent(arg || '');
+    else if (v === 'search') Object.assign(target, parseSearchHash(arg));
     else if (v === 'folder') target.folderPath = decodeURIComponent(arg || '');
     else if (v === 'collection') target.collectionId = arg || '';
     const top = state.backStack[state.backStack.length - 1];
@@ -100,10 +116,10 @@ function applyHash(keepPage = false) {
   }
   // hash 变化（浏览器前进/后退、直接改 hash、冷启动恢复）一律按外部入口处理，不承接合集分册放行标记。
   state.bundleMemberId = '';
-  Object.assign(state, { view: v, comicId: '', tag: '', tagField: 'tags', folderPath: '', collectionId: '', q: '' });
+  Object.assign(state, { view: v, comicId: '', tag: '', tagField: 'tags', folderPath: '', collectionId: '', q: '', searchField: '' });
   if (v === 'tag') Object.assign(state, parseTagHash(arg));
   if (v === 'detail') state.comicId = arg || '';
-  if (v === 'search') state.q = decodeURIComponent(arg || '');
+  if (v === 'search') Object.assign(state, parseSearchHash(arg));
   if (v === 'folder') state.folderPath = decodeURIComponent(arg || '');
   if (v === 'collection') state.collectionId = arg || '';
   syncSearchBox();
@@ -115,7 +131,7 @@ function captureBack() {
   // 单纯读 scrollTop 偶尔会拿到 0，返回就“闪回顶部”。
   const saved = Number(state.scrollMemory[key]) || 0;
   return {
-    view: state.view, comicId: state.comicId, tag: state.tag, tagField: state.tagField, q: state.q, sort: state.sort,
+    view: state.view, comicId: state.comicId, tag: state.tag, tagField: state.tagField, q: state.q, searchField: state.searchField || '', sort: state.sort,
     folderPath: state.folderPath, collectionId: state.collectionId, page: state.page,
     scrollTop: saved || $('#content').scrollTop
   };
@@ -218,7 +234,7 @@ async function confirmLeaveDetail() {
 function updateHash() {
   const v = state.view;
   const h = ['tag', 'detail', 'folder', 'collection', 'search'].includes(v)
-    ? '#' + v + '/' + encodeURIComponent(v === 'tag' ? tagHashValue() : v === 'detail' ? state.comicId : v === 'folder' ? state.folderPath : v === 'collection' ? state.collectionId : state.q)
+    ? '#' + v + '/' + encodeURIComponent(v === 'tag' ? tagHashValue() : v === 'search' ? searchHashValue() : v === 'detail' ? state.comicId : v === 'folder' ? state.folderPath : v === 'collection' ? state.collectionId : state.q)
     : '#' + v;
   if (location.hash !== h) history.replaceState(null, '', h);
 }
@@ -230,7 +246,7 @@ function viewKey(v = state.view) {
   if (v === 'tag') return 'tag:' + (state.tagField || 'tags') + ':' + state.tag + q;
   if (v === 'favorites') return 'favorites' + q;
   if (v === 'library') return 'library' + q;
-  if (v === 'search') return 'search:' + state.q;
+  if (v === 'search') return 'search:' + (state.searchField || '') + ':' + state.q;
   return v + q;
 }
 /** 目标界面是否就是当前界面：用来挡掉「连点两次首页 / 连点两次同一个书库」这类重复导航。
@@ -242,7 +258,7 @@ function isSameView(view, extra = {}) {
   if (view === 'folder') return eq(extra.folderPath, state.folderPath) && eq(extra.q, state.q);
   if (view === 'collection') return eq(extra.collectionId, state.collectionId) && eq(extra.q, state.q);
   if (view === 'tag') return eq(extra.tag, state.tag) && eq(extra.tagField || 'tags', state.tagField || 'tags') && eq(extra.q, state.q);
-  if (view === 'search') return eq(extra.q, state.q);
+  if (view === 'search') return eq(extra.q, state.q) && eq(extra.searchField || '', state.searchField || '');
   // 其余单页（首页/本地库/收藏夹/设置/回收站…）同视图即同页；带 q 时按关键词区分。
   return eq(extra.q, state.q);
 }
@@ -254,7 +270,7 @@ function backSame(b, view, extra = {}) {
   if (view === 'folder') return eq(b.folderPath, extra.folderPath) && eq(b.q, extra.q);
   if (view === 'collection') return eq(b.collectionId, extra.collectionId) && eq(b.q, extra.q);
   if (view === 'tag') return eq(b.tag, extra.tag) && eq(b.tagField || 'tags', extra.tagField || 'tags') && eq(b.q, extra.q);
-  return eq(b.q, extra.q);
+  return eq(b.q, extra.q) && eq(b.searchField || '', extra.searchField || '');
 }
 async function go(view, extra = {}, noHistory = false) {
   const prev = state.view;
@@ -284,6 +300,7 @@ async function go(view, extra = {}, noHistory = false) {
   // 否则页头会一直挂着「关键词「xx」」，旧关键词还会被带进新页面的过滤条件。
   // 返回上一页 / 恢复来源时 extra 会显式带 q，这里不清。
   if (!('q' in extra)) state.q = '';
+  if (!('searchField' in extra)) state.searchField = '';
   // 合集分册详情放行标记：绑定「当前正在看的那部分册 id」，而不是渲染一次就消费掉的一次性开关。
   // 从合集点分册（fromBundle:true）或同一分册就地刷新（保存/旋转/清进度等 go 回同一 id）时保留，
   // 切到其他界面或其他作品详情时清空；否则成员重定向会把正在编辑的分册弹回合集。

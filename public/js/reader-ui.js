@@ -4,7 +4,12 @@
  */
 'use strict';
 
+/* 左右翻页防闪：递增 token 作废旧解码回调；每次重建舞台时也 +1，
+ * 保证切书/切习惯后不会把上一本已解码的图塞进新舞台。 */
+let flipDecodeToken = 0;
+
 function buildReaderStage() {
+  flipDecodeToken++;
   closeReaderCtxMenu();
   const h = habit(), vert = h.direction === 'down';
   syncSeekDirection(); // 阅读方向可能刚变过，进度条要跟着镜像
@@ -310,25 +315,56 @@ function openBookmarkModal(presetPage) {
   };
   sync();
 }
+/** 离屏构造本屏 1~2 张 img；decode() 完成后再挂进 #rPages，旧图全程不被销毁。 */
+function flipPageImgs(order, urls) {
+  return order.map(k => {
+    const im = new Image();
+    im.alt = '';
+    im.dataset.page = String(k);
+    im.src = urls[k];
+    return im;
+  });
+}
+function sameFlipImgs(box, order) {
+  const cur = [...box.querySelectorAll('img[data-page]')].map(im => im.dataset.page);
+  return cur.length === order.length && cur.every((v, i) => v === String(order[i]));
+}
 function show(i, fromAuto = false, instant = false) {
   if (!reader) return;
   closeReaderCtxMenu();
   hideSeqTip(); // 翻到下一页就让「已自动切换」提示消失（含自动阅读翻页）
+  const token = ++flipDecodeToken;
   if (habit().direction === 'down') {
     scrollToGroup(groupStart(i) / habitStep(), instant ? 0 : undefined);
     if (!fromAuto) interruptAutoRead();
     return;
   }
   const urls = reader.comic.pageUrls, h = habit(), step = habitStep();
+  // 同步更新 reader.index：一次滚轮手势可能连续 flip 两次，必须基于最新页计算
   reader.index = groupStart(i);
   const pages = step === 1 ? [reader.index] : [reader.index, reader.index + 1].filter(k => k < urls.length);
   // 从右到左时第一页在右边，因此双页的 DOM 顺序反转
   const order = h.direction === 'rtl' && step === 2 ? [...pages].reverse() : pages;
-  $('#rPages').innerHTML = order.map(k => `<img src="${esc(urls[k])}" alt="" data-page="${k}">`).join('');
-  $('#rStage').scrollTop = 0;
+  const box = $('#rPages');
+  const apply = readyImgs => {
+    if (token !== flipDecodeToken || !reader || !box || !box.isConnected || $('#rPages') !== box) return;
+    // 目标页与当前显示一致时不重建 DOM，避免首尾页越界重绘闪烁
+    if (!sameFlipImgs(box, order)) box.replaceChildren(...(readyImgs || flipPageImgs(order, urls)));
+    $('#rStage').scrollTop = 0;
+    for (let k = reader.index + step; k < Math.min(urls.length, reader.index + step * 2); k++) { const x = new Image(); x.src = urls[k]; }
+    for (let k = Math.max(0, reader.index - step); k < reader.index; k++) { const x = new Image(); x.src = urls[k]; }
+  };
+  if (instant) {
+    // 进度条拖动 / 全屏重定位要求即时响应，不等待解码
+    if (box) box.innerHTML = order.map(k => `<img src="${esc(urls[k])}" alt="" data-page="${k}">`).join('');
+    apply(null);
+  } else {
+    const imgs = flipPageImgs(order, urls);
+    Promise.all(imgs.map(im => im.decode
+      ? im.decode().catch(() => {}) // 404/损坏时回退到直接显示，不卡在旧页
+      : new Promise(res => { im.onload = res; im.onerror = res; }))).then(() => apply(imgs));
+  }
   updatePageInfo(reader.index); flushProgress();
-  for (let k = reader.index + step; k < Math.min(urls.length, reader.index + step * 2); k++) { const x = new Image(); x.src = urls[k]; }
-  for (let k = Math.max(0, reader.index - step); k < reader.index; k++) { const x = new Image(); x.src = urls[k]; }
   if (!fromAuto) interruptAutoRead();
 }
 function flip(d) {
@@ -352,6 +388,7 @@ function closeReader() {
   readerFull = false; clearTimeout(fullBarTimer);
   $('#reader').classList.remove('full', 'show-top', 'show-bottom'); // 元素会复用，class 必须清干净
   resetZoom(); // 缩放只在本次阅读会话内有效，下次打开回到 100%
+  flipDecodeToken++; // 退出阅读器时作废等待中的解码回调
   reader = null;
   $('#reader').hidden = true; $('#reader').innerHTML = '';
   if (recJust) {

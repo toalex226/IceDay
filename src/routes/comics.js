@@ -198,7 +198,7 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
   /* 阅读统计上报：前端阅读器周期性上报「本次新增的阅读秒数 / 翻页数」，后端只做累加持久化。
      用增量而非总量，避免多标签页/重开覆盖；上限在 store.addReadStats 里统一约束。 */
   if (p === '/api/read-stats' && method === 'POST') {
-    const rs = store.addReadStats(body.seconds, body.pages);
+    const rs = store.addReadStats(body.seconds, body.pages, body);
     return sendJson(res, 200, { ok: true, readStats: rs });
   }
   if (p === '/api/read-stats' && method === 'GET') {

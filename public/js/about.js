@@ -12,7 +12,7 @@ const ABOUT_RELEASES_PAGE = `https://github.com/${ABOUT_REPO}/releases`;
 const ABOUT_FETCH_TIMEOUT = 12000;
 const ABOUT_UPDATE_TTL = 60 * 1000;
 
-/** 当前子页与版本更新缓存：sub 为 '' | 'features' | 'update' | 'report'。 */
+/** 当前子页与版本更新缓存：sub 为 '' | 'features' | 'update' | 'report' | 'stats'。 */
 const aboutState = { sub: '', latest: null, latestAt: 0, reportYear: null };
 
 function versionPageHtml() {
@@ -33,7 +33,12 @@ function versionPageHtml() {
       </button>
       <button type="button" class="ver-row" id="verYearReport">
         <span class="ver-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M8 14h3M8 17h8"/></svg></span>
-        <span class="ver-row-text"><span class="ver-row-title">年度报告</span><small class="ver-row-desc">每一年的阅读足迹、入库本数与最常看的标签</small></span>
+        <span class="ver-row-text"><span class="ver-row-title">年度报告</span><small class="ver-row-desc">2027 起 · 12 页逐页回顾这一年的阅读</small></span>
+        <svg class="ver-row-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <button type="button" class="ver-row" id="verStats">
+        <span class="ver-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
+        <span class="ver-row-text"><span class="ver-row-title">统计数据</span><small class="ver-row-desc">个人中心历史数据与书库常用统计</small></span>
         <svg class="ver-row-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
       </button>
       <button type="button" class="ver-row" id="verUpdate">
@@ -68,6 +73,7 @@ function setupAboutPage() {
   showAboutHome();
   const feat = $('#verFeatures'); if (feat) feat.onclick = () => openAboutSub('features');
   const rep = $('#verYearReport'); if (rep) rep.onclick = () => openAboutSub('report');
+  const st = $('#verStats'); if (st) st.onclick = () => openAboutSub('stats');
   const upd = $('#verUpdate'); if (upd) upd.onclick = () => openAboutSub('update');
   const cache = $('#verCache'); if (cache) cache.onclick = clearAboutCache;
   const subBack = $('#verSubBack'); if (subBack) subBack.onclick = showAboutHome;
@@ -128,10 +134,11 @@ function openAboutSub(kind) {
   aboutState.sub = kind;
   home.hidden = true;
   sub.hidden = false;
-  if (title) title.textContent = kind === 'features' ? '功能介绍' : kind === 'report' ? '年度报告' : '版本更新';
+  if (title) title.textContent = kind === 'features' ? '功能介绍' : kind === 'report' ? '年度报告' : kind === 'stats' ? '统计数据' : '版本更新';
   const c = $('#content'); if (c) c.scrollTop = 0;
   if (kind === 'features') loadAboutFeatures(body);
   else if (kind === 'report') loadYearReport(body, aboutState.reportYear);
+  else if (kind === 'stats') loadStats(body);
   else loadAboutUpdate(body, false);
 }
 

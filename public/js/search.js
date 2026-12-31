@@ -24,7 +24,7 @@ function renderSearchHistory() {
     : `<div class="sh-empty">暂无搜索历史</div>`;
   box.hidden = false;
 }
-function showSearchHistory() { renderSearchHistory(); }
+function showSearchHistory() { closeSearchFieldMenu(); renderSearchHistory(); }
 function hideSearchHistory() { const b = $('#searchHistory'); if (b) b.hidden = true; }
 /** 记录一次搜索词：去重后置顶，异步持久化；更新内存中的 boot.settings 供面板即时读取。 */
 async function pushSearchHistory(q) {
@@ -50,24 +50,77 @@ async function clearSearchHistory() {
   try { await api('/api/settings', { method: 'POST', body: { searchHistory: [] } }); toast('搜索历史已清空'); }
   catch (_) {}
 }
+/* ---------------- 搜索字段选择（方案 A：框内下拉） ----------------
+ * 字段白名单与显示名定义在 routing.js（先于本文件加载），与详情页四类标签一致。
+ * 选中综合时后端走原全文搜索；选中具体字段时后端按该字段做归一化包含匹配。 */
+const SEARCH_FIELD_MENU_ITEMS = [{ key: '', label: '综合', code: '全部字段' },
+  ...SEARCH_FIELDS.map(k => ({ key: k, label: SEARCH_FIELD_LABELS[k], code: k }))];
+function syncSearchFieldBtn() {
+  const btn = $('#searchFieldBtn'), menu = $('#searchFieldMenu');
+  if (!btn) return;
+  const f = state.searchField || '';
+  btn.classList.toggle('on', !!f);
+  btn.innerHTML = `${esc(f ? SEARCH_FIELD_LABELS[f] : '综合')} <span class="caret">▾</span>`;
+  btn.setAttribute('aria-expanded', menu ? String(!menu.hidden) : 'false');
+  const si = $('#searchInput');
+  if (si) si.placeholder = f ? `在「${SEARCH_FIELD_LABELS[f]}」中搜索` : '搜索';
+  if (menu) menu.querySelectorAll('[data-searchfield]').forEach(b => b.classList.toggle('on', (b.dataset.searchfield || '') === f));
+}
+function renderSearchFieldMenu() {
+  const menu = $('#searchFieldMenu');
+  if (!menu) return;
+  menu.innerHTML = SEARCH_FIELD_MENU_ITEMS.map(it =>
+    `<button type="button" data-searchfield="${it.key}"><span>${esc(it.label)}</span><span class="code">${esc(it.code)}</span></button>`).join('');
+  syncSearchFieldBtn();
+}
+function openSearchFieldMenu() {
+  const menu = $('#searchFieldMenu'); if (!menu) return;
+  hideSearchHistory();
+  menu.hidden = false;
+  syncSearchFieldBtn();
+}
+function closeSearchFieldMenu() {
+  const menu = $('#searchFieldMenu'); if (!menu) return;
+  menu.hidden = true;
+  syncSearchFieldBtn();
+}
 $('#searchInput').addEventListener('focus', showSearchHistory);
 $('#searchInput').addEventListener('click', showSearchHistory); // 已聚焦时再点也要弹出
-// 点面板外部收起；内部（历史项/清空/删除）交给下面的点击委托处理
+// 点面板外部收起；内部（历史项/清空/删除/字段菜单）交给下面的点击委托处理
 document.addEventListener('mousedown', e => {
   if (!e.target.closest?.('.search-wrap')) hideSearchHistory();
+  else if (!e.target.closest?.('#searchFieldBtn') && !e.target.closest?.('#searchFieldMenu')) closeSearchFieldMenu();
 }, true);
-// 历史项点击：填入搜索框并立即搜索；删除/清空各自处理
+// 历史项点击：填入搜索框并立即搜索；历史词只记综合搜索，点回时回到综合字段
 document.addEventListener('click', e => {
   const del = e.target.closest?.('[data-shdel]');
   if (del) { e.stopPropagation(); e.preventDefault(); removeSearchHistory(del.dataset.shdel); return; }
   if (e.target.closest?.('[data-shclear]')) { e.stopPropagation(); e.preventDefault(); clearSearchHistory(); return; }
+  const opt = e.target.closest?.('#searchFieldMenu [data-searchfield]');
+  if (opt) {
+    e.stopPropagation(); e.preventDefault();
+    state.searchField = opt.dataset.searchfield || '';
+    closeSearchFieldMenu();
+    syncSearchBox();
+    if (state.q) executeSearch(state.q, true);
+    return;
+  }
+  if (e.target.closest?.('#searchFieldBtn')) {
+    e.stopPropagation(); e.preventDefault();
+    const menu = $('#searchFieldMenu');
+    if (menu && !menu.hidden) closeSearchFieldMenu();
+    else openSearchFieldMenu();
+    return;
+  }
   const item = e.target.closest?.('[data-shterm]');
   if (item) {
     e.stopPropagation(); e.preventDefault();
     const q = item.dataset.shterm, si = $('#searchInput');
     si.value = q;
+    state.searchField = '';
+    syncSearchFieldBtn();
     hideSearchHistory();
-    executeSearch(q);
+    executeSearch(q, true);
   }
 }, true);
 
@@ -86,19 +139,21 @@ function searchScopeExtra(v = state.view) {
   return {};
 }
 /** 执行一次关键词搜索：有范围的列表页就地过滤当前范围；其他页进搜索结果页搜全库。 */
-function executeSearch(q) {
+function executeSearch(q, force = false) {
   const v = state.view;
   const scoped = INPLACE_SEARCH_VIEWS.includes(v);
-  if (scoped && state.q === q) return;
+  if (scoped && state.q === q && !force) return;
   state.searchPulse = true; // 刚确认搜索：渲染完成后结果区淡入一次
+  const field = state.searchField || '';
   if (scoped) {
-    const extra = { ...searchScopeExtra(v), q };
+    const extra = { ...searchScopeExtra(v), q, searchField: field };
     go(v, extra);
   } else {
     // 走 go()：压入导航历史、清掉推荐阅读链、更新 hash。
-    go('search', { q });
+    go('search', { q, searchField: field });
   }
-  pushSearchHistory(q);
+  // 字段搜索不写历史：历史词只对应综合搜索，点回历史项会回到综合字段
+  if (!field) pushSearchHistory(q);
 }
 /** 当前列表页带就地搜索词时，空词确认＝清掉过滤并留在当前页（标签页退回该标签、搜索页回本地库）。 */
 function clearScopedSearch() {
@@ -109,6 +164,7 @@ function clearScopedSearch() {
 function submitSearch() {
   const q = (searchInput?.value || '').trim();
   hideSearchHistory();
+  closeSearchFieldMenu();
   if (!q) {
     if (state.view === 'search') go('library'); // 在搜索页确认空词 = 退出搜索
     else clearScopedSearch();
@@ -132,3 +188,4 @@ searchGo?.addEventListener('click', () => {
   searchInput?.focus();
   submitSearch();
 });
+renderSearchFieldMenu();

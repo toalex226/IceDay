@@ -54,9 +54,9 @@ function renameWithRetry(from, to) {
 }
 
 /** 属于用户数据的顶层字段：只写 user.json，library.json 里不再保存。 */
-const USER_TOP_KEYS = ['collections', 'shelfTags', 'pinTags', 'tagOrder', 'ignoredTags', 'tagAliases', 'equivalentTags', 'readerThemes', 'bookmarks', 'readStats', 'ehBindings', 'user', 'settings'];
+const USER_TOP_KEYS = ['collections', 'shelfTags', 'pinTags', 'tagOrder', 'ignoredTags', 'tagAliases', 'equivalentTags', 'readerThemes', 'bookmarks', 'readStats', 'firstOpenedAt', 'ehBindings', 'user', 'settings'];
 /** 属于用户数据的作品关联字段：按 comicId 存到 user.json 的 comics 映射，加载时合并回作品对象。 */
-const USER_COMIC_KEYS = ['favorite', 'collectionId', 'liked', 'rating', 'reviews', 'views', 'progress', 'lastRead', 'excludedMeta'];
+const USER_COMIC_KEYS = ['favorite', 'favoritedAt', 'collectionId', 'liked', 'rating', 'reviews', 'views', 'progress', 'lastRead', 'excludedMeta'];
 
 /**
  * 把内存数据拆成两份落盘对象：
@@ -100,7 +100,10 @@ const DEFAULT = () => ({
   readerThemes: [],  // 保存的阅读背景方案
   bookmarks: [],     // 书签：{ id, comicId, page, reason, createdAt, updatedAt }
   // 阅读统计：seconds=累计阅读时长（秒），pages=累计翻页数；个人中心「历史数据」展示。
+  // daily 按本地日期累加，log 为阅读片段明细（含作品/时间/标签/作者），views 为打开阅读器的观看事件；
+  // 年度报告 2027 起按 log/views 统计，历史累计值不回溯拆分。
   readStats: { seconds: 0, pages: 0 },
+  firstOpenedAt: '', // 首次打开软件时间；缺失时启动时以 library.json.createdAt 回填一次
   // Ehentai-Tag 插件绑定关系：comicId -> { gid, token, via, boundAt }，存 user.json 以支持复查去重。
   ehBindings: {},
   user: { name: '本地用户', avatar: '', signature: '' },
@@ -179,6 +182,7 @@ class Store {
     this._aliasArr = null;
     this._aliasLen = -1;
     let dirty = this.compactExcludedMeta();
+    if (this.ensureFirstOpenedAt()) dirty = true;
     if (this.normalizeTitles()) dirty = true;
     if (this.normalizeCollections()) dirty = true;
     if (this.normalizeLocalTags()) dirty = true;
@@ -197,6 +201,15 @@ class Store {
     } catch (e) {
       console.warn('[IceDay] 应用作品数据包失败：' + e.message);
     }
+  }
+
+  /** 首次打开时间：年度报告第一页「已使用软件多少年」依赖；已有库用 library.json.createdAt 回填一次。 */
+  ensureFirstOpenedAt() {
+    const v = String(this.data.firstOpenedAt || '').trim();
+    if (v && Number.isFinite(Date.parse(v))) return false;
+    const fallback = String(this.data.createdAt || '').trim();
+    this.data.firstOpenedAt = fallback && Number.isFinite(Date.parse(fallback)) ? fallback : nowISO();
+    return true;
   }
 
   /** 收藏夹兼容：确保内置夹存在，旧收藏记录归入默认收藏夹。 */
@@ -566,11 +579,33 @@ class Store {
       d.settings.harmonyDefaultOn = !!d.settings.harmonyDefaultOn;
       if (!Array.isArray(d.readerThemes)) d.readerThemes = [];
       if (!Array.isArray(d.bookmarks)) d.bookmarks = [];
-      // 阅读统计：旧数据缺字段补零，非数字/负数一律归零，避免把脏值带进累计。
+      // 阅读统计：旧数据缺字段补零，非数字/负数一律归零，避免把脏值带进累计；
+      // daily/log/views 是年度报告 2027 起的明细，必须原样保留并归一化，不能重建对象丢掉。
       {
         const rs = (d.readStats && typeof d.readStats === 'object' && !Array.isArray(d.readStats)) ? d.readStats : {};
         const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
-        d.readStats = { seconds: num(rs.seconds), pages: num(rs.pages) };
+        const normList = v => Array.isArray(v)
+          ? [...new Set(v.map(x => String(x ?? '').trim()).filter(Boolean))].slice(0, 12) : [];
+        const next = { seconds: num(rs.seconds), pages: num(rs.pages) };
+        if (rs.daily && typeof rs.daily === 'object' && !Array.isArray(rs.daily)) {
+          const daily = {};
+          for (const [day, v] of Object.entries(rs.daily)) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !v || typeof v !== 'object') continue;
+            daily[day] = { seconds: num(v.seconds), pages: num(v.pages) };
+          }
+          next.daily = daily;
+        }
+        next.log = Array.isArray(rs.log)
+          ? rs.log.filter(x => x && typeof x === 'object' && x.t && x.c).map(x => ({
+            t: String(x.t).slice(0, 40), c: String(x.c).slice(0, 80),
+            s: num(x.s), p: num(x.p), tags: normList(x.tags), authors: normList(x.authors)
+          })) : [];
+        next.views = Array.isArray(rs.views)
+          ? rs.views.filter(x => x && typeof x === 'object' && x.t && x.c).map(x => ({
+            t: String(x.t).slice(0, 40), c: String(x.c).slice(0, 80)
+          })) : [];
+        this._trimReadLog(next);
+        d.readStats = next;
       }
       // Ehentai-Tag 绑定关系：必须是普通对象，脏值一律重置为空表。
       d.ehBindings = (d.ehBindings && typeof d.ehBindings === 'object' && !Array.isArray(d.ehBindings)) ? d.ehBindings : {};
@@ -806,26 +841,61 @@ class Store {
   /**
    * 累计阅读统计（阅读时长秒数 + 翻页数）。前端周期性上报增量，这里只做归一化与合并。
    * 单次上报设上限，避免异常/乱传把统计写成天文数字；返回合并后的快照供前端核对。
+   * meta：{ view, comicId, tags, authors }。年度报告 2027 起按 log/views 精确统计，
+   * 不回溯拆分历史累计 seconds/pages；log 只保留近两年，防止 user.json 无界增长。
    */
-  addReadStats(seconds, pages) {
+  addReadStats(seconds, pages, meta = {}) {
     const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
     const rs = this.data.readStats || (this.data.readStats = { seconds: 0, pages: 0 });
     const addSec = Math.min(num(seconds), 86400);
     const addPages = Math.min(num(pages), 100000);
     rs.seconds = (Number.isFinite(rs.seconds) && rs.seconds > 0 ? rs.seconds : 0) + addSec;
     rs.pages = (Number.isFinite(rs.pages) && rs.pages > 0 ? rs.pages : 0) + addPages;
+    const d = new Date();
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const now = nowISO();
+    const m = meta && typeof meta === 'object' ? meta : {};
+    const comicId = String(m.comicId || '').trim().slice(0, 80);
     // 年度报告按自然年统计：daily 按本地日期累加，从本次生效起记录；
     // 历史累计的 seconds/pages 无法回溯拆分到具体某一天，报告里另作「累计至今」参考。
     if (addSec > 0 || addPages > 0) {
       const daily = rs.daily && typeof rs.daily === 'object' && !Array.isArray(rs.daily) ? rs.daily : (rs.daily = {});
-      const d = new Date();
-      const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const slot = daily[day] && typeof daily[day] === 'object' ? daily[day] : (daily[day] = { seconds: 0, pages: 0 });
       slot.seconds = (Number(slot.seconds) > 0 ? Math.floor(Number(slot.seconds)) : 0) + addSec;
       slot.pages = (Number(slot.pages) > 0 ? Math.floor(Number(slot.pages)) : 0) + addPages;
+      if (comicId) {
+        const listOf = v => Array.isArray(v)
+          ? [...new Set(v.map(x => String(x ?? '').trim()).filter(Boolean))].slice(0, 12) : [];
+        const log = Array.isArray(rs.log) ? rs.log : (rs.log = []);
+        log.push({ t: now, c: comicId, s: addSec, p: addPages, tags: listOf(m.tags), authors: listOf(m.authors) });
+      }
     }
+    if (m.view && comicId) {
+      const views = Array.isArray(rs.views) ? rs.views : (rs.views = []);
+      const last = views[views.length - 1];
+      // 5 秒内同一作品重复上报只算一次，避免并发 flush 把观看次数翻倍。
+      const t = Date.parse(now);
+      if (!last || last.c !== comicId || Math.abs(t - Date.parse(String(last.t || ''))) > 5000) {
+        views.push({ t: now, c: comicId });
+      }
+    }
+    if (Array.isArray(rs.log) || Array.isArray(rs.views)) this._trimReadLog(rs);
     this.saveSoon();
     return { seconds: rs.seconds, pages: rs.pages };
+  }
+
+  /** 只保留近两年的阅读明细（按片段时间年份），上限 30000 条；daily 同样按两年裁剪。 */
+  _trimReadLog(rs) {
+    const minYear = new Date().getFullYear() - 1;
+    const keep = arr => {
+      const out = arr.filter(x => x && Number(String(x.t || '').slice(0, 4)) >= minYear);
+      return out.length > 30000 ? out.slice(-30000) : out;
+    };
+    if (Array.isArray(rs.log)) rs.log = keep(rs.log);
+    if (Array.isArray(rs.views)) rs.views = keep(rs.views);
+    if (rs.daily && typeof rs.daily === 'object') {
+      for (const k of Object.keys(rs.daily)) if (Number(k.slice(0, 4)) < minYear) delete rs.daily[k];
+    }
   }
 
   get readStats() { return this.data.readStats || { seconds: 0, pages: 0 }; }

@@ -506,17 +506,28 @@ function renameComicFolderForFetched(c, remote) {
   if (!code) return res;
   // 分集规范显示名「原标题（第N話）」已由 metadata 生成；目录命名的原标题取 chapterBaseTitle，
   // 没有时从显示名剥掉「（第N話）」尾缀，避免把界面话序括号带进文件夹名。
+  // 站点原始完整标题（siteRawTitle）直接用于目录命名：原串已含分集信息（如「… | 第2話 無修正版」），
+  // 不再拆开重拼、也不再叠加 _第N話_；界面显示名仍按原规则降噪，不受影响。
   const marker = String(meta.chapterMarker || c.chapterMarker || '').trim();
   const fallbackTitle = stripChapterDisplayMarker(meta.title || c.title || '', marker);
-  const originalTitle = folderNaming.originalTitleOf(meta.chapterBaseTitle || fallbackTitle);
+  const baseTitle = folderNaming.originalTitleOf(meta.chapterBaseTitle || fallbackTitle);
+  const siteRaw = folderNaming.originalTitleOf(meta.siteRawTitle || '');
+  // 站点分集页 h1 为「完整原标题 | 第N話 分集名」；目录命名按用户口径「第几话在前、然后是原标题」，
+  // 把 | 右侧的话序/分集标签移到最前，原标题与分集名一字不删，末尾仍由 folderNameOf 保留 _禁漫号。
+  const parts = siteRaw.split(/\s*\|\s*/);
+  const ordered = parts.length === 2 && /^第\s*\d+\s*[話话章回卷]/.test(parts[1])
+    ? parts[1] + ' | ' + parts[0]
+    : siteRaw;
+  const originalTitle = ordered || baseTitle;
+  const folderMarker = siteRaw ? '' : marker;
   // 作者统一走 author-tags 规则：去掉括号别名（(松竜)→松竜）、带空格的社团名整体保留（不拆成多个作者）。
-  const authors = normalizeAuthorTagsForTitle(meta.authors || c.authors || [], [originalTitle], 10);
+  const authors = normalizeAuthorTagsForTitle(meta.authors || c.authors || [], [baseTitle], 10);
   const name = marker && meta.title
     ? String(meta.title).replace(/\s+/g, ' ').trim()
-    : displayTitleOf(originalTitle, code, authors, { strict: true });
+    : displayTitleOf(baseTitle, code, authors, { strict: true });
   res.name = name;
   // 双语副标题：中文当主标题显示，日文原标题存 altTitle 显示在下方；已有副标题不覆盖。
-  const pair = marker ? null : pickTitlesFromName(originalTitle, code, { authors, strict: true });
+  const pair = marker ? null : pickTitlesFromName(baseTitle, code, { authors, strict: true });
   const folderAlt = c.folderName ? (parseFolderName(c.folderName).altTitle || '') : '';
   const alt = (pair && pair.altTitle) || folderAlt;
   if (alt) {
@@ -527,11 +538,11 @@ function renameComicFolderForFetched(c, remote) {
   // 每个抓取到的完整原标题都记入「标题降噪记忆」；严格模式拿不准（name 为空）另记疑问清单并导出清单，
   // 供用户逐条分析。记录失败只记日志，绝不影响抓取/改名结果。
   try {
-    titleNoiseMemory.record({ comicId: c.id, code, originalTitle, authors, displayTitle: name });
+    titleNoiseMemory.record({ comicId: c.id, code, originalTitle: baseTitle, authors, displayTitle: name });
   } catch (e) {
     console.error('记录标题降噪记忆失败', e && e.message);
   }
-  res.renamed = renameComicFolderToTitle(c, originalTitle, marker);
+  res.renamed = renameComicFolderToTitle(c, originalTitle, folderMarker);
   res.folderName = c.folderName || res.folderName;
   return res;
 }
@@ -1319,11 +1330,13 @@ function sortComics(list, sort) {
  *  分页参数不进 key：这里返回的是全量有序结果，切片在调用处做。 */
 let queryCache = { rev: -1, key: '', list: null };
 function queryKey(params) {
-  return ['q', 'tag', 'tagField', 'author', 'favorite', 'collection', 'folder', 'tagMode', 'sort']
+  return ['q', 'searchField', 'tag', 'tagField', 'author', 'favorite', 'collection', 'folder', 'tagMode', 'sort']
     .map(k => k + '=' + (params.get(k) || '')).join('&');
 }
 /** tagField 白名单：只允许按作品自身的元数据字段过滤，避免任意字段被拼进来。 */
 const TAG_FIELD_KEYS = { tags: 'tags', characters: 'characters', works: 'works', authors: 'authors', shelfTags: 'shelfTags' };
+/** 搜索栏字段包含匹配白名单：与详情页四类标签一一对应，非法值一律回落综合全文搜索。 */
+const SEARCH_FIELD_KEYS = new Set(searchQuery.SEARCH_FIELD_KEYS);
 function queryComics(params) {
   const sort = params.get('sort') || 'added';
   const key = queryKey(params);
@@ -1362,11 +1375,17 @@ function queryComics(params) {
   const tagMode = params.get('tagMode') || 'comic';
   const tagField = params.get('tagField') || '';
   if (q) {
-    // 仅 / 与 + 为复杂搜索触发符：简单搜索支持 -词 排除（全字段），
-    // 含 / 或 + 走复杂搜索（/标签、标题文本，+ 包含 / - 排除，neg 子句取反）。
-    const parsed = searchQuery.parseSearchQuery(q);
-    if (parsed.mode === 'complex') list = list.filter(c => searchQuery.matchComplex(c, parsed, store, store.revision));
-    else list = list.filter(c => searchQuery.matchSimple(c, parsed, null, store, store.revision));
+    const searchField = params.get('searchField') || '';
+    if (SEARCH_FIELD_KEYS.has(searchField)) {
+      // 搜索栏选中了具体字段：只在该字段内做归一化包含匹配（复用 search-query 唯一权威）。
+      list = list.filter(c => searchQuery.matchField(c, q, searchField, store, store.revision));
+    } else {
+      // 仅 / 与 + 为复杂搜索触发符：简单搜索支持 -词 排除（全字段），
+      // 含 / 或 + 走复杂搜索（/标签、标题文本，+ 包含 / - 排除，neg 子句取反）。
+      const parsed = searchQuery.parseSearchQuery(q);
+      if (parsed.mode === 'complex') list = list.filter(c => searchQuery.matchComplex(c, parsed, store, store.revision));
+      else list = list.filter(c => searchQuery.matchSimple(c, parsed, null, store, store.revision));
+    }
   }
   if (collection) list = list.filter(c => c.favorite && (c.collectionId || 'default') === collection);
   if (folder && !dupFolder) list = list.filter(c => inFolder(c, folder));

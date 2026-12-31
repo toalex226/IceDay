@@ -267,9 +267,10 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       if (on && c.lost) return sendJson(res, 400, { error: '失联作品无法收藏' });
       c.favorite = on;
       if (on) {
+        c.favoritedAt = nowISO();
         const want = String(body.collectionId || c.collectionId || 'default');
         c.collectionId = store.collection(want) ? want : 'default';
-      } else delete c.collectionId;
+      } else { delete c.collectionId; delete c.favoritedAt; }
     } else if (what === 'like') {
       c.liked = body.value === undefined ? !c.liked : !!body.value;
     } else if (what === 'meta') {

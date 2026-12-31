@@ -1,111 +1,172 @@
 /* IceDay 前端 · year-report.js
- * 「关于 IceDay → 年度报告」：按自然年展示阅读足迹、当年入库本数与最常看的标签。
- * 由 about.js 的 report 子页调用 loadYearReport(body, presetYear)；只读统计，不写数据。
- * 本项目不使用打包器，脚本按顺序共享全局作用域（esc / api / toast / fmtReadSeconds / showRecDetail）。
+ * 「关于 IceDay → 年度报告」：2027 起 12 页逐页翻页；「统计数据」：个人中心历史数据 + 书库常用统计。
+ * 由 about.js 的 report / stats 子页调用；只读统计，不写数据。
+ * 本项目不使用打包器，脚本按顺序共享全局作用域（esc / api / aboutLoadingHtml / aboutErrorHtml）。
  */
 'use strict';
 
-const YEAR_REPORT_FIRST_YEAR = 2026; // 项目起始年；此后按自然年自动追加（如 2027）
+const YEAR_REPORT_FIRST_YEAR = 2027;
+const YEAR_REPORT_TOTAL = 12;
+let yrKeyBound = false;
 
 function yrNum(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+function yrHours(sec) { return String(Math.round((Math.max(0, Number(sec) || 0) / 3600) * 10) / 10); }
 function yrDate(iso) { return iso ? String(iso).slice(0, 10) : ''; }
-function yrBarHtml(label, value, max, unit = '') {
-  const pct = max > 0 ? Math.max(2, Math.round((value / max) * 100)) : 0;
-  return `<div class="yr-rank-row"><span class="yr-rank-name" title="${esc(label)}">${esc(label)}</span>`
-    + `<span class="yr-rank-track"><span class="yr-rank-fill" style="width:${pct}%"></span></span>`
-    + `<span class="yr-rank-val">${yrNum(value)}${esc(unit)}</span></div>`;
+function yrCover(c, cls = 'yrp-cover') {
+  if (!c || !c.coverUrl) return `<span class="${cls} yrp-nocover">无封面</span>`;
+  return `<img class="${cls}" src="${esc(c.coverUrl)}" alt="" loading="lazy">`;
+}
+function yrEmpty(text) { return `<div class="yrp-empty">${esc(text || '这一年还没有这项记录')}</div>`; }
+function yrRankRows(list, unit = ' 部') {
+  if (!list || !list.length) return yrEmpty('暂无统计');
+  const max = Math.max(1, ...list.map(x => Number(x.count) || 0));
+  return list.map(t => `<div class="yr-rank-row"><span class="yr-rank-name" title="${esc(t.name)}">${esc(t.name)}</span>`
+    + `<span class="yr-rank-track"><span class="yr-rank-fill" style="width:${Math.max(2, Math.round(((Number(t.count) || 0) / max) * 100))}%"></span></span>`
+    + `<span class="yr-rank-val">${yrNum(t.count)}${esc(unit)}</span></div>`).join('');
 }
 
-function yrHtml(r) {
-  const s = r.stats || {}, monthly = r.monthly || [];
+/** 六维雷达图（纯 SVG，零依赖）：六个维度对应阅读时长 Top 6 标签。 */
+function yrRadar(list) {
+  if (!list || !list.length) return yrEmpty('还没有按阅读统计的标签');
+  const cx = 130, cy = 126, R = 84, n = list.length;
+  const pt = (i, r) => {
+    const a = (-Math.PI / 2) + (i * 2 * Math.PI / n);
+    return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  };
+  const poly = factor => list.map((_, i) => pt(i, R * factor).map(v => v.toFixed(1)).join(',')).join(' ');
+  const grid = [0.33, 0.66, 1].map(f => `<polygon points="${poly(f)}" fill="none" stroke="var(--line)" stroke-width="1"/>`).join('');
+  const axes = list.map((_, i) => {
+    const [x, y] = pt(i, R);
+    return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`;
+  }).join('');
+  const data = `<polygon points="${list.map((t, i) => pt(i, R * Math.max(0.06, (Number(t.score) || 0) / 100)).map(v => v.toFixed(1)).join(',')).join(' ')}"
+    fill="rgba(99,102,241,.22)" stroke="var(--accent)" stroke-width="2"/>`;
+  const labels = list.map((t, i) => {
+    const [x, y] = pt(i, R + 22);
+    const anchor = x < cx - 8 ? 'end' : x > cx + 8 ? 'start' : 'middle';
+    return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" font-size="11" fill="var(--text)">${esc(t.name)}</text>`
+      + `<text x="${x.toFixed(1)}" y="${(y + 18).toFixed(1)}" text-anchor="${anchor}" font-size="10" fill="var(--muted)">${yrHours(t.seconds)} 小时</text>`;
+  }).join('');
+  return `<div class="yrp-radar"><svg viewBox="0 0 260 268" role="img" aria-label="阅读最多标签六维图">${grid}${axes}${data}${labels}</svg></div>`;
+}
+
+function yrSlide(i, r) {
+  const p = r.pages || {}, p1 = p.p1 || {}, p3 = p.p3 || {}, p5 = p.p5 || {}, p8 = p.p8 || {};
+  const tag = v => v ? `「${esc(v)}」` : '—';
+  switch (i) {
+    case 0: return `<div class="yrp-kicker">01 / 已使用软件</div>
+      <h2 class="yrp-title">${p1.usedYears > 0 ? `已经陪你走过 <em>${yrNum(p1.usedYears)}</em> 年` : `这是与你相遇的 <em>第 1 年</em>`}</h2>
+      <p class="yrp-sub">已陪伴 ${yrNum(p1.usedDays)} 天</p>
+      <div class="yrp-stat"><b>${yrNum(p1.addedComics)}</b><span>本今年入库漫画</span></div>
+      <p class="yrp-line">今年入库漫画 ${yrNum(p1.addedComics)} 本，最多的标签为 ${tag(p1.topAddedTag && p1.topAddedTag.name)}${p1.topAddedTag ? `（${yrNum(p1.topAddedTag.count)} 本）` : ''}</p>`;
+    case 1: return `<div class="yrp-kicker">02 / 序章</div>
+      <h2 class="yrp-quote">这是第一年。<br>也希望和你还有下一年。</h2>`;
+    case 2: return `<div class="yrp-kicker">03 / 阅读时长</div>
+      <h2 class="yrp-title">今年你累计了阅读了 <em>${yrHours(p3.seconds)}</em> 小时？</h2>
+      <p class="yrp-line">最常看的标签是 ${tag(p3.topTag && p3.topTag.name)}，看来你真是对这个标签情有独钟啊。</p>`;
+    case 3: return `<div class="yrp-kicker">04 / 兴趣版图</div>
+      <h2 class="yrp-title-sm">让我们看看，你还对哪些标签有兴趣呢？</h2>
+      ${yrRadar(p.p4 && p.p4.radar)}`;
+    case 4: return `<div class="yrp-kicker">05 / 最爱的标签</div>
+      <h2 class="yrp-bigword">${esc(p5.favoriteTag || '—')}</h2>
+      <p class="yrp-line">今年你看了 ${esc(p5.favoriteTag || '—')} 标签 ${yrHours(p5.seconds)} 个小时${p5.analogy ? `，相当于 ${esc(p5.analogy.text)} 了 ${yrNum(p5.analogy.count)} 次` : ''}。</p>
+      <p class="yrp-cry">${esc(p5.leastTag || '—')} 在哭泣哦</p>
+      ${p5.favoriteComic ? `<div class="yrp-cardline">${yrCover(p5.favoriteComic, 'yrp-mini')}
+        <div><b>${esc(p5.favoriteComic.title)}</b><small>这个标签下看得最久的一部 · ${yrHours(p5.favoriteComic.seconds)} 小时</small></div></div>` : ''}`;
+    case 5: return `<div class="yrp-kicker">06 / 最投入的一天</div>
+      ${p.p6 ? `<h2 class="yrp-title-sm">${esc(p.p6.date)}，你看《${esc(p.p6.comic ? p.p6.comic.title : '')}》长达 <em>${yrHours(p.p6.seconds)}</em> 小时</h2>
+        <div class="yrp-feature">${yrCover(p.p6.comic, 'yrp-poster')}<div class="yrp-feature-meta"><b>${esc(p.p6.comic ? p.p6.comic.title : '')}</b><span>${esc(p.p6.date)} · ${yrHours(p.p6.seconds)} 小时</span></div></div>`
+        : yrEmpty('这一年还没有单日阅读记录')}`;
+    case 6: return `<div class="yrp-kicker">07 / 深夜时分</div>
+      ${p.p7 ? `<h2 class="yrp-title-sm">最晚的一次，是 ${esc(p.p7.date)} 的 <em>${esc(p.p7.clock)}</em></h2>
+        <p class="yrp-line">那时你还在看 ${tag(p.p7.comic && p.p7.comic.title)}</p>
+        ${p.p7.comic ? `<div class="yrp-cardline">${yrCover(p.p7.comic, 'yrp-mini')}<div><b>${esc(p.p7.comic.title)}</b><small>${esc(p.p7.date)} ${esc(p.p7.clock)}</small></div></div>` : ''}`
+        : yrEmpty('这一年没有熬夜到凌晨的阅读记录')}`;
+    case 7: return `<div class="yrp-kicker">08 / 晚饭时段 · ${esc(p8.range || '17:00–19:59')}</div>
+      <h2 class="yrp-quote">都到饭点了，你还在看《${esc(p8.comic ? p8.comic.title : '—')}》，<br>难道不吃饭吗？<br>哦，原来是精神食粮啊。</h2>
+      <p class="yrp-sub">这个时段共看了 ${yrNum(p8.count)} 次</p>`;
+    case 8: return `<div class="yrp-kicker">09 / 反复回味</div>
+      ${p.p9 ? `<h2 class="yrp-title-sm">今年你共看这部作品 <em>${yrNum(p.p9.views)}</em> 次，哈，看来你和"它"都认识它了呢。</h2>
+        <div class="yrp-feature">${yrCover(p.p9, 'yrp-poster')}<div class="yrp-feature-meta"><b>${esc(p.p9.title)}</b><span>${yrNum(p.p9.views)} 次</span></div></div>`
+        : yrEmpty('这一年还没有重复观看的记录')}`;
+    case 9: return `<div class="yrp-kicker">10 / 时长 TOP 4</div>
+      <h2 class="yrp-title-sm">这四部作品，陪你度过了最多时光</h2>
+      ${(p.p10 || []).length ? `<div class="yrp-grid4">${p.p10.map(c => `<div class="yrp-minicard">${yrCover(c, 'yrp-cardcover')}
+        <b title="${esc(c.title)}">${esc(c.title)}</b><small>${yrHours(c.seconds)} 小时</small></div>`).join('')}</div>`
+        : yrEmpty('这一年还没有阅读时长记录')}`;
+    case 10: return `<div class="yrp-kicker">11 / 最爱的作者</div>
+      ${p.p11 ? `<h2 class="yrp-bigword">${esc(p.p11.author)}</h2>
+        <div class="yrp-nums"><div><b>${yrNum(p.p11.addedComics)}</b><span>名下今年入库</span></div>
+          <div><b>${yrHours(p.p11.seconds)}</b><span>阅读时长（小时）</span></div>
+          <div><b>${yrNum(p.p11.favorites)}</b><span>名下收藏</span></div></div>`
+        : yrEmpty('这一年还没有作者阅读记录')}`;
+    case 11: return `<div class="yrp-kicker">12 / 猜你喜欢</div>
+      <h2 class="yrp-title-sm">猜你喜欢</h2>
+      ${(p.p12 || []).length ? `<div class="yrp-authors">${p.p12.map(a =>
+        `<div class="yrp-author"><b>${esc(a.name)}</b><small>书库里 ${yrNum(a.addedComics)} 部，还没来得及读</small></div>`).join('')}</div>`
+        : yrEmpty('暂时没有可推荐的作者')}`;
+    default: return '';
+  }
+}
+
+function yrRenderShell(r) {
   const nowYear = new Date().getFullYear();
   const years = [];
-  for (let y = YEAR_REPORT_FIRST_YEAR; y <= nowYear; y++) years.push(y);
+  for (let y = YEAR_REPORT_FIRST_YEAR; y <= Math.max(nowYear, YEAR_REPORT_FIRST_YEAR); y++) years.push(y);
   if (!years.includes(r.year)) years.unshift(r.year);
   years.sort((a, b) => a - b);
-
-  const empty = !s.readComics && !s.addedComics;
-  const maxRead = Math.max(1, ...monthly.map(m => m.readComics || 0));
-  const maxAdded = Math.max(1, ...monthly.map(m => m.addedComics || 0));
-  const maxTag = (r.topTags || []).length ? r.topTags[0].count : 1;
-  const maxAuthor = (r.topAuthors || []).length ? r.topAuthors[0].count : 1;
-
-  const yearBar = `<div class="yr-years">${years.map(y =>
+  const bar = `<div class="yr-years">${years.map(y =>
     `<button type="button" class="yr-year ${y === r.year ? 'on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
-  if (empty) {
-    return `<div class="year-report">${yearBar}<div class="yr-empty">
-      <div class="yr-empty-title">${esc(r.year)} 年还没有记录</div>
-      <p>这一年内还没有读过或入库任何作品。读过的作品、入库时间与书评书签都会自动汇总成年度报告。</p>
-    </div></div>`;
-  }
-
-  const dailyNote = s.dailySince
-    ? `按日统计自 ${esc(s.dailySince)} 起；此前的累计数据无法拆分到具体年份`
-    : '按日阅读记录将从本次更新后开始积累，历史累计数据无法拆分到具体年份';
-  const totalNote = `累计至今（含往年，仅供参考）：${esc(fmtReadSeconds(s.totalSeconds))} · ${yrNum(s.totalPages)} 页`;
-  const daysNote = s.firstRead ? `${esc(yrDate(s.firstRead))} ～ ${esc(yrDate(s.lastRead))}` : '暂无阅读日期';
-
-  return `<div class="year-report">
-    ${yearBar}
-    <section class="yr-hero">
-      <div class="yr-hero-tag">${esc(r.year)} ANNUAL REPORT</div>
-      <h2>${esc(r.year)} 年的阅读足迹</h2>
-      <p>统计区间：${esc(r.range.start)} 至 ${esc(r.range.end)}（不含当日零点） · ${esc(daysNote)}</p>
-    </section>
-
-    <section class="yr-grid">
-      <div class="yr-card yr-main"><div class="yr-label">这一年看了</div><div class="yr-big">${yrNum(s.readComics)}<small>本</small></div><div class="yr-sub">活跃 ${yrNum(s.activeDays)} 天 · 最长连续 ${yrNum(s.longestStreak)} 天</div></div>
-      <div class="yr-card yr-main"><div class="yr-label">这一年入库</div><div class="yr-big">${yrNum(s.addedComics)}<small>本</small></div><div class="yr-sub">共 ${yrNum(s.addedPages)} 页</div></div>
-      <div class="yr-card yr-main yr-accent"><div class="yr-label">最常看的标签</div><div class="yr-word">${s.topTag ? esc(s.topTag.name) : '—'}</div><div class="yr-sub">${s.topTag ? `出现于 ${yrNum(s.topTag.count)} 本读过的作品` : '暂无标签统计'}</div></div>
-      <div class="yr-card yr-main"><div class="yr-label">阅读时长与页数</div><div class="yr-mid">${esc(fmtReadSeconds(s.seconds))} <span class="yr-sep">·</span> ${yrNum(s.pages)} 页</div><div class="yr-sub">${esc(dailyNote)}</div><div class="yr-foot">${esc(totalNote)}</div></div>
-    </section>
-
-    <section class="yr-card yr-panel">
-      <h3>12 个月分布</h3>
-      <div class="yr-months">${monthly.map(m => {
-        const hRead = Math.round(((m.readComics || 0) / maxRead) * 100);
-        const hAdd = Math.round(((m.addedComics || 0) / maxAdded) * 100);
-        return `<div class="yr-month" title="${m.month} 月：读过 ${m.readComics} 本 / 入库 ${m.addedComics} 本 / 活跃 ${m.activeDays} 天">
-          <div class="yr-bars"><span class="yr-bar add" style="height:${hAdd}%"></span><span class="yr-bar read" style="height:${hRead}%"></span></div>
-          <span class="yr-month-name">${m.month}月</span>
-          <span class="yr-month-num">${m.readComics || m.addedComics ? `${m.readComics}/${m.addedComics}` : ''}</span>
-        </div>`;
-      }).join('')}</div>
-      <div class="yr-legend"><span><i class="read"></i>读过本数</span><span><i class="add"></i>入库本数</span></div>
-    </section>
-
-    <div class="yr-two">
-      <section class="yr-card yr-panel"><h3>常看标签 TOP ${Math.min(10, (r.topTags || []).length)}</h3>
-        ${(r.topTags || []).length ? r.topTags.map(t => yrBarHtml(t.name, t.count, maxTag, ' 本')).join('') : '<p class="yr-none">暂无标签记录</p>'}
-      </section>
-      <section class="yr-card yr-panel"><h3>常看作者 TOP ${Math.min(5, (r.topAuthors || []).length)}</h3>
-        ${(r.topAuthors || []).length ? r.topAuthors.map(a => yrBarHtml(a.name, a.count, maxAuthor, ' 本')).join('') : '<p class="yr-none">暂无作者记录</p>'}
-      </section>
-    </div>
-
-    ${(r.recent || []).length ? `<section class="yr-card yr-panel"><h3>最近读过</h3>
-      <div class="yr-items">${r.recent.map(c => `<button type="button" class="yr-item" data-openid="${esc(c.id)}">
-        ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" loading="lazy">` : '<span class="yr-noimg"></span>'}
-        <span class="yr-item-text"><b title="${esc(c.title)}">${esc(c.title || '未命名')}</b><small>${esc(yrDate(c.lastRead))}${c.code ? ' · ' + esc(c.code) : ''}</small></span>
-      </button>`).join('')}</div></section>` : ''}
-
-    ${((r.reviews || []).length || (r.bookmarks || []).length) ? `<div class="yr-two">
-      ${(r.reviews || []).length ? `<section class="yr-card yr-panel"><h3>这一年的书评</h3>
-        ${r.reviews.map(v => `<div class="yr-note" data-openid="${esc(v.id)}"><div class="yr-note-head"><b>${esc(v.title || '未命名')}</b><small>${esc(yrDate(v.createdAt))}</small></div><p>${esc(v.text)}</p></div>`).join('')}
-      </section>` : ''}
-      ${(r.bookmarks || []).length ? `<section class="yr-card yr-panel"><h3>这一年的书签</h3>
-        ${r.bookmarks.map(b => `<div class="yr-note" data-openid="${esc(b.comicId)}"><div class="yr-note-head"><b>${esc(b.title || '未命名')}</b><small>${esc(yrDate(b.createdAt))}</small></div><p>第 ${yrNum(b.page ? Number(b.page) + 1 : 1)} 页${b.reason ? ' · ' + esc(b.reason) : ''}</p></div>`).join('')}
-      </section>` : ''}
-    </div>` : ''}
+  const dots = Array.from({ length: YEAR_REPORT_TOTAL }, (_, i) =>
+    `<button type="button" class="yrp-dot" data-yrp="${i}" title="第 ${i + 1} 页" aria-label="第 ${i + 1} 页"></button>`).join('');
+  return `<div class="year-report yrp-wrap">
+    ${bar}
+    <div class="yrp-stage">${Array.from({ length: YEAR_REPORT_TOTAL }, (_, i) =>
+      `<section class="yrp-slide" data-yrp-slide="${i}"${i ? ' hidden' : ''}>${yrSlide(i, r)}</section>`).join('')}</div>
+    <div class="yrp-nav"><button type="button" class="btn small" id="yrpPrev">‹ 上一页</button>
+      <div class="yrp-dots">${dots}</div>
+      <span class="yrp-count" id="yrpCount">1 / ${YEAR_REPORT_TOTAL}</span>
+      <button type="button" class="btn small" id="yrpNext">下一页 ›</button></div>
+    <div class="hint" style="margin:8px 0 0;text-align:center">支持键盘 ← / → 翻页 · 报告从 2027 年开始统计</div>
   </div>`;
 }
 
-/** 关于 IceDay → 年度报告：加载指定年份并渲染子页内容。 */
+function yrShowPage(idx) {
+  const box = document.querySelector('.yrp-stage');
+  if (!box) return;
+  const i = Math.max(0, Math.min(YEAR_REPORT_TOTAL - 1, idx));
+  box.querySelectorAll('[data-yrp-slide]').forEach(el => { el.hidden = Number(el.dataset.yrpSlide) !== i; });
+  document.querySelectorAll('.yrp-dot').forEach(el => el.classList.toggle('on', Number(el.dataset.yrp) === i));
+  const prev = document.getElementById('yrpPrev'), next = document.getElementById('yrpNext');
+  if (prev) prev.disabled = i === 0;
+  if (next) next.disabled = i === YEAR_REPORT_TOTAL - 1;
+  const cnt = document.getElementById('yrpCount');
+  if (cnt) cnt.textContent = `${i + 1} / ${YEAR_REPORT_TOTAL}`;
+}
+
+function yrBindKeys() {
+  if (yrKeyBound) return;
+  yrKeyBound = true;
+  document.addEventListener('keydown', e => {
+    if (typeof aboutState === 'undefined' || aboutState.sub !== 'report') return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      const cur = document.querySelector('[data-yrp-slide]:not([hidden])');
+      if (cur) { e.preventDefault(); yrShowPage(Number(cur.dataset.yrpSlide) + 1); }
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      const cur = document.querySelector('[data-yrp-slide]:not([hidden])');
+      if (cur) { e.preventDefault(); yrShowPage(Number(cur.dataset.yrpSlide) - 1); }
+    }
+  });
+}
+
+/** 关于 IceDay → 年度报告：加载 2027 起年报并进入 12 页逐页翻页。 */
 async function loadYearReport(body, presetYear = null) {
   if (!body) return;
   const nowYear = new Date().getFullYear();
   const year = Number.isInteger(presetYear) && presetYear >= YEAR_REPORT_FIRST_YEAR && presetYear <= nowYear
-    ? presetYear : nowYear;
+    ? presetYear : Math.max(YEAR_REPORT_FIRST_YEAR, nowYear);
   aboutState.reportYear = year;
   body.innerHTML = aboutLoadingHtml('正在生成年度报告…');
   let r;
@@ -117,11 +178,56 @@ async function loadYearReport(body, presetYear = null) {
     return;
   }
   if (aboutState.sub !== 'report') return;
-  body.innerHTML = yrHtml(r);
+  body.innerHTML = yrRenderShell(r);
+  yrBindKeys();
+  yrShowPage(0);
   body.querySelectorAll('.yr-year').forEach(btn => {
     btn.onclick = () => loadYearReport(body, Number(btn.dataset.year));
   });
-  body.querySelectorAll('[data-openid]').forEach(el => {
-    el.onclick = () => { if (typeof showRecDetail === 'function') showRecDetail(el.dataset.openid); };
-  });
+  const prev = document.getElementById('yrpPrev'), next = document.getElementById('yrpNext');
+  if (prev) prev.onclick = () => {
+    const cur = document.querySelector('[data-yrp-slide]:not([hidden])');
+    if (cur) yrShowPage(Number(cur.dataset.yrpSlide) - 1);
+  };
+  if (next) next.onclick = () => {
+    const cur = document.querySelector('[data-yrp-slide]:not([hidden])');
+    if (cur) yrShowPage(Number(cur.dataset.yrpSlide) + 1);
+  };
+  body.querySelectorAll('.yrp-dot').forEach(dot => { dot.onclick = () => yrShowPage(Number(dot.dataset.yrp)); });
+}
+
+/** 关于 IceDay → 统计数据：个人中心历史数据 + 书库常用统计（只读）。 */
+async function loadStats(body) {
+  if (!body) return;
+  body.innerHTML = aboutLoadingHtml('正在汇总统计数据…');
+  let r;
+  try { r = await api('/api/stats'); }
+  catch (e) {
+    body.innerHTML = aboutErrorHtml('读取统计数据失败', e.message || '请求失败', 'ystRetry', false);
+    const retry = document.getElementById('ystRetry');
+    if (retry) retry.onclick = () => loadStats(body);
+    return;
+  }
+  if (aboutState.sub !== 'stats') return;
+  const p = r.personal || {}, l = r.library || {}, rs = p.readStats || {};
+  body.innerHTML = `<div class="year-report yst-wrap">
+    <section class="yr-hero"><div class="yr-hero-tag">LIBRARY STATISTICS</div><h2>统计数据</h2>
+      <p>个人中心历史数据与书库常用统计，全部来自本地文件，只读汇总。</p></section>
+    <section class="yr-card yr-panel"><h3>个人中心 · 历史数据</h3>
+      <div class="yst-grid">
+        <div><b>${yrNum(p.comics)}</b><span>作品数（书库可见）</span></div>
+        <div><b>${yrNum(p.addedComics)}</b><span>入库作品数</span></div>
+        <div><b>${yrNum(p.reviews)}</b><span>书评</span></div>
+        <div><b>${yrNum(p.favorites)}</b><span>收藏</span></div>
+        <div><b>${esc(fmtReadSeconds(rs.seconds))}</b><span>阅读时长</span></div>
+        <div><b>${yrNum(rs.pages)}</b><span>阅读页数</span></div>
+      </div></section>
+    <section class="yr-card yr-panel"><h3>书库 · 常用统计</h3>
+      ${l.topTag ? `<div class="yst-top">书库内包含最多的标签是 <b>${esc(l.topTag.name)}</b>，共 <b>${yrNum(l.topTag.count)}</b> 部作品</div>` : '<div class="hint">书库还没有标签</div>'}
+      <div class="yst-meta">可见作品 ${yrNum(l.totalComics)} 部 · 合集 ${yrNum(l.bundles)} 个 · 总页数 ${yrNum(l.totalPages)} 页</div>
+      <div class="yr-two">
+        <div><h4>标签包含作品数 TOP 10</h4>${yrRankRows(l.topTags)}</div>
+        <div><h4>作者包含作品数 TOP 10</h4>${yrRankRows(l.topAuthors)}</div>
+      </div></section>
+  </div>`;
 }

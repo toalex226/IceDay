@@ -123,6 +123,21 @@ function normalizeSiteTitle(raw) {
   return t.replace(/\s+/g, ' ').trim();
 }
 
+/** 站点原始完整标题：只去站点名后缀与空白归一，不拆括号、不做作品名降噪。
+ *  用于本地文件夹命名（用户要求「直接按抓取到的名字重命名」）：分集页优先取 h1 原文
+ *  （如「[汉化组][作者]作品名 | 第2話 無修正版」），其次 og:title / <title>。 */
+function siteRawTitleOf(html) {
+  const cands = [];
+  for (const h of allInner(html, 'h1')) cands.push(stripTags(h));
+  cands.push(metaContent(html, 'og:title'));
+  cands.push((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
+  for (const raw of cands) {
+    const t = normalizeSiteTitle(raw);
+    if (t && !isSiteName(t) && !/^第\s*\d+\s*[話话章回卷]/.test(t) && t.length >= 4) return t;
+  }
+  return '';
+}
+
 /**
  * 展示用标题归一：站点标题若是「(标签) 作品名 (标签) 禁漫号」格式，
  * 按与文件夹名相同的规则取中间作品名（用于章节标题等展示字段）。
@@ -385,6 +400,7 @@ function parsePhotoChapterHtml(html, wantId) {
     isChapter: true,
     code: String(wantId || pid || ''),
     title,
+    siteRawTitle: siteRawTitleOf(html),
     tags,
     albumId: seriesId,
     chapterSort: sort,
@@ -539,7 +555,7 @@ function assertAlbumPage(html, wantId) {
  *  lenient=true：剪贴板可能只复制了页面片段（缺封面/结构标记），跳过页面身份校验，
  *  由调用方凭 guessAlbumId + 库内同号比对来保证不串名。 */
 function parse18ComicHtml(html, code, options = {}) {
-  const result = { title: '', tags: [], authors: [], characters: [], works: [], description: '', uploader: '', publishDate: '', code: code || '' };
+  const result = { title: '', siteRawTitle: '', tags: [], authors: [], characters: [], works: [], description: '', uploader: '', publishDate: '', code: code || '' };
   if (!html || typeof html !== 'string') return result;
   const head = html.slice(0, 4000);
   if (/<title[^>]*>\s*(?:Just a moment|Attention Required|403 Forbidden)/i.test(head) || /cf-chl-/i.test(head)) {
@@ -549,6 +565,7 @@ function parse18ComicHtml(html, code, options = {}) {
   result.albumId = options.lenient ? albumIdOf(html) : assertAlbumPage(html, wantId);
   if (!result.code && result.albumId) result.code = result.albumId;
   result.title = pickTitle(html);
+  result.siteRawTitle = siteRawTitleOf(html);
   // 标签 / 作者 / 人物同样只在「确实是这一部」的页面上才取，并且统一清洗。
   result.tags = cleanList(dataTypeTexts(html, ['tags', 'tag', 'genre', 'genres', 'category', 'categories']), 30, 40);
   // data-type 之外再按「作者：」这类中文标签兜一遍，防止站点改版只保留标签文字、去掉 data-type。
@@ -1079,6 +1096,7 @@ function chapterMetaFromAlbumPage(html, wantId, raw, chs) {
     isChapter: true,
     code: String(wantId),
     title: chapterTitle,
+    siteRawTitle: siteRawTitleOf(html),
     tags: album.tags || [],
     authors: album.authors || [],
     characters: album.characters || [],
@@ -1773,4 +1791,4 @@ async function enrich(comic, options = {}) {
   return comic;
 }
 
-module.exports = { parseMetadataHtml, parse18ComicHtml, comicFromEntry, applyMetadata, enrich, fetchOnline, testJmLogin, stopJmWorker, decodeEntities, pickTitle, isSiteName, cleanTitle, guessAlbumId, chapterTitleInfo, chapterDisplayTitle };
+module.exports = { parseMetadataHtml, parse18ComicHtml, parsePhotoChapterHtml, siteRawTitleOf, comicFromEntry, applyMetadata, enrich, fetchOnline, testJmLogin, stopJmWorker, decodeEntities, pickTitle, isSiteName, cleanTitle, guessAlbumId, chapterTitleInfo, chapterDisplayTitle };
