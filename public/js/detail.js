@@ -54,14 +54,19 @@ function chapterItemHtml(ch, i, digits, isCurrent) {
 function chapterRangeText(from, to, total, digits) {
   return `${String(from + 1).padStart(digits, '0')}–${String(to).padStart(digits, '0')} / ${total}`;
 }
-/* 所有作品详情「分类标签」横向传送带：一次只露出约 6~8 个 chip，下方拖动条左右平移查看剩余。
- *  全部 chip 保留在 DOM 里，只裁切可视窗口，事件委托与悬停 × / ✎ 不受影响。 */
-const DETAIL_TAGS_VISIBLE = 7;
+/* 所有作品详情「分类标签」折叠：按真实渲染行数最多 3 行，超出则隐藏多余 chip，
+ *  并让「显示全部」按钮落在第 3 行最后；点它展开全量、再点收起。
+ *  展开态按作品 id 记忆，切换到另一部作品时默认收起。 */
+const DETAIL_TAGS_LINES = 3;
 
 function viewDetail() {
   const c = state.detail;
   const cov = coverState(c);
   const isBundle = !!c.isBundle;
+  if (state.showAllTagsFor !== c.id) {
+    state.showAllTags = false;
+    state.showAllTagsFor = c.id;
+  }
   const editing = !!state.detailEditing;
   // 编辑模式草稿：作品名与封面宽度随「完成编辑」保存；标签沿用原 chip，勾选即时删除。
   if (editing && state.detailEditId !== c.id) {
@@ -75,8 +80,8 @@ function viewDetail() {
   const effW = editing ? (Number(draft.width) || 0) : savedW;
   const widthStyle = effW ? `;--cov-w:${Math.min(clampCoverW(effW) || 160, maxCoverWidth())}px` : '';
   const tags = visibleMeta(c.tags, 'tags');
-  // 普通作品与合集统一渲染全部 chip，横向窗口与拖动条只裁切可视区（见 setupDetailTagsWindow），
-  // 不动 DOM 与事件委托。
+  // 普通作品与合集统一按真实渲染行数折叠到 3 行（见 setupDetailTagsFold）；
+  // 这里渲染全部 chip，折叠只给多余元素加 hidden，不动 DOM 与事件委托。
   // 带删除叉的标签：悬停放大后露出 ×，点 × 只从这部作品移除，不影响同标签的其他作品。
   const delChip = (t, kind) => `<span class="chip click" data-searchtag="${esc(t)}" data-kind="${kind}" title="${esc(t)}">${esc(t)}<span class="chip-del" data-deltag="${esc(t)}" data-delkind="${kind}" title="从这部作品删除">×</span></span>`;
   // 合集标签同样可编辑：✎ 改名 / × 删除都同步到合集内所有分册（有的改/删，没有的补上）。
@@ -206,7 +211,7 @@ function viewDetail() {
       <div class="field" data-tagfield="characters"><label>登场人物</label><div class="field-values">${chips(c.characters, 'characters')}</div></div>
       <div class="field" data-tagfield="tags"><label>分类标签</label>${editing
         ? `<div class="field-values">${chips(c.tags, 'tags')}</div>`
-        : `<div class="detail-tags-col"><div class="field-values detail-tags" id="detailTags"><div class="detail-tags-track" id="detailTagsTrack">${tags.map(t => isBundle ? bundleChip(t, 'tags') : delChip(t, 'tags')).join('')}<span class="chip add" data-addfield="tags">+</span></div></div><input type="range" class="rec-range detail-tags-range" id="detailTagsRange" min="0" max="0" step="1" value="0" aria-label="拖动查看更多分类标签" hidden></div>`}</div>
+        : `<div class="field-values detail-tags" id="detailTags">${tags.map(t => isBundle ? bundleChip(t, 'tags') : delChip(t, 'tags')).join('')}<span class="chip add" data-addfield="tags">+</span><button type="button" class="chip all detail-tags-toggle" id="toggleTags" hidden>${state.showAllTags ? '收起' : '显示全部'}</button></div>`}</div>
       <div class="field" data-tagfield="authors"><label>作者</label><div class="field-values">${chips(c.authors, 'authors')}</div></div>
       ${progressBlock}
       <div class="detail-actions">
@@ -388,47 +393,60 @@ function syncDetailInfoWidth() {
   const next = w + 'px';
   if (info.style.getPropertyValue('--actions-w') !== next) info.style.setProperty('--actions-w', next);
 }
-/** 所有作品详情分类标签横向传送带：按前 DETAIL_TAGS_VISIBLE 个 chip 实测宽度定窗口宽，
- *  拖条平移 track.scrollLeft 查看剩余；全部 chip 保留在 DOM 中，事件委托与宽度对齐不受影响。 */
-function setupDetailTagsWindow() {
+/** 所有作品详情分类标签按真实行数折叠：量测每个子元素顶边分行，超过 3 行时
+ *  从后往前隐藏多余 chip（只加 hidden，不销毁 DOM），直到「显示全部」落在第 3 行最后。
+ *  展开态显示全部 chip，按钮停在最后一行末尾并变为「收起」；宽度对齐与事件委托不受影响。 */
+function setupDetailTagsFold() {
   const box = document.getElementById('detailTags');
-  const track = document.getElementById('detailTagsTrack');
-  const range = document.getElementById('detailTagsRange');
-  if (!box || !track || !range) return;
-  const col = box.parentElement;
-  const gap = parseFloat(getComputedStyle(track).columnGap || getComputedStyle(track).gap) || 7;
-  const widths = [...track.children].map(el => el.getBoundingClientRect().width).filter(w => w > 0);
-  const n = Math.min(DETAIL_TAGS_VISIBLE, widths.length);
-  const winW = n ? widths.slice(0, n).reduce((a, b) => a + b, 0) + gap * Math.max(0, n - 1) : 0;
-  const avail = col ? col.getBoundingClientRect().width : 0;
-  box.style.maxWidth = winW > 0 ? Math.min(winW + 2, avail || winW + 2) + 'px' : '';
-  const maxScroll = Math.max(0, Math.ceil(track.scrollWidth - box.clientWidth));
-  range.hidden = maxScroll <= 1;
-  range.max = String(Math.max(1, maxScroll));
-  const v = Math.min(Math.max(0, Math.round(Number(range.value) || 0)), maxScroll);
-  range.value = String(v);
-  track.scrollLeft = v;
-  range.oninput = () => { track.scrollLeft = Number(range.value); };
-  track.onscroll = () => {
-    const cur = Math.round(track.scrollLeft);
-    if (Number(range.value) !== cur) range.value = String(cur);
+  const btn = document.getElementById('toggleTags');
+  if (!box || !btn) return;
+  const chips = [...box.querySelectorAll('.chip')].filter(el => el !== btn);
+  // 先复原全部元素再量测，保证 resize / 展开切换都基于当前真实宽度
+  for (const el of chips) el.hidden = false;
+  btn.hidden = false;
+  const rowsOf = () => {
+    const items = [...box.children].filter(el => !el.hidden)
+      .map(el => ({ el, r: el.getBoundingClientRect() }))
+      .filter(x => x.r.width > 0 && x.r.height > 0)
+      .sort((a, b) => a.r.top - b.r.top || a.r.left - b.r.left);
+    const rows = [];
+    for (const x of items) {
+      const last = rows[rows.length - 1];
+      if (last && Math.abs(x.r.top - last.top) < 6) last.items.push(x);
+      else rows.push({ top: x.r.top, items: [x] });
+    }
+    return rows;
   };
+  let rows = rowsOf();
+  if (!state.showAllTags && rows.length > DETAIL_TAGS_LINES) {
+    const reversed = [...chips].reverse();
+    let guard = 0;
+    while (guard++ <= chips.length) {
+      rows = rowsOf();
+      const btnRow = rows.findIndex(row => row.items.some(x => x.el === btn));
+      if (rows.length <= DETAIL_TAGS_LINES && btnRow >= 0 && btnRow < DETAIL_TAGS_LINES) break;
+      const lastChip = reversed.find(el => !el.hidden);
+      if (!lastChip) break;
+      lastChip.hidden = true;
+    }
+  }
+  // 折叠态只要有 chip 被隐藏就必须显示「显示全部」；展开态超过 3 行才保留「收起」
+  btn.hidden = state.showAllTags
+    ? rows.length <= DETAIL_TAGS_LINES
+    : !chips.some(el => el.hidden);
+  btn.textContent = state.showAllTags ? '收起' : '显示全部';
 }
 function setupDetailInfoRow() {
-  setupDetailTagsWindow();
+  setupDetailTagsFold();
   syncDetailInfoWidth();
   syncChapterPanelSize();
   if (detailInfoRowObs) { detailInfoRowObs.disconnect(); detailInfoRowObs = null; }
   if (typeof ResizeObserver === 'function') {
-    let obsRaf = 0;
-    detailInfoRowObs = new ResizeObserver(() => {
-      if (obsRaf) return;
-      obsRaf = requestAnimationFrame(() => { obsRaf = 0; setupDetailTagsWindow(); syncDetailInfoWidth(); syncChapterPanelSize(); });
-    });
+    detailInfoRowObs = new ResizeObserver(() => { syncDetailInfoWidth(); syncChapterPanelSize(); });
     const info = document.querySelector('.detail-info');
     if (info) {
       detailInfoRowObs.observe(info);
-      for (const el of info.querySelectorAll('.field-values:not(#detailTags), .detail-tags-col, .detail-actions, #submitReview, .review-box, .review-view')) detailInfoRowObs.observe(el);
+      for (const el of info.querySelectorAll('.field-values, .detail-actions, #submitReview, .review-box, .review-view')) detailInfoRowObs.observe(el);
     }
   }
   if (!detailInfoRowBound) {
@@ -436,7 +454,7 @@ function setupDetailInfoRow() {
     let raf = 0;
     window.addEventListener('resize', () => {
       if (raf) return;
-      raf = requestAnimationFrame(() => { raf = 0; setupDetailTagsWindow(); syncDetailInfoWidth(); syncChapterPanelSize(); });
+      raf = requestAnimationFrame(() => { raf = 0; setupDetailTagsFold(); syncDetailInfoWidth(); syncChapterPanelSize(); });
     });
   }
 }

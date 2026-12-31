@@ -273,18 +273,25 @@ function cardTagSub(c, tagList, maxTags = 4) {
   };
   const sorted = [...tags].sort((a, b) => order(a) - order(b));
   return {
+    all: [...authors.slice(0, 1), ...sorted],
     sub: [...authors.slice(0, 1), ...sorted.slice(0, maxTags)].join(' · '),
     tip: [authors.length ? '作者：' + authors.join('、') : '', tags.length ? '分类标签：' + sorted.join('、') : ''].filter(Boolean).join('　')
   };
 }
 function card(c, subText, subTitle, fromRec = false) {
-  // 默认副标题：第 1 作者 + 全库高频分类标签（超出的靠 CSS 单行省略），
-  // 鼠标悬停可看完整作者与分类标签。
+  // 默认标签轨道：第 1 作者 + 全量分类标签按全库频次降序，横向窗口露出约 3~4 个，
+  // 卡片自带细拖动条查看剩余；相似推荐传 subTitle 时以共同标签全量作为轨道源。
+  // 悬停可看完整作者与分类标签。
   // 注意：调用处必须传明确的对象，不能用 list.map(card)——map 的第二参数是索引，
   // 会被当成 subText，把 tag 显示成 0、1、2…
   const auto = cardTagSub(c, c.tags, 4);
-  const sub = subText === undefined ? auto.sub : subText;
-  const tip = subTitle === undefined && subText === undefined ? auto.tip : subTitle;
+  const isDefault = subText === undefined && subTitle === undefined;
+  const sub = isDefault ? auto.sub : subText;
+  const tip = isDefault ? auto.tip : subTitle;
+  const trackTags = isDefault ? auto.all
+    : (subTitle ? String(subTitle).split(' · ').filter(Boolean)
+      : (sub ? String(sub).split(' · ').filter(Boolean) : []));
+  const hasAuthor = isDefault && visibleMeta(c.authors, 'authors').filter(Boolean).length > 0;
   // 删除模式连失联作品（本地文件夹已不存在）也能选中，直接移除记录；移动模式只允许非失联的收藏作品
   const sel = state.selectMode && (state.selectKind === 'delete' || (c.favorite && !c.lost));
   // 相似推荐里的卡片走「推荐阅读」通道：退出后要落到被阅读作品的详情页，而不是原详情
@@ -309,7 +316,8 @@ function card(c, subText, subTitle, fromRec = false) {
     <div class="card-cover">${cover}${controls}${c.inFailed ? '<span class="card-flag">抓取失败</span>' : ''}</div>
     <div class="card-title" title="${esc(c.fullTitle || c.title)}">${esc(c.title)}</div>
     ${c.altTitle ? `<div class="card-alt" title="${esc(c.altTitle)}">${esc(c.altTitle)}</div>` : ''}
-    <div class="card-sub"${tip ? ` title="${esc(tip)}"` : ''}>${sub ? esc(sub) : '&nbsp;'}</div>
+    <div class="card-tag-viewport"${tip ? ` title="${esc(tip)}"` : ''}><div class="card-tag-track">${trackTags.map((t, i) => `<span class="tag${i === 0 && hasAuthor ? ' author' : ''}">${esc(t)}</span>`).join('')}</div></div>
+    <input type="range" class="card-tag-range" min="0" max="0" step="1" value="0" aria-label="拖动查看「${esc(c.title)}」的剩余标签" hidden>
   </div>`;
 }
 /** 网格列数始终等于设置里的「每行本数」，作品数量不影响封面大小。
@@ -365,6 +373,48 @@ function setupCoverLoading(root = document) {
   }
   root.querySelectorAll('img[data-src]').forEach(img => coverObserver.observe(img));
   pumpCovers();
+  setupCardTagSliders(root);
+}
+/* 每张卡片的标签拖动条独立计算：窗口宽 = 卡片可用宽，滑块 max = 轨道总宽 - 窗口宽。
+ *  滑块放在 .card 内，需阻止点击冒泡，避免拖动时误触发卡片打开详情。 */
+function syncCardTagSlider(vp) {
+  const card = vp.closest('.card');
+  const track = vp.querySelector('.card-tag-track');
+  const range = card?.querySelector('.card-tag-range');
+  if (!track || !range) return;
+  const max = Math.max(0, Math.ceil(track.scrollWidth - vp.clientWidth));
+  range.hidden = max <= 1;
+  range.max = String(Math.max(1, max));
+  range.value = String(Math.min(Math.max(0, Number(range.value) || 0), max));
+  track.scrollLeft = Number(range.value);
+}
+let cardTagResizeBound = false;
+function setupCardTagSliders(root = document) {
+  root.querySelectorAll('.card-tag-viewport').forEach(vp => {
+    const card = vp.closest('.card');
+    const track = vp.querySelector('.card-tag-track');
+    const range = card?.querySelector('.card-tag-range');
+    if (!track || !range) return;
+    range.oninput = () => { track.scrollLeft = Number(range.value); };
+    range.onclick = e => e.stopPropagation();
+    range.onmousedown = e => e.stopPropagation();
+    track.onscroll = () => {
+      const v = Math.round(track.scrollLeft);
+      if (Number(range.value) !== v) range.value = String(v);
+    };
+    syncCardTagSlider(vp);
+  });
+  if (!cardTagResizeBound) {
+    cardTagResizeBound = true;
+    let raf = 0;
+    window.addEventListener('resize', () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        document.querySelectorAll('.card-tag-viewport').forEach(syncCardTagSlider);
+      });
+    });
+  }
 }
 /* 缩略图渲染进程回填：/thumb 缺缓存时后端流式回退原图，图片已在浏览器侧异步解码完成。
  * 趁解码结果还在，把封面画到 176px 画布导出 WebP 上传缓存（体积约为原 220px JPEG 的四成），之后长期命中 /thumb。

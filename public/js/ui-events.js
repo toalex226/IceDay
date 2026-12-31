@@ -653,6 +653,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'homeMore') return appendHomeRecent();
   // 相似推荐「换一批」：推进批号重抽权重，重新渲染详情（同一个作品复用候选池，不重新请求）。
   if (btn.id === 'recReroll') { rerollRec(); return render(); }
+  if (btn.id === 'toggleTags') { state.showAllTags = !state.showAllTags; return render(); }
   if (btn.id === 'hamburger') { toggleNavOpen(); return; } // 收纳式：点三条杠弹出 / 再点收起
   if (btn.id === 'editReview') {
     // 进入编辑态：重绘后展开预填原文的 textarea（用独立 id，不触发「未发表草稿」守卫）。

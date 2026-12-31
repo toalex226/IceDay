@@ -238,7 +238,8 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
   /* ---------- 合集：创建 / 编辑 / 解散 / 成员 / 候选 ---------- */
   if (p === '/api/bundles' && method === 'POST') {
     try {
-      const { bundle: b, released } = createBundle(body);
+      // 手动制作合集：锚定到所选作品中最靠前那部的位置（不传 anchorId 时自动选）。
+      const { bundle: b, released } = createBundle({ ...body, anchorId: body.anchorId || 'auto' });
       return sendJson(res, 200, {
         bundle: publicComic(b, true),
         message: `已把 ${b.bundleIds.length} 部作品整合成合集` + (released ? `，其中 ${released} 部已移出抓取失败库` : '')

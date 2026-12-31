@@ -104,7 +104,7 @@ const state = {
   backStack: [], restoreScroll: 0, scrollMemory: {}, reviewDraft: '', reviewDraftFor: '', reviewEditing: '', pageMemory: {}, pendingResume: null,
   recReading: null, recLast: null, recReturn: null,
   leavingDetailGuard: null,
-  sidebar: false, expanded: { library: true, favorites: true },
+  showAllTags: false, sidebar: false, expanded: { library: true, favorites: true },
   // 详情编辑模式：封面缩放 + 标签 chip 勾选批量删除。width 草稿保存成功才落盘；勾选集仅界面态。
   detailEditing: false, detailEditId: null, detailDraft: null,
   detailPicked: null, // { tags:Set, authors:Set, characters:Set, works:Set } 勾选待删的标签

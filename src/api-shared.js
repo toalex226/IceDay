@@ -1094,23 +1094,39 @@ function validateBundleIds(ids, exceptId = '', releasingBundleId = '') {
   if (clean.length > 100) throw new Error('一个合集最多 100 部作品（含同一目录的重复记录）');
   return clean;
 }
+/** 合集位置锚点：按 sortComics 默认口径（addedAt 降序）取参与作品中在书库最靠前的一部；
+ *  平手时取 ids 中先出现者，保证「最靠前那部」与书库实际排序一致。 */
+function bundleAnchorId(ids, preferred = '') {
+  const want = String(preferred || '').trim();
+  if (want && want !== 'auto' && ids.includes(want)) return want;
+  let best = ids[0], bestAt = String(store.comic(best)?.addedAt ?? '');
+  for (const id of ids.slice(1)) {
+    const at = String(store.comic(id)?.addedAt ?? '');
+    if (at.localeCompare(bestAt) > 0) { best = id; bestAt = at; }
+  }
+  return best;
+}
+/** 手动制作/拖拽新建合集：传 anchorId（'auto' 或合法成员 id）时，合集占该成员在书库的位置，
+ *  标题/副标题/封面/成员首位也沿用它；不传则维持原有「新建时间 + 第一部」行为（供自动分类等旧入口）。 */
 function createBundle(body) {
   const ids = validateBundleIds(body.ids);
-  const first = store.comic(ids[0]);
+  const anchorId = body.anchorId ? bundleAnchorId(ids, body.anchorId) : '';
+  const orderedIds = anchorId ? [anchorId, ...ids.filter(id => id !== anchorId)] : ids;
+  const first = store.comic(orderedIds[0]);
   const customTitle = String(body.title || '').trim();
   const title = customTitle || (first.title || '未命名合集') + '（合集）';
   if (title.length > 120) throw new Error('合集名称不能超过 120 个字符');
   const bundle = {
     id: idFrom('bundle:' + nowISO() + ':' + Math.random()),
-    title, isBundle: true, bundleIds: ids,
+    title, isBundle: true, bundleIds: orderedIds,
     ...(customTitle || !first.altTitle ? {} : { altTitle: first.altTitle }),
-    // 封面沿用第一话的缓存键：/thumb?id=<合集id> 由前端堆叠渲染，这里不单独存图。
-    cover: first.cover || '', pageCount: ids.reduce((n, id) => n + (store.comic(id)?.pageCount || 0), 0),
-    addedAt: nowISO(), metaSource: 'bundle', favorite: false, tags: [], authors: [], characters: [], works: []
+    // 封面沿用锚点的缓存键：/thumb?id=<合集id> 由前端堆叠渲染，这里不单独存图。
+    cover: first.cover || '', pageCount: orderedIds.reduce((n, id) => n + (store.comic(id)?.pageCount || 0), 0),
+    addedAt: (anchorId && first.addedAt) ? String(first.addedAt) : nowISO(), metaSource: 'bundle', favorite: false, tags: [], authors: [], characters: [], works: []
   };
   store.data.comics.push(bundle);
   // 合集内的作品视作一部作品：成员标记为已处理，不再参与重复判重（解散后也保留该结论）。
-  attachByIds(store, ids, bundle.id);
+  attachByIds(store, orderedIds, bundle.id);
   snapshotBundleMeta(bundle); // 标签/作者/登场人物/作品 = 成员并集
   const released = releaseFailedMembers(ids);
   store.save();
@@ -1152,8 +1168,8 @@ function dissolveBundle(bundle) {
   return ids.length;
 }
 /** 长按拖动合并：把 source 拖到 target 上松手（一次请求完成，只改归属与合集记录，不动作品/文件）。
- *  合集名只在「普通→普通」新建时由被拖动作品（第一部）确定，之后任何拖拽都不改名。
- *  普通→普通：新建合集 [被拖动, 目标]，标题取被拖动作品原标题；
+ *  合集名只在「普通→普通」新建时由位置最靠前那部（锚点）确定，之后任何拖拽都不改名。
+ *  普通→普通：新建合集以位置最靠前那部为首位与位置锚点，合集占它原来的位置；
  *  普通→合集：追加到目标合集最后，目标合集标题与原有顺序不变；
  *  合集→普通：新建合集 [目标, ...被拖合集全部成员]（合集排在目标后面），标题沿用被拖合集原名；
  *  合集→合集：被拖合集成员整体追加到目标合集最后，目标标题不变，源合集壳解散。 */
@@ -1178,10 +1194,11 @@ function mergeByDrop(sourceId, targetId) {
   if (!srcIsBundle && dstIsBundle && src.inBundleId === dst.id) throw new Error('「' + srcShown + '」已在这个合集里');
 
   // 先算好合并后的有序成员与标题，所有校验（成员合法性/容量/重复/标题长度）都在改数据之前完成。
-  // 命名规则：只有「普通→普通」新建合集时取第一部（被拖动作品）标题；其余拖拽一律沿用已有合集标题，不改名。
+  // 命名规则：只有「普通→普通」新建合集时取位置最靠前那部（锚点）标题；其余拖拽一律沿用已有合集标题，不改名。
   let ids;
   let title;
   let altTitleFrom = null;
+  let anchorForCreate = '';
   if (srcIsBundle && dstIsBundle) {
     // 合集→合集：被拖合集成员整体追加到目标合集最后，目标标题不变。
     ids = validateBundleIds([...(dst.bundleIds || []), ...(src.bundleIds || [])], dst.id, src.id);
@@ -1196,11 +1213,13 @@ function mergeByDrop(sourceId, targetId) {
     ids = validateBundleIds([...(dst.bundleIds || []), sid], dst.id);
     title = String(dst.title || '').trim() || dstShown || '未命名合集';
   } else {
-    // 普通→普通：新建合集 [被拖动作品, 目标作品]，标题取第一部（被拖动作品）原标题。
+    // 普通→普通：以两部中在书库位置最靠前的一部为锚点（addedAt 最大，平手取 ids 先出现者），
+    // 合集占它原来的位置，标题/副标题/封面/成员首位也沿用它。
     ids = validateBundleIds([sid, tid]);
-    const first = store.comic(ids[0]);
-    title = String(first?.title || '').trim() || '未命名合集';
-    altTitleFrom = first;
+    anchorForCreate = bundleAnchorId(ids);
+    const anchor = store.comic(anchorForCreate);
+    title = String(anchor?.title || '').trim() || '未命名合集';
+    altTitleFrom = anchor;
   }
   if (!title) throw new Error('合集名称不能为空');
   if (title.length > 120) throw new Error('合集名称不能超过 120 个字符');
@@ -1214,7 +1233,7 @@ function mergeByDrop(sourceId, targetId) {
     const out = editBundle(dst, { ids, title });
     bundle = out.bundle; released = out.released || 0;
   } else {
-    const out = createBundle({ ids, title });
+    const out = createBundle({ ids, title, anchorId: anchorForCreate });
     bundle = out.bundle; released = out.released || 0;
     // 新合集标题取自约定来源；若该来源另有显式双语副标题，一并带上，展示与成员一致。
     if (altTitleFrom && altTitleFrom.altTitle && !bundle.altTitle) { bundle.altTitle = altTitleFrom.altTitle; store.save(); }
