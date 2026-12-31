@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-31T13:32:35.623Z",
+  "generatedAt": "2026-12-31T13:39:54.887Z",
   "backend": {
     "files": 89,
     "cycles": {
@@ -170,9 +170,9 @@
     ]
   },
   "frontend": {
-    "files": 41,
-    "globalCrossFileCalls": 1136,
-    "exportedGlobals": 288,
+    "files": 49,
+    "globalCrossFileCalls": 1234,
+    "exportedGlobals": 318,
     "missingFiles": [],
     "unexported": [],
     "fileLines": {
@@ -199,9 +199,17 @@
       "package.js": 86,
       "plugin-disclaimer.js": 140,
       "plugins.js": 116,
-      "profile.js": 1226,
+      "profile-avatar.js": 205,
+      "profile-cards.js": 72,
+      "profile-edit-ui.js": 306,
+      "profile-edit.js": 393,
+      "profile-state.js": 109,
+      "profile.js": 170,
+      "reader-bookmarks.js": 72,
+      "reader-bundle.js": 111,
       "reader-crop.js": 195,
-      "reader-ui.js": 776,
+      "reader-ctx.js": 232,
+      "reader-ui.js": 379,
       "reader.js": 571,
       "recommend.js": 122,
       "render.js": 487,
@@ -242,9 +250,17 @@
       "package.js": 4,
       "plugin-disclaimer.js": 1,
       "plugins.js": 6,
-      "profile.js": 5,
+      "profile-avatar.js": 1,
+      "profile-cards.js": 6,
+      "profile-edit-ui.js": 11,
+      "profile-edit.js": 2,
+      "profile-state.js": 11,
+      "profile.js": 3,
+      "reader-bookmarks.js": 3,
+      "reader-bundle.js": 5,
       "reader-crop.js": 3,
-      "reader-ui.js": 18,
+      "reader-ctx.js": 1,
+      "reader-ui.js": 10,
       "reader.js": 39,
       "recommend.js": 4,
       "render.js": 6,
@@ -264,14 +280,6 @@
     "subdirs": [],
     "maxFile": [
       {
-        "file": "profile.js",
-        "lines": 1226
-      },
-      {
-        "file": "reader-ui.js",
-        "lines": 776
-      },
-      {
         "file": "drag.js",
         "lines": 603
       },
@@ -282,6 +290,14 @@
       {
         "file": "backgrounds.js",
         "lines": 523
+      },
+      {
+        "file": "detail.js",
+        "lines": 522
+      },
+      {
+        "file": "render.js",
+        "lines": 487
       }
     ]
   }

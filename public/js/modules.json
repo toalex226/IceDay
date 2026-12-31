@@ -257,14 +257,86 @@
         "storeItemsWithLocal"
       ]
     },
+    "profile-avatar.js": {
+      "lines": 205,
+      "exports": [
+        "openAvatarCropper"
+      ]
+    },
+    "profile-cards.js": {
+      "lines": 72,
+      "exports": [
+        "favoriteGridHtml",
+        "featuredGridHtml",
+        "profileFavGridCols",
+        "profileFeaturedGridCols",
+        "profileReviewCardHtml",
+        "reviewListHtml"
+      ]
+    },
+    "profile-edit-ui.js": {
+      "lines": 306,
+      "exports": [
+        "profileCandGridHtml",
+        "profileFavoritesBodyHtml",
+        "profileFeaturedBodyHtml",
+        "profileReviewBodyHtml",
+        "profileReviewDrawerCandHtml",
+        "profileReviewOverlayHtml",
+        "profileReviewSheetListHtml",
+        "profileReviewToolsHtml",
+        "profileShowcaseOverlayHtml",
+        "profileShowcaseToolsHtml",
+        "profileWallHtml"
+      ]
+    },
+    "profile-edit.js": {
+      "lines": 393,
+      "exports": [
+        "setupProfileEdit",
+        "startProfileEdit"
+      ]
+    },
+    "profile-state.js": {
+      "lines": 109,
+      "exports": [
+        "pePaint",
+        "peToast",
+        "profileDefaultFavoriteIds",
+        "profileEditShownFavorites",
+        "profileEditShownReviews",
+        "profileReviewStyle",
+        "profileSetFavShow",
+        "profileSetReviewShow",
+        "profileShowcaseStyle",
+        "profileShownFavorites",
+        "profileShownReviews"
+      ]
+    },
     "profile.js": {
-      "lines": 829,
+      "lines": 170,
       "exports": [
         "applyTopAvatar",
         "fmtReadSeconds",
-        "setupProfileEdit",
-        "startProfileEdit",
         "viewProfile"
+      ]
+    },
+    "reader-bookmarks.js": {
+      "lines": 72,
+      "exports": [
+        "openBookmarkModal",
+        "refreshBookmarks",
+        "updateBookmarkBtn"
+      ]
+    },
+    "reader-bundle.js": {
+      "lines": 111,
+      "exports": [
+        "hideSeqTip",
+        "openBundleEpisodePicker",
+        "seqAtEdge",
+        "seqGo",
+        "startBundlePlay"
       ]
     },
     "reader-crop.js": {
@@ -275,27 +347,25 @@
         "saveCropSettings"
       ]
     },
+    "reader-ctx.js": {
+      "lines": 232,
+      "exports": [
+        "closeReaderCtxMenu"
+      ]
+    },
     "reader-ui.js": {
-      "lines": 777,
+      "lines": 378,
       "exports": [
         "applyComicHabit",
         "closeReader",
         "flip",
         "habitIdFrom",
-        "hideSeqTip",
-        "openBookmarkModal",
-        "openBundleEpisodePicker",
         "openReader",
         "openReaderBgMenu",
         "openReaderHabitMenu",
-        "refreshBookmarks",
-        "seqAtEdge",
-        "seqGo",
         "setDefaultHabit",
         "setReaderFull",
-        "show",
-        "startBundlePlay",
-        "updateBookmarkBtn"
+        "show"
       ]
     },
     "reader.js": {
