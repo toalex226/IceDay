@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-31T13:30:18.604Z",
+  "generatedAt": "2026-12-31T13:32:35.623Z",
   "backend": {
-    "files": 81,
+    "files": 89,
     "cycles": {
       "count": 0,
       "list": []
@@ -12,10 +12,6 @@
       "fanIn": 0
     },
     "bigFiles": [
-      {
-        "file": "src/metadata.js",
-        "lines": 1794
-      },
       {
         "file": "src/scanner.js",
         "lines": 870
@@ -47,7 +43,15 @@
       "src/import-pipeline.js": 115,
       "src/import-stages.js": 220,
       "src/media-roots.js": 36,
-      "src/metadata.js": 1794,
+      "src/metadata/apply.js": 196,
+      "src/metadata/chapters.js": 270,
+      "src/metadata/html-util.js": 246,
+      "src/metadata/http.js": 256,
+      "src/metadata/jm-worker.js": 268,
+      "src/metadata/online.js": 278,
+      "src/metadata/parse.js": 179,
+      "src/metadata/try-base.js": 185,
+      "src/metadata.js": 18,
       "src/plugin-disclaimer.js": 167,
       "src/plugin-manager.js": 683,
       "src/proxy.js": 142,
@@ -107,11 +111,11 @@
     "topFanIn": [
       {
         "file": "src/util.js",
-        "fanIn": 49
+        "fanIn": 53
       },
       {
         "file": "src/scanner.js",
-        "fanIn": 18
+        "fanIn": 19
       },
       {
         "file": "src/services/read-models.js",
@@ -126,23 +130,19 @@
         "fanIn": 9
       },
       {
+        "file": "src/cancel.js",
+        "fanIn": 8
+      },
+      {
         "file": "src/media-roots.js",
         "fanIn": 8
       },
       {
         "file": "src/services/bundles-service.js",
         "fanIn": 8
-      },
-      {
-        "file": "src/recycle-path.js",
-        "fanIn": 7
       }
     ],
     "maxLines": [
-      {
-        "file": "src/metadata.js",
-        "lines": 1794
-      },
       {
         "file": "src/scanner.js",
         "lines": 870
@@ -162,6 +162,10 @@
       {
         "file": "src/services/read-models.js",
         "lines": 418
+      },
+      {
+        "file": "src/routes/library.js",
+        "lines": 397
       }
     ]
   },
