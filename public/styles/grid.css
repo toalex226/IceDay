@@ -1,0 +1,214 @@
+/* ---------- sections & grid ---------- */
+.page-head{display:flex;align-items:baseline;gap:12px;margin:0 0 18px}
+.page-head h1{font-size:20px;font-weight:650;margin:0;letter-spacing:.2px}
+.page-head .sub{font-size:12px;color:var(--muted)}
+/* 转发作品：伪装成 .png 的加密压缩包列表 */
+.forward-list{display:flex;flex-direction:column;gap:10px}
+.forward-card{display:flex;align-items:center;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.forward-card.lost{opacity:.6}
+.forward-icon{flex:0 0 40px;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:9px;background:var(--accent-soft);color:var(--accent)}
+.forward-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.forward-main{flex:1;min-width:0}
+.forward-name{font-size:14px;font-weight:600;color:var(--text);word-break:break-all}
+.forward-meta{font-size:11.5px;color:var(--faint);margin-top:2px}
+.forward-titles{font-size:12px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.forward-actions{display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+.fwd-content-list{display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow:auto}
+.fwd-content-item{padding:8px 10px;border:1px solid var(--line2);border-radius:6px}
+.fwd-content-item b{display:block;font-size:13px;color:var(--text)}
+.fwd-content-item small{display:block;font-size:11px;color:var(--faint);word-break:break-all;margin-top:2px}
+.section{margin-bottom:34px}
+.section h2{font-size:15px;font-weight:600;margin:0 0 16px;color:#2b3648;display:flex;align-items:center;gap:9px}
+.section h2::before{content:"";width:4px;height:15px;background:var(--accent);border-radius:3px}
+.section .more{font-weight:400;font-size:12px;color:#aaa;margin-left:auto}
+/* 首页随机推荐「换一批」：加大加粗成清晰药丸按钮；「查看更多」统一成同款风格 */
+.section h2 .more.home-reroll{margin-left:auto;font-size:14px;font-weight:600;color:#fff;cursor:pointer;border:1px solid var(--accent);border-radius:999px;padding:5px 15px;background:var(--accent);line-height:1.2;white-space:nowrap;transition:filter .15s,border-color .15s,background .15s}
+.section h2 .more.home-reroll:hover{filter:brightness(1.08);border-color:var(--accent);background:var(--accent)}
+/* 首页「最近添加」最后一行下方：入库时间标记 + 每次加两行的「查看更多」 */
+.section-foot{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:12px}
+.home-added-stamp{font-size:12px;color:#999;letter-spacing:.3px;white-space:nowrap}
+.section-foot .more.home-more{margin-left:0;font-size:14px;font-weight:600;color:#fff;cursor:pointer;border:1px solid var(--accent);border-radius:999px;padding:5px 15px;background:var(--accent);line-height:1.2;white-space:nowrap;transition:filter .15s,border-color .15s,background .15s}
+.section-foot .more.home-more:hover{filter:brightness(1.08);border-color:var(--accent);background:var(--accent)}
+/* 详情：相似推荐单行滚动 */
+.rec-section{margin-top:4px;margin-bottom:44px;padding-bottom:28px}
+.rec-batch{font-weight:400;font-size:12px;color:var(--muted);margin-left:auto;white-space:nowrap}
+.section .more.rec-reroll{margin-left:10px;font-size:14px;font-weight:600;cursor:pointer;border:1px solid var(--accent);border-radius:999px;padding:5px 15px;background:var(--accent);color:#fff;line-height:1.2;white-space:nowrap;transition:filter .15s,border-color .15s,background .15s}
+.section .more.rec-reroll:hover{filter:brightness(1.08);border-color:var(--accent);background:var(--accent)}
+.rec-viewport{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding-bottom:4px}
+.rec-viewport::-webkit-scrollbar{display:none}
+.rec-track{display:grid;grid-auto-flow:column;grid-auto-columns:calc((100% - (var(--cols,8) - 1) * 20px) / var(--cols,8));gap:20px;min-width:100%}
+.rec-track .card{content-visibility:visible}
+.rec-controls{display:flex;align-items:center;gap:10px;margin-top:10px}
+.rec-arrow{width:28px;height:28px;flex-shrink:0;border:1px solid var(--line);border-radius:8px;color:#7c8aa0;font-size:17px;line-height:1;background:#fff}
+.rec-arrow:hover{border-color:var(--accent);color:var(--accent)}
+.rec-range{flex:1;min-width:80px;height:6px;appearance:none;-webkit-appearance:none;background:var(--line);border-radius:999px;outline:none;cursor:pointer}
+.rec-range::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:12px;height:12px;border:0;border-radius:50%;background:var(--accent);cursor:pointer;box-shadow:0 1px 4px rgba(37,99,235,.4)}
+.rec-range::-moz-range-thumb{width:12px;height:12px;border:0;border-radius:50%;background:var(--accent);cursor:pointer}
+.rec-range::-moz-range-track{height:6px;background:var(--line);border-radius:999px}
+.rec-count{font-size:12px;color:var(--muted);white-space:nowrap;min-width:76px;text-align:center}
+.grid{display:grid;grid-template-columns:repeat(var(--cols,8),minmax(0,1fr));gap:20px;align-content:start}
+/* 收藏夹分页栏：每页容量按列数×行数计算 */
+.pager{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin:28px 0 8px;padding-top:16px;border-top:1px solid var(--line2)}
+.page-btn{min-width:32px;height:30px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:12px;color:#5b6b82;transition:border-color .15s,color .15s}
+.page-btn.arrow{padding:0 11px}
+.page-btn:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+.page-btn:disabled{color:#c4c4c4;background:#fafafa;cursor:default}
+.pager-jump{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#666;white-space:nowrap}
+.page-jump{width:48px;height:30px;padding:0 4px;border:1px solid var(--accent);border-radius:8px;background:#fff;text-align:center;font-size:12px;font-weight:600;color:var(--accent);appearance:textfield;-moz-appearance:textfield}
+.page-jump::-webkit-inner-spin-button,.page-jump::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.page-jump:focus{outline:none;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.page-btn.jump{font-weight:500}
+.card{width:100%;background:#fff;border:1px solid rgba(226,232,240,.7);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;transition:box-shadow .18s,transform .18s;cursor:pointer;container-type:inline-size;content-visibility:auto;contain-intrinsic-size:auto 280px}
+.card:hover{box-shadow:var(--shadow-lg);transform:translateY(-3px)}
+/* 滚动期间关掉卡片 hover 动效：下滑时鼠标连续扫过卡片，会反复触发阴影/位移/按钮淡入，持续重绘掉帧；停稳即恢复 */
+body.is-scrolling .card{transition:none}
+body.is-scrolling .card:hover{box-shadow:var(--shadow);transform:none}
+/* 键盘选择模式：方向键选中的卡片轻微放大 + 高亮描边，凸显选中状态。
+   outline 不占布局、transform 只影响视觉，不会改变网格排版与 content-visibility 的测量。 */
+.card.kb-focus{position:relative;z-index:2;transform:scale(1.045);box-shadow:0 10px 28px rgba(31,45,71,.3);outline:2px solid var(--accent);outline-offset:2px}
+/* 分页按钮 / 查看更多 / 换一批：同样可被方向键选中，用同款描边 + 轻微放大提示 */
+.page-btn.kb-focus,.more.kb-focus{position:relative;z-index:2;transform:scale(1.08);border-color:var(--accent);color:var(--accent);background:var(--accent-soft);box-shadow:0 4px 14px rgba(31,45,71,.18);outline:2px solid var(--accent);outline-offset:2px}
+/* 覆盖「滚动期间 hover 去掉 transform」的规则：选中放大在滚动中也要保持 */
+body.is-scrolling .card.kb-focus{transform:scale(1.045)}
+body.is-scrolling .page-btn.kb-focus,body.is-scrolling .more.kb-focus{transform:scale(1.08)}
+body.is-scrolling .card-fav,body.is-scrolling .card-del,body.is-scrolling .card-detail,body.is-scrolling .card-bundle{transition:none}
+body.is-scrolling .card:hover .card-fav:not(.on),body.is-scrolling .card:hover .card-del,body.is-scrolling .card:hover .card-detail,body.is-scrolling .card:hover .card-bundle{opacity:0}
+/* 卡片上每个 hover 按钮都带 backdrop-filter，整页几十上百张卡片滚动时会累积成大量背景采样。
+   滚动期间统一关掉，按钮本身是近白色底，去掉模糊肉眼几乎无差别。 */
+body.is-scrolling .card-fav,body.is-scrolling .card-del,body.is-scrolling .card-detail,body.is-scrolling .card-bundle,body.is-scrolling .bundle-badge{backdrop-filter:none;-webkit-backdrop-filter:none}
+.card-cover{position:relative;aspect-ratio:136/190;background:#eef1f6;overflow:hidden}
+.card-cover img{width:100%;height:100%;object-fit:cover;display:block;-webkit-user-drag:none;user-select:none}
+.card-cover .ph{height:100%;display:flex;align-items:center;justify-content:center;color:#ccc;font-size:12px}
+/* 合集封面：一摞书，第一话在最前，后面的逐张露出边缘；外层仍是普通 card-cover，尺寸不变 */
+/* 合集堆叠层单独成层（z-index:0），否则内部封面的 z-index 会串到父级层叠上下文，
+   把收藏 / 删除 / 详情按钮压在下面，导致鼠标悬停时看不到、也点不到。 */
+.bundle-stack{position:absolute;inset:0;z-index:0;background:#eceff3;overflow:hidden}
+.bundle-stack .bundle-sheet{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;border-radius:2px;box-shadow:-2px 2px 5px rgba(0,0,0,.28)}
+.bundle-stack .sheet-4{transform:translate(14%,-14%) scale(.86);z-index:1}
+.bundle-stack .sheet-3{transform:translate(10.5%,-10.5%) scale(.89);z-index:2}
+.bundle-stack .sheet-2{transform:translate(7%,-7%) scale(.92);z-index:3}
+.bundle-stack .sheet-1{transform:translate(3.5%,-3.5%) scale(.96);z-index:4}
+.bundle-stack .sheet-0{transform:none;z-index:5;box-shadow:-1px 1px 6px rgba(0,0,0,.32)}
+.bundle-badge{position:absolute;left:6px;bottom:6px;z-index:6;background:rgba(15,23,42,.72);color:#fff;font-size:10px;line-height:17px;padding:0 7px;border-radius:999px;letter-spacing:.3px;backdrop-filter:blur(4px)}
+.card.bundle .card-title::before{content:'合集';display:inline-block;margin-right:5px;padding:0 5px;font-size:10px;line-height:15px;vertical-align:1px;color:#fff;background:var(--accent);border-radius:5px}
+/* 控件尺寸以卡片宽度为基准等比缩放（1cqw = 卡片宽度的 1%，基准卡片 136px） */
+.card-detail{position:absolute;right:4.4cqw;bottom:4.4cqw;z-index:3;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:999px;font-size:8.1cqw;color:#5b6b82;padding:2.2cqw 4.4cqw;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
+.card:hover .card-detail{opacity:1}
+.card-detail:hover{color:var(--accent);border-color:var(--accent)}
+/* 检视库「合」：把同名但实为不同分册的作品与正主做成合集，hover 才显示 */
+.card-bundle{position:absolute;left:4.4cqw;bottom:4.4cqw;z-index:3;width:14.7cqw;height:14.7cqw;line-height:13.2cqw;text-align:center;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:50%;font-size:9.5cqw;color:#5b6b82;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
+.card:hover .card-bundle{opacity:1}
+.card-bundle:hover{color:var(--accent);border-color:var(--accent)}
+/* 普通状态只显示封面：删除/详情 hover 才出现；收藏按钮固定在封面左上角，已收藏时红色实心爱心常驻。 */
+.card-fav{position:absolute;left:4.4cqw;top:4.4cqw;z-index:3;width:14.7cqw;height:14.7cqw;line-height:12.5cqw;text-align:center;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:50%;font-size:11cqw;color:#8a97ab;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
+.card:hover .card-fav{opacity:1}
+.card-fav.on{color:#e05561;border-color:#f3c9cd;opacity:1}
+.card-fav:hover{color:#e05561;border-color:#e05561}
+.card-del{position:absolute;right:4.4cqw;top:4.4cqw;z-index:3;width:14.7cqw;height:14.7cqw;line-height:13.2cqw;text-align:center;background:rgba(255,255,255,.96);border:.7cqw solid #e2e8f0;border-radius:50%;font-size:11cqw;color:#8a97ab;opacity:0;transition:opacity .15s;backdrop-filter:blur(4px)}
+.card:hover .card-del{opacity:1}
+.card-del:hover{color:#d9534f;border-color:#d9534f}
+.card.selectable{cursor:default}
+.card.selectable:hover{box-shadow:0 3px 12px rgba(0,0,0,.16);transform:none}
+.card.selectable.selected{outline:2px solid var(--accent);outline-offset:-2px}
+.select-dot{position:absolute;right:5.1cqw;top:5.1cqw;width:13.2cqw;height:13.2cqw;box-sizing:border-box;border:1.5cqw solid #fff;border-radius:50%;background:#000;box-shadow:0 0 0 1px rgba(0,0,0,.3),0 1px 3px rgba(0,0,0,.45);z-index:2}
+.select-dot.on::after{content:'';position:absolute;left:1.45cqw;top:1.45cqw;width:7.35cqw;height:7.35cqw;border-radius:50%;background:#fff}
+.card-title{font-size:13px;line-height:1.45;font-weight:500;padding:9px 10px 1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#2b3648}
+/* 双语作品名：中文名当主标题，下面一行小字是日文原名 */
+.card-alt{font-size:11px;line-height:1.4;color:#94a3b8;padding:0 10px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 书库卡片封面下的标签行：第 1 作者 + 全库高频分类标签，单行窗口裁切，细拖动条平移查看剩余 */
+.card-tag-viewport{overflow:hidden;padding:0 10px}
+.card-tag-track{display:flex;flex-wrap:nowrap;gap:5px;align-items:center;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none;padding:2px 0 4px}
+.card-tag-track::-webkit-scrollbar{display:none}
+.card-tag-track>.tag{flex:none;font-size:10.5px;line-height:1.4;padding:1px 6px;border-radius:999px;background:var(--chip-bg,#f1f5f9);color:var(--chip-fg,#64748b);white-space:nowrap}
+.card-tag-track>.tag.author{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.card-tag-range{display:block;width:calc(100% - 20px);height:4px;margin:0 10px 9px;appearance:none;-webkit-appearance:none;background:#e2e8f0;border-radius:999px;outline:none;cursor:pointer;accent-color:var(--accent)}
+.card-tag-range::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:11px;height:11px;border:0;border-radius:50%;background:var(--accent);box-shadow:0 1px 4px rgba(37,99,235,.4);cursor:pointer}
+.card-tag-range::-moz-range-thumb{width:11px;height:11px;border:0;border-radius:50%;background:var(--accent);cursor:pointer}
+.card-tag-range[hidden]{display:none}
+.card-sub{font-size:11.5px;color:#8494aa;padding:0 10px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:20px}
+.card-sub .fav{color:var(--accent)}
+/* 抓取失败库的作品只在搜索结果里出现，左上角标一下，别和正常作品混淆。 */
+.card-flag{position:absolute;left:4.4cqw;top:4.4cqw;z-index:3;padding:.4cqw 1.8cqw;border-radius:999px;background:rgba(217,83,79,.92);color:#fff;font-size:7cqw;line-height:1.5;letter-spacing:.2px;pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.card.lost .card-cover{background:#f2f2f2}
+.lost-cover{height:100%;display:flex;align-items:center;justify-content:center;color:#888;font-size:13px;letter-spacing:1px;background:repeating-linear-gradient(135deg,#f4f4f4,#f4f4f4 10px,#eee 10px,#eee 20px)}
+.card.lost .card-title{color:#888}
+.detail-lost{width:100%;aspect-ratio:136/190;display:flex;align-items:center;justify-content:center;color:#5b6b82;font-size:14px;background:repeating-linear-gradient(135deg,#f4f4f4,#f4f4f4 10px,#eee 10px,#eee 20px);border:1px solid var(--line)}
+/* 详情页封面缺失（有记录但没封面图）：给一个与失联占位同高的占位块，避免封面列塌成空白。 */
+.detail-nocover{width:100%;aspect-ratio:136/190;display:flex;align-items:center;justify-content:center;color:#ccc;font-size:13px;background:#f6f6f6;border:1px solid var(--line)}
+.lost-banner{background:#fff8f3;border:1px solid #ffd9ba;color:#a8642c;font-size:12px;line-height:1.7;padding:9px 12px;border-radius:3px;margin:0 0 14px}
+.rm-list{display:flex;flex-direction:column;gap:10px;font-size:13px;color:#555;line-height:1.6}
+.rm-list>div{border:1px solid var(--line2);border-radius:3px;padding:9px 11px}
+.rm-list b{color:#333}
+.missing-folder{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#8a5b2b;background:#fff8f3;border:1px solid #ffd9ba;border-radius:3px;padding:5px 8px;margin-top:6px;word-break:break-all}
+.missing-folder span{white-space:nowrap;color:#b07a42}
+.missing-tag{display:inline-block;margin-left:6px;padding:0 5px;font-size:10px;line-height:16px;color:#b3541e;background:#fff2e6;border:1px solid #ffd9ba;border-radius:2px;vertical-align:1px}
+.stopped-tag{display:inline-block;margin-left:6px;padding:0 5px;font-size:10px;line-height:16px;color:#5b6572;background:#eef1f5;border:1px solid #d5dbe3;border-radius:2px;vertical-align:1px}
+.preview-row.folder-stopped .ptitle{color:#9099a5}
+.preview-row.folder-stopped .pmeta{color:#9aa3af}
+.btn:disabled{opacity:.5;cursor:default}
+/* ------- 合集：详情分册 / 制作编辑弹窗 ------- */
+.bundle-member-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--accent-soft);border:1px solid #c3d4f7;color:#3d5a80;font-size:12px;padding:10px 14px;border-radius:10px;margin:0 0 14px}
+.bundle-parts{margin:0}
+.bundle-parts-head{display:flex;align-items:baseline;gap:10px;font-size:14.5px;font-weight:600;margin-bottom:12px;color:var(--foreground);flex-wrap:wrap}
+.bundle-parts-head .hint{font-weight:400;font-size:12.5px}
+/* 分册横向滑动：跟手连续拖，松手再平滑扣到整卡（见 app.js 的 endDrag），
+   不做 CSS 强制吸附 —— mandatory 会让松手瞬间「啪」地跳过去，手感很生硬。 */
+.bundle-part-viewport{display:flex;gap:14px;overflow-x:auto;overflow-y:hidden;padding:2px 2px 12px;scrollbar-width:none;
+  -webkit-user-select:none;user-select:none;cursor:grab}
+.bundle-part-viewport.dragging{cursor:grabbing}
+.bundle-part-viewport.dragging .bundle-part{transform:none!important}
+.bundle-part-viewport::-webkit-scrollbar{display:none}
+.bundle-part{flex:0 0 clamp(180px,calc((100% - 14px) / 2),340px);min-width:0;text-align:left;background:#fff;border:1px solid rgba(226,232,240,.8);border-radius:14px;padding:0;cursor:pointer;overflow:hidden;transition:transform .15s,border-color .15s,box-shadow .15s;box-shadow:var(--shadow)}
+.bundle-part:hover{transform:translateY(-3px);border-color:var(--accent);box-shadow:var(--shadow-lg)}
+.bundle-part .bp-cover{position:relative;display:block;width:100%;aspect-ratio:136/186;background:#f2f2f2;overflow:hidden}
+.bundle-part .bp-cover img{width:100%;height:100%;object-fit:cover;display:block;-webkit-user-drag:none;pointer-events:none}
+.bundle-part .bp-ph{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:#aaa;font-size:13.5px}
+.bundle-part .bp-no{position:absolute;left:10px;top:10px;min-width:32px;height:32px;line-height:32px;text-align:center;border-radius:50%;background:var(--accent);color:#fff;font-size:15px;font-weight:600;padding:0 8px;box-shadow:0 2px 8px rgba(0,0,0,.22)}
+.bundle-part .bp-text{display:block;padding:12px 13px 14px}
+.bundle-part .bp-text b{display:block;font-size:15.5px;line-height:1.45;color:#333;white-space:normal;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;min-height:45px}
+.bundle-part .bp-text small{display:block;font-size:12.5px;color:#999;margin-top:6px}
+.bundle-nav{display:flex;align-items:center;gap:8px;margin-top:12px}
+.detail-stack{width:100%;max-width:320px;aspect-ratio:136/190;position:relative;border:0;border-radius:14px}
+.bundle-editor{display:flex;flex-direction:column;gap:8px}
+.bundle-sec{display:flex;align-items:baseline;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line2);padding-bottom:5px;margin-top:4px}
+.bundle-sec b{font-size:13px;color:#333}
+.bundle-src-sec{border-bottom:none;padding-bottom:0;justify-content:flex-start}
+.bundle-src-tabs{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--line2);border-radius:999px;background:#f5f7fa}
+.bundle-src-tab{border:0;background:transparent;color:#667085;font-size:12px;line-height:18px;padding:3px 11px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.bundle-src-tab:hover{color:#333}
+.bundle-src-tab.active{background:var(--accent);color:#fff}
+.bundle-chosen,.bundle-cands{max-height:180px;overflow:auto;border:1px solid var(--line2);border-radius:3px;background:#fafafa;padding:4px 6px}
+.bundle-chosen{position:relative}
+.bundle-cands{max-height:150px;background:#fff}
+.bundle-row{display:flex;align-items:center;gap:6px;padding:4px 2px;border-bottom:1px dashed #eee;min-height:30px}
+.bundle-row:last-child{border-bottom:none}
+/* 自管 pointer 拖拽：仅 ⋮⋮ 手柄可发起，被拖行走位留淡影，幽灵行跟手；
+   插入线加粗发光并带端点，配合列表上方状态条标出最终插入第几位。 */
+.bundle-chosen .bundle-row{user-select:none}
+.bundle-row .br-grip{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:26px;margin:-4px 0;color:#9aa7b8;font-size:14px;letter-spacing:-2px;line-height:1;cursor:grab;user-select:none;border-radius:5px;touch-action:none;transition:background .12s,color .12s}
+.bundle-row .br-grip:hover{background:var(--accent-soft);color:var(--accent)}
+.bundle-row .br-grip:active{cursor:grabbing;background:var(--accent-soft);color:var(--accent)}
+.bundle-row.dragging{opacity:.28}
+.bundle-row.bundle-ghost{opacity:.94;background:#fff;border-radius:4px;box-shadow:0 8px 22px rgba(0,0,0,.18);border-bottom:none}
+.bundle-drop-line{position:absolute;left:4px;right:4px;top:0;height:4px;background:var(--accent);border-radius:999px;pointer-events:none;transition:transform .07s linear;box-shadow:0 0 0 3px var(--accent-soft),0 2px 10px rgba(37,99,235,.35);z-index:3}
+.bundle-drop-line::before,.bundle-drop-line::after{content:'';position:absolute;top:50%;width:9px;height:9px;margin-top:-4.5px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px #fff}
+.bundle-drop-line::before{left:-4px}
+.bundle-drop-line::after{right:-4px}
+.bundle-drop-line.same{background:#c3ccda;box-shadow:none}
+.bundle-drop-line.same::before,.bundle-drop-line.same::after{background:#c3ccda}
+.bundle-drag-tip{margin:0 0 6px;padding:5px 9px;border:1px dashed var(--line2);border-radius:6px;background:#fbfcfe;color:#7c8aa0;font-size:12px;font-weight:500;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bundle-drag-tip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.bundle-drag-tip.on.same{border-color:#c3ccda;background:#f4f6fa;color:#7c8aa0}
+.bundle-drag-tip[hidden]{display:none}
+body.bundle-dragging{cursor:grabbing;user-select:none}
+.bundle-row .br-no{width:20px;height:20px;line-height:20px;text-align:center;border-radius:50%;background:#eee;color:#666;font-size:11px;flex:none}
+.bundle-row .br-name{flex:1;min-width:0;font-size:12px;color:#444;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bundle-row .br-name small{color:#999;font-size:11px}
+.bundle-row .br-btn{border:1px solid var(--line2);background:#fff;color:#666;border-radius:2px;font-size:11px;padding:2px 6px;cursor:pointer;flex:none}
+.bundle-row .br-btn:hover:not(:disabled){color:var(--accent);border-color:var(--accent)}
+.bundle-row .br-btn.danger:hover{color:#d9534f;border-color:#d9534f}
+.bundle-row .br-btn:disabled{opacity:.4;cursor:default}
+.bundle-search{height:30px;border:1px solid var(--line);border-radius:3px;padding:0 9px;font-size:12px;width:100%;box-sizing:border-box}
+.empty{padding:60px 10px;text-align:center;color:#aaa;font-size:13px;line-height:2}
+.empty .big{font-size:30px;color:#e0e0e0;display:block;margin-bottom:8px}
+

@@ -1,0 +1,203 @@
+/* ---------- sidebar ---------- */
+.sidebar{width:var(--nav-w);flex-shrink:0;background-color:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;position:relative;isolation:isolate}
+/* 左栏字体统一加粗：button 类控件默认不继承字重，导航项 / 标签 / 加号都要显式覆盖。 */
+.sidebar{font-weight:600}
+.sidebar .nav-item,.sidebar .tag-chip,.sidebar .side-head,.sidebar .mini-add{font-weight:600}
+/* 左栏背景分两层：::before 画「留边过渡层 + 明暗遮罩」（完整显示时是同图放大模糊），::after 画主图；文字始终在最上层。
+   图片明暗不定，遮罩把文字压亮，保证导航始终可读。 */
+.sidebar::before{content:'';position:absolute;inset:0;pointer-events:none;z-index:-2;
+  background-image:linear-gradient(var(--nav-overlay),var(--nav-overlay)),var(--nav-bg-layer);
+  background-size:100% 100%,cover;background-position:center;background-repeat:no-repeat;
+  filter:var(--nav-bg-filter)}
+.sidebar::after{content:'';position:absolute;inset:0;pointer-events:none;z-index:-1;
+  background-image:var(--nav-bg-image);background-size:var(--nav-bg-size);
+  background-position:var(--nav-bg-pos);background-repeat:var(--nav-bg-repeat)}
+.sidebar>*{position:relative;z-index:1}
+/* 侧栏展开 / 收起动效（收纳式与悬停式共用）：
+   1) 过渡只在 body.nav-ready 下启用——启动时导航模式由 bootstrap 异步应用，未就绪前不加过渡，避免首帧从 256px 收到 0 的假动画；
+   2) 动画期间侧栏直接子元素固定为展开宽度（减 1px 给边框），文字与「我的标签」chips 不随宽度变化反复折行；
+   3) 收起态子元素淡出并左移，展开时滑入；背景伪元素固定展开宽度，避免 cover 随宽度每帧重算拉伸。 */
+body.nav-ready.nav-collapsible .sidebar{transition:width .28s cubic-bezier(.22,.61,.36,1)}
+body.nav-ready .hamburger{transition:left .28s cubic-bezier(.22,.61,.36,1)}
+body.nav-ready .topbar{transition:padding-left .28s cubic-bezier(.22,.61,.36,1)}
+body.nav-collapsible .sidebar>*{width:calc(var(--nav-w) - 1px);flex-shrink:0}
+body.nav-collapsible .sidebar::before,body.nav-collapsible .sidebar::after{width:var(--nav-w);right:auto}
+body.nav-ready.nav-collapsible .sidebar>*{transition:opacity .18s ease,transform .24s cubic-bezier(.22,.61,.36,1)}
+body.nav-collapsible:not(.nav-open) .sidebar>*{opacity:0;transform:translateX(-14px)}
+@media (prefers-reduced-motion:reduce){
+  body.nav-ready.nav-collapsible .sidebar,body.nav-ready .hamburger,body.nav-ready .topbar,
+  body.nav-ready.nav-collapsible .sidebar>*{transition:none}
+}
+/* 收纳式：侧栏始终留在 flex 流里，宽度 0 → var(--nav-w) 的过渡把右侧主区域「挤压」变窄，而不是覆盖它 */
+/* 三条杠默认隐藏且不占 flex 空间，只有收纳式才显示成左上角悬浮按钮 */
+.hamburger{display:none}
+body.nav-fixed .hamburger{display:none}
+body.nav-collapsible .sidebar{width:0;overflow:hidden;border-right:0}
+body.nav-collapsible .sidebar.nav-open{width:var(--nav-w);border-right:1px solid var(--line)}
+body.nav-collapsible .hamburger{position:fixed;left:10px;top:10px;z-index:30;display:flex;padding:9px;border-radius:10px;
+  background:rgba(255,255,255,.92);border:1px solid var(--line);box-shadow:var(--shadow);color:var(--text)}
+body.nav-collapsible.nav-open .hamburger{left:calc(var(--nav-w) - 40px)}
+/* 三条杠总宽 40px（padding 9*2 + svg 20 + border 2）与上面的 -40px 定位对齐；
+   这里的选择器必须比 body.nav-collapsible .hamburger 更具体，hover/active 才不会被它的 background/color 压掉，
+   同时保留 body.nav-ready 下的 left 过渡。 */
+body.nav-ready.nav-collapsible .hamburger{transition:left .28s cubic-bezier(.22,.61,.36,1),background .15s,color .15s,border-color .15s,box-shadow .15s,transform .15s}
+body.nav-collapsible .hamburger:hover{background:#fff;color:var(--accent);border-color:var(--accent);box-shadow:0 2px 10px rgba(37,99,235,.2)}
+body.nav-collapsible .hamburger:active{transform:scale(.92);background:var(--accent-soft)}
+/* 悬停式：隐藏三条杠，靠鼠标进入左缘自动展开（逻辑在 app.js 的 mousemove）；
+   侧栏收起时顶栏左侧留白，避免搜索框贴到最左缘的感应带 */
+body.nav-hover .hamburger{display:none}
+body.nav-hover:not(.nav-open) .topbar{padding-left:54px}
+.brand{font-size:18px;font-weight:700;color:var(--nav-ink);padding:12px 16px 2px;letter-spacing:1.6px}
+.hamburger:hover{background:#fff;color:var(--accent)}
+.hamburger svg{width:20px;height:20px}
+.nav-main{padding:0 0 8px}
+.nav-item{display:flex;align-items:center;gap:11px;width:calc(100% - 16px);margin:1px 8px;padding:9px 12px;color:var(--nav-ink);text-align:left;font-size:17px;border-left:2px solid transparent;border-radius:8px;transition:background .15s,color .15s}
+.nav-item svg{width:21px;height:21px;color:var(--nav-muted)}
+.nav-item:hover{background:rgba(255,255,255,.75)}
+.nav-item.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.nav-item.active svg{color:var(--accent)}
+.nav-item .badge{margin-left:auto;font-size:15px;color:var(--nav-muted);font-variant-numeric:tabular-nums}
+.nav-item.active .badge{color:var(--accent)}
+/* 分组导航：大项 + 可展开的小项 */
+.nav-row{display:flex;align-items:center}
+.nav-row .nav-item{flex:1;min-width:0;gap:8px;padding-right:5px}
+.nav-row .nav-item>span:first-of-type{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* 左栏小按钮统一 28px 可点区域：悬停给浅蓝底 + 描边 + 主题色，按下回弹；展开态 › 常驻浅蓝底 */
+.nav-expand{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex-shrink:0;margin-right:2px;border-radius:8px;color:var(--nav-muted);transition:transform .15s,background .15s,color .15s,box-shadow .15s}
+/* 箭头用居中对称的 SVG 折线（不再用 '›' 字符）：字符墨迹偏左，旋转 90° 后左右间隙不均；线宽与 .nav-plus 一致 */
+.nav-expand svg{width:17px;height:17px;stroke-width:2.2}
+.nav-expand.open{transform:rotate(90deg);background:var(--accent-soft);color:var(--accent)}
+.nav-expand:hover{background:rgba(37,99,235,.14);color:var(--accent);box-shadow:inset 0 0 0 1px rgba(37,99,235,.28)}
+.nav-expand:active{background:var(--accent-soft);transform:scale(.9)}
+.nav-expand.open:active{transform:rotate(90deg) scale(.9)}
+/* 收藏夹「新建」加号（方案 A · 无框幽灵加号）：去边框与白底，只留细线 SVG 加号；悬停浅蓝圆底，按下实心蓝回弹 */
+.nav-plus{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;flex-shrink:0;margin-right:2px;border:0;border-radius:8px;background:transparent;color:#8291a6;transition:background .15s,color .15s,transform .15s}
+.nav-plus svg{width:15px;height:15px;stroke-width:2.2}
+.nav-plus:hover{background:rgba(37,99,235,.12);color:var(--accent)}
+.nav-plus:active{transform:scale(.88);background:var(--accent);color:#fff}
+.nav-subs{padding:1px 0 4px}
+.nav-item.nav-sub{padding:7px 12px 7px 27px;font-size:16px;gap:8px;border-left-color:transparent;color:var(--nav-ink)}
+.nav-item.nav-sub svg{width:18px;height:18px}
+.nav-item.nav-sub.active{background:var(--accent-soft);color:var(--accent)}
+.nav-item.nav-sub .nav-del{display:none;align-items:center;justify-content:center;width:24px;height:24px;margin-left:2px;border-radius:7px;font-size:17px;color:#94a3b8;line-height:1;transition:background .15s,color .15s}
+.nav-item.nav-sub:hover .nav-del{display:inline-flex}
+.nav-item.nav-sub .nav-del:hover{background:rgba(220,38,38,.12);color:var(--danger)}
+/* 卡片拖到左侧收藏夹时：拖拽态强制隐藏收藏夹项的删除 ×，避免悬停时误露出；落点虚线高亮仍由 .drop-target 负责 */
+body.card-dragging .nav-item.nav-sub .nav-del{display:none}
+.nav-item.drop-target{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--accent-soft);color:var(--accent)}
+/* 书库导航项：长按 0.1 秒才进入可拖动态，平时是箭头，不给「能随手拖」的暗示 */
+.nav-item.nav-sub{cursor:default}
+.nav-item[data-navfolder]{position:relative;cursor:default}
+body.nav-dragging .nav-item[data-navfolder]{cursor:grab}
+body.nav-dragging .nav-item[data-navfolder]:active,
+body.nav-dragging .nav-item[data-navfolder].dragging{cursor:grabbing}
+.nav-item[data-navfolder].dragging{opacity:.35}
+.nav-item[data-navfolder].drop-before::before,
+.nav-item[data-navfolder].drop-after::after{content:'';position:absolute;left:8px;right:8px;height:2px;background:var(--accent);border-radius:2px;z-index:2}
+.nav-item[data-navfolder].drop-before::before{top:-1px}
+.nav-item[data-navfolder].drop-after::after{bottom:-1px}
+.nav-drag-ghost{border-color:var(--accent)}
+/* 左侧收藏夹条目拖动排序：与书库文件夹拖动同一套落点插入线，但独立类名互不干扰 */
+.nav-subs-favorites [data-collection]{position:relative}
+body.coll-dragging .nav-subs-favorites [data-collection]{cursor:grab}
+body.coll-dragging .nav-subs-favorites [data-collection]:active,
+body.coll-dragging .nav-subs-favorites [data-collection].dragging{cursor:grabbing}
+.nav-subs-favorites [data-collection].dragging{opacity:.35}
+.nav-subs-favorites [data-collection].drop-before::before,
+.nav-subs-favorites [data-collection].drop-after::after{content:'';position:absolute;left:8px;right:8px;height:2px;background:var(--accent);border-radius:2px;z-index:2}
+.nav-subs-favorites [data-collection].drop-before::before{top:-1px}
+.nav-subs-favorites [data-collection].drop-after::after{bottom:-1px}
+/* 书库导航：一级项 / 层级拖拽落点 / 右键菜单 */
+/* 一级书库与「首页 / 本地库 / 收藏夹」等一级导航项完全一致：仅靠位置区分层级，不额外缩进或缩小图标 */
+.nav-item.nav-topfolder{padding:9px 5px 9px 12px;gap:8px;font-size:17px;color:var(--nav-ink)}
+.nav-item.nav-topfolder svg{width:21px;height:21px}
+.nav-item.nav-topfolder>span:first-of-type{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#navMain .nav-row.drop-as-sub .nav-item{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--accent-soft);color:var(--accent)}
+.nav-menu{position:fixed;z-index:210;min-width:196px;background:#fff;border:1px solid var(--line);box-shadow:var(--shadow-lg);border-radius:10px;padding:5px}
+.nav-menu-head{padding:7px 12px 8px;font-size:12px;font-weight:600;color:#333;border-bottom:1px solid var(--line);margin-bottom:3px}
+.nav-menu-head small{display:block;font-weight:400;color:#999;font-size:11px;margin-top:3px;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-menu button{display:block;width:100%;text-align:left;padding:8px 12px;font-size:12px;color:#475569;border-radius:6px}
+.nav-menu button:hover:not(:disabled){background:var(--accent-soft);color:var(--accent)}
+.nav-menu button:disabled{color:#bbb;cursor:default}
+.nav-menu-sep{height:1px;background:var(--line);margin:3px 0}
+.pv-row{display:flex;align-items:center;gap:12px;padding:5px 0;font-size:12px;border-bottom:1px solid var(--line2)}
+.pv-row span{color:#999;flex-shrink:0;min-width:96px}
+.pv-row b{color:#444;font-weight:500;word-break:break-all}
+.side-section{padding:10px 0 6px;border-top:1px solid var(--line);min-height:0;overflow:auto;flex:1}
+/* 分组标题：与「首页」「本地库」等一级导航项同级（13px / #444），仅用字重区分标题身份 */
+.side-head{display:flex;align-items:center;justify-content:space-between;padding:2px 16px 8px;font-size:17px;color:var(--nav-ink);font-weight:600}
+.side-head-title{display:flex;align-items:center;gap:11px}
+.side-head svg{width:17px;height:17px;color:var(--nav-muted);flex-shrink:0}
+/* 我的标签「添加」加号（方案 A · 无框幽灵加号）：与 .nav-plus 同一套悬停/按下反馈，尺寸略小贴合标题行 */
+.mini-add{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;border:0;border-radius:8px;background:transparent;color:#8291a6;transition:background .15s,color .15s,transform .15s}
+.mini-add svg{width:14px;height:14px;stroke-width:2.2}
+.mini-add:hover{background:rgba(37,99,235,.12);color:var(--accent)}
+.mini-add:active{transform:scale(.88);background:var(--accent);color:#fff}
+/* 柔和色块：低饱和浅底、无描边、6px 小圆角、12.5px 字号，选中用主题蓝；
+   三类标签各用一种稳定浅色（与位置无关，拖拽排序后不跳色） */
+.tag-list{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px}
+.tag-chip{font-size:12.5px;padding:4px 9px;background:#dfe7f4;border:0;border-radius:6px;color:#4a5a72;display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;transition:color .15s,background .15s}
+.tag-chip:hover{background:#cddcf2;color:var(--accent)}
+.tag-chip.active{background:var(--accent);color:#fff}
+.tag-chip .x{font-size:12px;color:#93a3ba;line-height:1;cursor:pointer}
+.tag-chip .x:hover{color:#e55}
+.tag-chip.active .x{color:rgba(255,255,255,.75)}
+.tag-chip.active .x:hover{color:#fff}
+/* 内置「合集」与从详情页拖来的快捷入口：同属柔和色块，靠低饱和色相区分，不再加虚线描边 */
+.tag-chip.tag-builtin{background:#e2ebf0;color:#456073}
+.tag-chip.tag-builtin:hover{background:#d0e2eb;color:var(--accent)}
+.tag-chip.tag-builtin.active{background:var(--accent);color:#fff}
+.tag-chip.tag-pin{background:#e8e4f2;color:#5b5475}
+.tag-chip.tag-pin:hover{background:#dcd5ec;color:var(--accent)}
+.tag-chip.tag-pin.active{background:var(--accent);color:#fff}
+.tag-pin-ghost{max-width:260px}
+.tag-pin-ghost small{font-size:10px;color:#9aa7b8;white-space:nowrap}
+body.tag-pin-dragging{user-select:none;-webkit-user-select:none}
+body.tag-pin-dragging .chip[data-searchtag]{cursor:grabbing}
+/* 拖到左栏「我的标签」时的落点高亮 */
+#tagSection.tag-pin-target{background:var(--accent-soft);border-radius:8px;outline:2px dashed var(--accent);outline-offset:-4px}
+/* 拖到详情页其它标签字段时的落点高亮 */
+.field.tag-field-target{background:var(--accent-soft);border-radius:8px;outline:2px dashed var(--accent);outline-offset:-4px}
+/* 添加标签弹窗：5 列 × 10 行，鼠标点选，其余翻页 */
+.tag-pick-types{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.tag-pick-types[hidden]{display:none}
+.tag-pick-types .tag-type{padding:4px 10px;border:1px solid var(--line);border-radius:14px;background:#fff;color:#666;font-size:12px;cursor:pointer}
+.tag-pick-types .tag-type:hover{border-color:var(--accent);color:var(--accent)}
+.tag-pick-types .tag-type.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft);font-weight:600}
+.tag-pick-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:12px 0;max-height:min(58vh,540px);overflow:auto}
+.tag-pick-item{display:flex;align-items:flex-start;justify-content:space-between;gap:6px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:#444;font-size:12px;cursor:pointer;text-align:left}
+.tag-pick-item b{font-weight:400;min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35}
+.tag-pick-item>span{color:#aaa;font-size:11px;flex-shrink:0}
+.tag-pick-item:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.tag-pick-item.selected{border-color:var(--accent);color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.tag-pick-item.selected b{font-weight:600}
+.tag-pick-empty{grid-column:1/-1;text-align:center;color:#999;padding:24px 0}
+/* 等效标签库「查看已有关系」弹窗：等效组 / 合并别名清单行 */
+.tag-rel-list{display:flex;flex-direction:column;gap:6px;max-height:min(56vh,520px);overflow:auto;margin-top:10px}
+.tag-rel-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.tag-rel-main{flex:1;min-width:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.tag-rel-main b{font-weight:600;color:#333}
+.tag-rel-arrow{color:#999;margin:0 5px}
+.tag-rel-meta{font-size:11px;color:#aaa;white-space:nowrap;flex-shrink:0}
+.tag-pick-foot{display:flex;align-items:center;gap:8px;font-size:12px;color:#999}
+.tag-pick-foot .btn{padding:4px 10px;font-size:12px}
+.tag-pick-rename{display:flex;align-items:center;gap:8px;margin-top:10px;padding:10px;background:var(--accent-soft);border-radius:6px;font-size:12px}
+.tag-pick-rename[hidden]{display:none}
+.tag-pick-rename label{color:#555;flex-shrink:0}
+.tag-pick-rename input{flex:1;min-width:0}
+.modal-head .step .btn{margin:0}
+.tag-suggest{margin:12px 0 4px}
+.tag-suggest-head{font-size:12px;color:#888;margin-bottom:8px}
+.tag-suggest-list{display:flex;flex-wrap:wrap;gap:7px;max-height:200px;overflow:auto}
+.tag-suggest-item{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:5px 10px;border:1px solid var(--line);border-radius:14px;background:#fff;color:#555;font-size:12px;cursor:pointer}
+.tag-suggest-item:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.tag-suggest-item b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag-suggest-item span{color:#aaa;font-size:11px;flex-shrink:0}
+.tag-suggest-item.added{border-color:var(--line2);color:#aaa;background:#f7f7f7;cursor:default}
+.tag-suggest-item.added:hover{border-color:var(--line2);color:#aaa;background:#f7f7f7}
+.tag-suggest-item.added b{text-decoration:line-through;text-decoration-color:#bbb}
+.tag-added{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line2);font-size:12px;color:#888}
+.tag-added[hidden]{display:none}
+.tag-added-item{padding:3px 9px;border:1px solid var(--accent);border-radius:12px;background:var(--accent-soft);color:var(--accent)}
+.side-bottom{padding:8px 0 12px;border-top:1px solid var(--line)}
+

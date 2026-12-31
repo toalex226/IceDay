@@ -1,0 +1,35 @@
+:root{
+  --nav-w:256px; /* 左侧导航栏展开宽度；JS 悬停判定读此值，改动只需这一处 */
+  --bg:#f4f6fa; --side:#edf0f6; --surface:#ffffff; --line:#e2e8f0; --line2:#eaeef5;
+  --text:#1f2937; --muted:#5b6b82; --faint:#94a3b8;
+  --accent:#2563eb; --accent-hover:#1d4ed8; --accent-soft:#e8eefc;
+  --danger:#dc2626;
+  --app-bg-image:none; --nav-bg-image:none;
+  --app-bg-size:cover; --app-bg-repeat:no-repeat; --app-bg-pos:center center;
+  --nav-bg-size:cover; --nav-bg-repeat:no-repeat; --nav-bg-pos:center center;
+  /* 完整显示的留边过渡层：同一张图放大模糊后垫在下面，避免两侧纯色边界太硬 */
+  --app-bg-layer:none; --app-bg-filter:none;
+  --nav-bg-layer:none; --nav-bg-filter:none;
+  --nav-overlay:transparent; --content-overlay:transparent;
+  --nav-ink:#2b3547; --nav-muted:#5c6b82; --top-ink:#5b6b82; --top-muted:#5b6b82;
+  --shadow:0 1px 2px rgba(15,23,42,.04),0 3px 10px rgba(15,23,42,.05);
+  --shadow-lg:0 10px 28px rgba(15,23,42,.13);
+  --radius:10px;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+/* 字体栈：西文/数字优先 Segoe UI，中文走微软雅黑，日文名保留 Meiryo；
+   text-rendering 打开字距微调，长标题（本库多日文）更清晰。 */
+body{font-family:"Segoe UI","Microsoft YaHei","Meiryo","PingFang SC",system-ui,sans-serif;font-size:14px;line-height:1.5;color:var(--text);background-color:var(--bg);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+button,input,textarea,select{font-family:inherit;font-size:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;padding:0}
+/* 按钮类控件禁止文字被双击/拖拽选中，避免点完留下灰底“选中”假象 */
+button,.btn,.chip,.tag-chip,.nav-item,.page-btn,.detail-edit-title,.path-btn,.br-btn,[role="button"]{
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent
+}
+button:focus:not(:focus-visible),.btn:focus:not(:focus-visible),.chip:focus:not(:focus-visible),.tag-chip:focus:not(:focus-visible){outline:none}
+button:focus-visible,.btn:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[role="button"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+[hidden]{display:none!important}
+.app{display:flex;height:100vh;overflow:hidden;position:relative}
+
