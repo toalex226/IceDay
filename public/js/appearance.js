@@ -123,10 +123,6 @@ function bgEdgeBlurOf(s, cfg) {
   const n = Number(s?.[cfg.edgeBlur]);
   return Number.isFinite(n) ? Math.max(0, Math.min(120, Math.round(n))) : 48;
 }
-/** 当前是否处于「完整显示 + 模糊延展」：只有这种组合才需要额外的模糊底图层。 */
-function bgLayerActive(s, cfg) {
-  return !!bgImageUrl(s, cfg) && bgFitOf(s, cfg) === 'contain' && bgEdgeOf(s, cfg) === 'blur';
-}
 /** 当前区域背景图片地址（同一张图不重复拉取，换图/清除后刷新版本号强制重取）；没有图片时返回空串。 */
 let bgImageStamp = Date.now();
 function bgImageUrl(s, cfg) {

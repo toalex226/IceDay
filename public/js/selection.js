@@ -46,16 +46,6 @@ function failedSelectBar() {
     <button class="btn small primary" id="failedRestoreSel" ${n ? '' : 'disabled'}>移出所选</button>
     <button class="btn small" id="exitSelect">退出</button></div>`;
 }
-function moveBar() {
-  const n = state.selected.size;
-  const cols = state.boot?.collections || [];
-  return `<div class="delete-bar move-bar"><b>移动模式</b><span class="db-hint">框选或点圆圈选择收藏作品，再选择目标收藏夹</span>
-    <span class="spacer"></span><span class="sel-count">已选 <b id="selCount">${n}</b> 部</span>
-    <button class="btn small" id="selAll">全选</button>
-    <select class="bar-select" id="moveTargetSel">${cols.map(c => `<option value="${esc(c.id)}" ${c.id === state.moveTarget ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-    <button class="btn small primary" id="moveSelected" ${n ? '' : 'disabled'}>移动选中</button>
-    <button class="btn small" id="exitSelect">退出</button></div>`;
-}
 async function moveSelected() {
   const ids = [...state.selected];
   if (!ids.length) return;

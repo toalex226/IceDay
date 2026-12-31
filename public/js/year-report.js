@@ -12,7 +12,6 @@ let yrKeyBound = false;
 
 function yrNum(n) { return Number(n || 0).toLocaleString('zh-CN'); }
 function yrHours(sec) { return String(Math.round((Math.max(0, Number(sec) || 0) / 3600) * 10) / 10); }
-function yrDate(iso) { return iso ? String(iso).slice(0, 10) : ''; }
 function yrCover(c, cls = 'yrp-cover') {
   if (!c || !c.coverUrl) return `<span class="${cls} yrp-nocover">无封面</span>`;
   return `<img class="${cls}" src="${esc(c.coverUrl)}" alt="" loading="lazy">`;

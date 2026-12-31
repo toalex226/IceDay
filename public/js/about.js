@@ -179,11 +179,6 @@ function noteAboutEnter() {
   showAboutHome();
 }
 
-function resetAboutPage() {
-  aboutState.sub = '';
-  showAboutHome();
-}
-
 function showAboutHome() {
   aboutState.sub = '';
   const home = $('#verHome'), sub = $('#verSub'), body = $('#verSubBody');

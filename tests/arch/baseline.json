@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-31T13:39:54.887Z",
+  "generatedAt": "2026-12-31T13:40:52.129Z",
   "backend": {
     "files": 89,
     "cycles": {
@@ -176,10 +176,10 @@
     "missingFiles": [],
     "unexported": [],
     "fileLines": {
-      "about.js": 379,
+      "about.js": 374,
       "actions-bundle.js": 313,
       "actions-import.js": 99,
-      "appearance.js": 407,
+      "appearance.js": 403,
       "backgrounds.js": 523,
       "bookmarks.js": 103,
       "carousels.js": 207,
@@ -215,7 +215,7 @@
       "render.js": 487,
       "routing.js": 447,
       "search.js": 346,
-      "selection.js": 257,
+      "selection.js": 247,
       "settings-cards.js": 207,
       "settings-events.js": 174,
       "settings-hotkeys.js": 131,
@@ -224,7 +224,7 @@
       "settings.js": 226,
       "ui-events.js": 98,
       "views-home.js": 267,
-      "year-report.js": 244
+      "year-report.js": 243
     },
     "exportCounts": {
       "about.js": 5,

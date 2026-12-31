@@ -2,7 +2,7 @@
   "note": "前端脚本边界契约（P3）：exports 为本文件允许被其它文件直接调用的全局函数白名单。新增脚本必须在此登记；跨文件调用未声明的导出会被 npm run arch:check 拒绝。新代码优先走 window.IceDay.<域> 命名空间。新增脚本必须登记；单文件 ≤ 400 行；单脚本导出 ≤ 12 个；超限文件只能拆，不得追加。",
   "files": {
     "about.js": {
-      "lines": 380,
+      "lines": 374,
       "exports": [
         "aboutErrorHtml",
         "aboutLoadingHtml",
@@ -12,7 +12,7 @@
       ]
     },
     "actions-bundle.js": {
-      "lines": 314,
+      "lines": 313,
       "exports": [
         "bundleFromSelection",
         "dissolveCurrentBundle",
@@ -23,14 +23,14 @@
       ]
     },
     "actions-import.js": {
-      "lines": 91,
+      "lines": 99,
       "exports": [
         "closeMenus",
         "openAddMenu"
       ]
     },
     "appearance.js": {
-      "lines": 408,
+      "lines": 403,
       "exports": [
         "applyAppBackground",
         "applyDisplayPreset",
@@ -67,7 +67,7 @@
       ]
     },
     "backgrounds.js": {
-      "lines": 534,
+      "lines": 523,
       "exports": [
         "appBgAreaHtml",
         "applyReaderBg",
@@ -93,7 +93,7 @@
       ]
     },
     "bookmarks.js": {
-      "lines": 104,
+      "lines": 103,
       "exports": [
         "bookmarkCapacity",
         "bookmarkLayout",
@@ -104,7 +104,7 @@
       ]
     },
     "carousels.js": {
-      "lines": 208,
+      "lines": 207,
       "exports": [
         "adaptWideCover",
         "setupBundleCarousel",
@@ -128,7 +128,7 @@
       "exports": []
     },
     "core.js": {
-      "lines": 158,
+      "lines": 157,
       "exports": [
         "busyOff",
         "busyOn",
@@ -145,7 +145,7 @@
       ]
     },
     "detail-edit.js": {
-      "lines": 315,
+      "lines": 314,
       "exports": [
         "askDeleteTagOptions",
         "cancelDetailEdit",
@@ -164,7 +164,7 @@
       ]
     },
     "detail.js": {
-      "lines": 523,
+      "lines": 522,
       "exports": [
         "clearReadProgress",
         "refreshDetail",
@@ -174,11 +174,11 @@
       ]
     },
     "drag.js": {
-      "lines": 499,
+      "lines": 603,
       "exports": []
     },
     "fetch-tools.js": {
-      "lines": 419,
+      "lines": 418,
       "exports": [
         "applyProxySetting",
         "cancelBatchFetch",
@@ -195,7 +195,7 @@
       ]
     },
     "keyboard.js": {
-      "lines": 278,
+      "lines": 277,
       "exports": [
         "kbFocus",
         "kbItemId",
@@ -204,7 +204,7 @@
       ]
     },
     "library-actions.js": {
-      "lines": 144,
+      "lines": 130,
       "exports": [
         "applyRemove",
         "askRemove",
@@ -213,7 +213,7 @@
       ]
     },
     "modals.js": {
-      "lines": 337,
+      "lines": 336,
       "exports": [
         "closeModal",
         "modal",
@@ -223,7 +223,7 @@
       ]
     },
     "nav.js": {
-      "lines": 204,
+      "lines": 247,
       "exports": [
         "openFailedList",
         "openFailedLocation",
@@ -232,7 +232,7 @@
       ]
     },
     "package.js": {
-      "lines": 87,
+      "lines": 86,
       "exports": [
         "deleteExportFile",
         "openExportsDir",
@@ -241,13 +241,13 @@
       ]
     },
     "plugin-disclaimer.js": {
-      "lines": 141,
+      "lines": 140,
       "exports": [
         "ensurePluginDisclaimer"
       ]
     },
     "plugins.js": {
-      "lines": 112,
+      "lines": 116,
       "exports": [
         "fetchPluginStore",
         "loadPluginFrontend",
@@ -340,7 +340,7 @@
       ]
     },
     "reader-crop.js": {
-      "lines": 196,
+      "lines": 195,
       "exports": [
         "applyAutoCrop",
         "resetCropSettings",
@@ -354,7 +354,7 @@
       ]
     },
     "reader-ui.js": {
-      "lines": 378,
+      "lines": 379,
       "exports": [
         "applyComicHabit",
         "closeReader",
@@ -369,7 +369,7 @@
       ]
     },
     "reader.js": {
-      "lines": 572,
+      "lines": 571,
       "exports": [
         "applyZoom",
         "autoInterval",
@@ -413,7 +413,7 @@
       ]
     },
     "recommend.js": {
-      "lines": 123,
+      "lines": 122,
       "exports": [
         "markRecNav",
         "prepareRec",
@@ -422,7 +422,7 @@
       ]
     },
     "render.js": {
-      "lines": 488,
+      "lines": 487,
       "exports": [
         "card",
         "cardTagSub",
@@ -433,7 +433,7 @@
       ]
     },
     "routing.js": {
-      "lines": 446,
+      "lines": 447,
       "exports": [
         "backLabel",
         "bootstrap",
@@ -451,11 +451,11 @@
       ]
     },
     "search.js": {
-      "lines": 192,
+      "lines": 346,
       "exports": []
     },
     "selection.js": {
-      "lines": 253,
+      "lines": 247,
       "exports": [
         "askConfirm",
         "askRemoveMissingFolders",
@@ -486,7 +486,7 @@
       ]
     },
     "settings-events.js": {
-      "lines": 147,
+      "lines": 174,
       "exports": [
         "refreshLostStatus",
         "refreshReaderCache"
@@ -540,7 +540,7 @@
       "exports": []
     },
     "views-home.js": {
-      "lines": 258,
+      "lines": 267,
       "exports": [
         "appendHomeRecent",
         "clampHistoryPages",
@@ -554,7 +554,7 @@
       ]
     },
     "year-report.js": {
-      "lines": 245,
+      "lines": 243,
       "exports": [
         "loadStats",
         "loadYearReport"
