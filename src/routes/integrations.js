@@ -5,15 +5,11 @@
  */
 'use strict';
 
-const {
-  applyFetched,
-  importFromClipboard,
-  parseMetadataAny,
-  publicComic,
-  sendJson,
-  store,
-  testJmLogin
-} = require('../api-shared');
+const { applyFetched, importFromClipboard, parseMetadataAny } = require('../services/import-edit');
+const { publicComic } = require('../services/read-models');
+const { sendJson } = require('../util');
+const store = require('../store');
+const { testJmLogin } = require('../metadata');
 
 module.exports = async function handleIntegrations(req, res, u, body, rawBgUpload) {
   const p = u.pathname;

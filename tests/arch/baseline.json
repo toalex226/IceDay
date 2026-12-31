@@ -1,0 +1,118 @@
+{
+  "generatedAt": "2026-12-31T10:58:19.003Z",
+  "backend": {
+    "files": 73,
+    "cycles": {
+      "count": 0,
+      "list": []
+    },
+    "apiShared": {
+      "lines": 71,
+      "exports": 170,
+      "fanIn": 0
+    },
+    "bigFiles": [
+      {
+        "file": "src/store.js",
+        "lines": 2003
+      },
+      {
+        "file": "src/metadata.js",
+        "lines": 1795
+      },
+      {
+        "file": "src/scanner.js",
+        "lines": 871
+      }
+    ],
+    "topFanIn": [
+      {
+        "file": "src/util.js",
+        "fanIn": 43
+      },
+      {
+        "file": "src/store.js",
+        "fanIn": 30
+      },
+      {
+        "file": "src/scanner.js",
+        "fanIn": 16
+      },
+      {
+        "file": "src/services/read-models.js",
+        "fanIn": 14
+      },
+      {
+        "file": "src/failed.js",
+        "fanIn": 10
+      },
+      {
+        "file": "src/media-roots.js",
+        "fanIn": 8
+      },
+      {
+        "file": "src/services/bundles-service.js",
+        "fanIn": 8
+      },
+      {
+        "file": "src/recycle-path.js",
+        "fanIn": 7
+      }
+    ],
+    "maxLines": [
+      {
+        "file": "src/store.js",
+        "lines": 2003
+      },
+      {
+        "file": "src/metadata.js",
+        "lines": 1795
+      },
+      {
+        "file": "src/scanner.js",
+        "lines": 871
+      },
+      {
+        "file": "src/plugin-manager.js",
+        "lines": 684
+      },
+      {
+        "file": "src/author-tags.js",
+        "lines": 583
+      },
+      {
+        "file": "src/works-meta.js",
+        "lines": 425
+      }
+    ]
+  },
+  "frontend": {
+    "files": 33,
+    "globalCrossFileCalls": 1130,
+    "exportedGlobals": 285,
+    "missingFiles": [],
+    "unexported": [],
+    "maxFile": [
+      {
+        "file": "profile.js",
+        "lines": 1227
+      },
+      {
+        "file": "settings.js",
+        "lines": 986
+      },
+      {
+        "file": "ui-events.js",
+        "lines": 866
+      },
+      {
+        "file": "reader-ui.js",
+        "lines": 777
+      },
+      {
+        "file": "drag.js",
+        "lines": 604
+      }
+    ]
+  }
+}

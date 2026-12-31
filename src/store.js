@@ -16,6 +16,9 @@ const DATA_FILE = path.join(DATA_DIR, 'library.json');
 const USER_FILE = path.join(DATA_DIR, 'user.json');
 /** 自动轮转备份保留份数：每天一份，约 4.55MB/份，5 份约 22.7MB（Documents/IceDayBackups）。 */
 const BACKUP_KEEP = 5;
+/** 个人中心「我的书评」最多展示条数（与路由 comics.js / 前端 profile.js 的 PROFILE_REVIEW_SHOW_MAX 同值）：
+ *  未固定时展示最新 10 条；满 10 条后新增书评时把当时最新的 10 条冻结成固定名单，不再顶替。 */
+const REVIEW_SHOW_MAX = 10;
 
 /** 写文件并 fsync 落盘：避免进程崩溃/断电时文件只写了一部分却已改名成正式文件。 */
 function writeDurableSync(file, text) {
@@ -124,6 +127,10 @@ const DEFAULT = () => ({
     readerBg: '#1c1c1c', readerBgEnabled: false, readerThemeId: '', autoReadInterval: 5,
     autoReadHotkey: 'Ctrl+Shift+KeyA', defaultHabitId: DEFAULT_HABIT_ID,
     bookmarkLayout: 'grid', // 书签页排布：grid=大封面卡片墙 / list=紧凑列表
+    // 个人中心编辑交互（个性化设置里切换，纯界面偏好，不改作品数据）：
+    // profileReviewStyle：书评 a=原位勾选墙 / b=角标+添加抽屉 / c=侧滑双栏管理
+    // profileShowcaseStyle：精选+收藏 1=原位编辑+选书抽屉 / 2=侧滑管理面板 / 3=原位候选墙
+    profileReviewStyle: 'a', profileShowcaseStyle: '1',
     // 通用快捷键面板（hotkeyAutoRead 故意不设默认值：老数据靠 autoReadHotkey 兼容，
     // 字段不存在与用户主动清除成空串是两种不同状态，见 actionKey()）。
     hotkeyImportMeta: 'Ctrl+Shift+KeyV', hotkeyFetchMeta: 'Ctrl+Shift+KeyF',
@@ -190,6 +197,7 @@ class Store {
     if (this.normalizeHistoryPages()) dirty = true;
     if (this.normalizeLegacyBg()) dirty = true;
     if (this.normalizeLegacyAuthorTags()) dirty = true;
+    if (this.freezeReviewShowIfFull()) dirty = true;
     // 旧版 library.json 首次拆分迁移时无条件落盘一次（user.json + 去掉用户字段的 library.json）。
     if (dirty || this._needSplitSave) this.save();
     // 启动时自动应用作品数据包（data/works-meta.json）：对方解压后什么都不用做。
@@ -209,6 +217,22 @@ class Store {
     if (v && Number.isFinite(Date.parse(v))) return false;
     const fallback = String(this.data.createdAt || '').trim();
     this.data.firstOpenedAt = fallback && Number.isFinite(Date.parse(fallback)) ? fallback : nowISO();
+    return true;
+  }
+
+  /** 个人中心「我的书评」固定名单：user.reviewShow 未设置（自动跟随最新 10 条）且当前书评总数已满 10 条时，
+   *  按 GET /api/profile 同样的口径（全部作品含失联、createdAt 倒序）把当时最新的 10 条写入 user.reviewShow。
+   *  之后新增书评只进编辑态候选、不顶替这 10 条；已有显式名单（用户手动固定/调整过）或不足 10 条时不动。
+   *  返回 true 表示写入了固定名单（需落盘）。 */
+  freezeReviewShowIfFull() {
+    const user = (this.data.user && typeof this.data.user === 'object' && !Array.isArray(this.data.user))
+      ? this.data.user : (this.data.user = {});
+    if (Array.isArray(user.reviewShow)) return false;
+    const all = [];
+    for (const c of this.data.comics || []) for (const r of c.reviews || []) if (r && r.id) all.push(r);
+    if (all.length < REVIEW_SHOW_MAX) return false;
+    all.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    user.reviewShow = all.slice(0, REVIEW_SHOW_MAX).map(r => String(r.id));
     return true;
   }
 
@@ -1844,6 +1868,21 @@ class Store {
     this.data.collections = this.data.collections.filter(x => x.id !== id);
     this.save();
     return movedBack;
+  }
+  /**
+   * 按前端给出的完整 id 顺序重排收藏夹（左侧导航收藏夹拖拽排序用）。
+   * 必须是当前收藏夹集合的完整排列：数量一致、无重复、不缺项，否则拒绝，
+   * 避免前端漏传导致收藏夹丢失。顺序即 data.collections 数组顺序。
+   */
+  setCollectionOrder(ids) {
+    const cur = this.data.collections || [];
+    const wanted = (Array.isArray(ids) ? ids : []).map(x => String(x || ''));
+    if (wanted.length !== cur.length || new Set(wanted).size !== cur.length) return false;
+    const byId = new Map(cur.map(c => [c.id, c]));
+    if (wanted.some(id => !byId.has(id))) return false;
+    this.data.collections = wanted.map(id => byId.get(id));
+    this.save();
+    return true;
   }
 
   addShelfTag(tag) {

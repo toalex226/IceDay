@@ -7,6 +7,7 @@
 
 const YEAR_REPORT_FIRST_YEAR = 2027;
 const YEAR_REPORT_TOTAL = 12;
+const YRP_TITLES = ['已使用软件', '序章', '阅读时长', '兴趣版图', '最爱的标签', '最投入的一天', '深夜时分', '晚饭时段', '反复回味', '时长 TOP 4', '最爱的作者', '猜你喜欢'];
 let yrKeyBound = false;
 
 function yrNum(n) { return Number(n || 0).toLocaleString('zh-CN'); }
@@ -57,12 +58,12 @@ function yrSlide(i, r) {
     case 0: return `<div class="yrp-kicker">01 / 已使用软件</div>
       <h2 class="yrp-title">${p1.usedYears > 0 ? `已经陪你走过 <em>${yrNum(p1.usedYears)}</em> 年` : `这是与你相遇的 <em>第 1 年</em>`}</h2>
       <p class="yrp-sub">已陪伴 ${yrNum(p1.usedDays)} 天</p>
-      <div class="yrp-stat"><b>${yrNum(p1.addedComics)}</b><span>本今年入库漫画</span></div>
+      <div class="yrp-stat"><b>${yrNum(p1.addedComics)}</b><span>今年入库漫画</span></div>
       <p class="yrp-line">今年入库漫画 ${yrNum(p1.addedComics)} 本，最多的标签为 ${tag(p1.topAddedTag && p1.topAddedTag.name)}${p1.topAddedTag ? `（${yrNum(p1.topAddedTag.count)} 本）` : ''}</p>`;
     case 1: return `<div class="yrp-kicker">02 / 序章</div>
       <h2 class="yrp-quote">这是第一年。<br>也希望和你还有下一年。</h2>`;
     case 2: return `<div class="yrp-kicker">03 / 阅读时长</div>
-      <h2 class="yrp-title">今年你累计了阅读了 <em>${yrHours(p3.seconds)}</em> 小时？</h2>
+      <h2 class="yrp-title">今年你累计阅读了 <em>${yrHours(p3.seconds)}</em> 小时？</h2>
       <p class="yrp-line">最常看的标签是 ${tag(p3.topTag && p3.topTag.name)}，看来你真是对这个标签情有独钟啊。</p>`;
     case 3: return `<div class="yrp-kicker">04 / 兴趣版图</div>
       <h2 class="yrp-title-sm">让我们看看，你还对哪些标签有兴趣呢？</h2>
@@ -86,7 +87,7 @@ function yrSlide(i, r) {
       <h2 class="yrp-quote">都到饭点了，你还在看《${esc(p8.comic ? p8.comic.title : '—')}》，<br>难道不吃饭吗？<br>哦，原来是精神食粮啊。</h2>
       <p class="yrp-sub">这个时段共看了 ${yrNum(p8.count)} 次</p>`;
     case 8: return `<div class="yrp-kicker">09 / 反复回味</div>
-      ${p.p9 ? `<h2 class="yrp-title-sm">今年你共看这部作品 <em>${yrNum(p.p9.views)}</em> 次，哈，看来你和"它"都认识它了呢。</h2>
+      ${p.p9 ? `<h2 class="yrp-title-sm">今年你反复看了这部作品 <em>${yrNum(p.p9.views)}</em> 次，看来是真爱了。</h2>
         <div class="yrp-feature">${yrCover(p.p9, 'yrp-poster')}<div class="yrp-feature-meta"><b>${esc(p.p9.title)}</b><span>${yrNum(p.p9.views)} 次</span></div></div>`
         : yrEmpty('这一年还没有重复观看的记录')}`;
     case 9: return `<div class="yrp-kicker">10 / 时长 TOP 4</div>
@@ -118,16 +119,18 @@ function yrRenderShell(r) {
   const bar = `<div class="yr-years">${years.map(y =>
     `<button type="button" class="yr-year ${y === r.year ? 'on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
   const dots = Array.from({ length: YEAR_REPORT_TOTAL }, (_, i) =>
-    `<button type="button" class="yrp-dot" data-yrp="${i}" title="第 ${i + 1} 页" aria-label="第 ${i + 1} 页"></button>`).join('');
+    `<button type="button" class="yrp-dot" data-yrp="${i}" title="第 ${i + 1} 页 · ${YRP_TITLES[i]}" aria-label="第 ${i + 1} 页 ${YRP_TITLES[i]}"></button>`).join('');
   return `<div class="year-report yrp-wrap">
     ${bar}
+    <div class="yrp-progress" aria-hidden="true"><span class="yrp-progress-bar" id="yrpBar"></span></div>
     <div class="yrp-stage">${Array.from({ length: YEAR_REPORT_TOTAL }, (_, i) =>
       `<section class="yrp-slide" data-yrp-slide="${i}"${i ? ' hidden' : ''}>${yrSlide(i, r)}</section>`).join('')}</div>
-    <div class="yrp-nav"><button type="button" class="btn small" id="yrpPrev">‹ 上一页</button>
+    <div class="yrp-nav"><button type="button" class="btn small" id="yrpPrev" aria-label="上一页">‹ 上一页</button>
       <div class="yrp-dots">${dots}</div>
+      <span class="yrp-step" id="yrpStep">${YRP_TITLES[0]}</span>
       <span class="yrp-count" id="yrpCount">1 / ${YEAR_REPORT_TOTAL}</span>
-      <button type="button" class="btn small" id="yrpNext">下一页 ›</button></div>
-    <div class="hint" style="margin:8px 0 0;text-align:center">支持键盘 ← / → 翻页 · 报告从 2027 年开始统计</div>
+      <button type="button" class="btn small" id="yrpNext" aria-label="下一页">下一页 ›</button></div>
+    <div class="yrp-tip"><kbd>←</kbd><kbd>→</kbd> 翻页 · 报告从 2027 年开始统计</div>
   </div>`;
 }
 
@@ -135,13 +138,21 @@ function yrShowPage(idx) {
   const box = document.querySelector('.yrp-stage');
   if (!box) return;
   const i = Math.max(0, Math.min(YEAR_REPORT_TOTAL - 1, idx));
-  box.querySelectorAll('[data-yrp-slide]').forEach(el => { el.hidden = Number(el.dataset.yrpSlide) !== i; });
+  box.querySelectorAll('[data-yrp-slide]').forEach(el => {
+    const active = Number(el.dataset.yrpSlide) === i;
+    el.hidden = !active;
+    el.classList.toggle('is-active', active);
+  });
   document.querySelectorAll('.yrp-dot').forEach(el => el.classList.toggle('on', Number(el.dataset.yrp) === i));
   const prev = document.getElementById('yrpPrev'), next = document.getElementById('yrpNext');
   if (prev) prev.disabled = i === 0;
   if (next) next.disabled = i === YEAR_REPORT_TOTAL - 1;
   const cnt = document.getElementById('yrpCount');
   if (cnt) cnt.textContent = `${i + 1} / ${YEAR_REPORT_TOTAL}`;
+  const step = document.getElementById('yrpStep');
+  if (step) step.textContent = YRP_TITLES[i] || '';
+  const barEl = document.getElementById('yrpBar');
+  if (barEl) barEl.style.width = `${Math.round(((i + 1) / YEAR_REPORT_TOTAL) * 100)}%`;
 }
 
 function yrBindKeys() {

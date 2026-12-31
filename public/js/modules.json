@@ -1,0 +1,453 @@
+{
+  "note": "前端脚本边界契约（P3）：exports 为本文件允许被其它文件直接调用的全局函数白名单。新增脚本必须在此登记；跨文件调用未声明的导出会被 npm run arch:check 拒绝。新代码优先走 window.IceDay.<域> 命名空间。",
+  "files": {
+    "about.js": {
+      "lines": 380,
+      "exports": [
+        "aboutErrorHtml",
+        "aboutLoadingHtml",
+        "noteAboutEnter",
+        "setupAboutPage",
+        "versionPageHtml"
+      ]
+    },
+    "actions-bundle.js": {
+      "lines": 314,
+      "exports": [
+        "bundleFromSelection",
+        "dissolveCurrentBundle",
+        "openBundleEditor",
+        "paintBundleCandidates",
+        "paintBundleChosen",
+        "saveBundle"
+      ]
+    },
+    "actions-import.js": {
+      "lines": 91,
+      "exports": [
+        "closeMenus",
+        "openAddMenu"
+      ]
+    },
+    "appearance.js": {
+      "lines": 408,
+      "exports": [
+        "applyAppBackground",
+        "applyDisplayPreset",
+        "applyNavMode",
+        "applyPerRow",
+        "autoWindowKey",
+        "bgEdgeBlurOf",
+        "bgEdgeColorOf",
+        "bgEdgeOf",
+        "bgFitCss",
+        "bgFitOf",
+        "bgImageUrl",
+        "bgPosCss",
+        "bgPosOf",
+        "gotoPage",
+        "homePerRow",
+        "homeRandomCount",
+        "jumpToPage",
+        "loadHome",
+        "navMode",
+        "navTextColorVal",
+        "pageCapacity",
+        "pageCols",
+        "pageRows",
+        "pagedView",
+        "pager",
+        "pickBgEdgeColor",
+        "pushWindowKey",
+        "saveAppBackground",
+        "saveBgDisplay",
+        "setListPage",
+        "toggleNavOpen",
+        "uploadBgImage"
+      ]
+    },
+    "backgrounds.js": {
+      "lines": 534,
+      "exports": [
+        "appBgAreaHtml",
+        "applyReaderBg",
+        "applyReaderTheme",
+        "bgHistoryHtml",
+        "bgPatch",
+        "bgPreviewStyle",
+        "clearBgHistory",
+        "currentBg",
+        "deleteBgHistory",
+        "loadBgHistory",
+        "openBgCropModal",
+        "openBgFromPage",
+        "openNavBgCropModal",
+        "paintBgArea",
+        "paintColorPicker",
+        "persistReaderBg",
+        "refreshBgHistory",
+        "saveNavTextColor",
+        "setReaderColor",
+        "themeChips",
+        "toggleBgHistoryScope"
+      ]
+    },
+    "bookmarks.js": {
+      "lines": 104,
+      "exports": [
+        "bookmarkCapacity",
+        "bookmarkLayout",
+        "deleteBookmark",
+        "editBookmarkReason",
+        "openBookmark",
+        "viewBookmarks"
+      ]
+    },
+    "carousels.js": {
+      "lines": 208,
+      "exports": [
+        "adaptWideCover",
+        "setupBundleCarousel",
+        "setupRecommendCarousel"
+      ]
+    },
+    "core.js": {
+      "lines": 158,
+      "exports": [
+        "busyOff",
+        "busyOn",
+        "cancelOperation",
+        "coverClass",
+        "coverState",
+        "coverStyle",
+        "fmtBytes",
+        "ignoredKey",
+        "makeCancelToken",
+        "toast",
+        "visibleMeta",
+        "withBusy"
+      ]
+    },
+    "detail-edit.js": {
+      "lines": 315,
+      "exports": [
+        "askDeleteTagOptions",
+        "cancelDetailEdit",
+        "clampCoverW",
+        "clearDetailPicks",
+        "deletePickedTags",
+        "markTagsIgnored",
+        "maxCoverWidth",
+        "saveDetailEdit",
+        "selectAllPicks",
+        "setCoverTransform",
+        "setupDetailEdit",
+        "syncCoverGeometry",
+        "toggleDetailEdit",
+        "toggleDetailPick"
+      ]
+    },
+    "detail.js": {
+      "lines": 523,
+      "exports": [
+        "clearReadProgress",
+        "refreshDetail",
+        "setupChapterPanel",
+        "setupDetailInfoRow",
+        "viewDetail"
+      ]
+    },
+    "drag.js": {
+      "lines": 499,
+      "exports": []
+    },
+    "fetch-tools.js": {
+      "lines": 419,
+      "exports": [
+        "applyProxySetting",
+        "cancelBatchFetch",
+        "fillJmAccount",
+        "importMetaFromClipboard",
+        "jmTestLogin",
+        "refreshBatchStatus",
+        "refreshBrowserStatus",
+        "refreshProxyStatus",
+        "saveJmAccount",
+        "startBatchFetch",
+        "stopBatchPoll",
+        "testProxy"
+      ]
+    },
+    "keyboard.js": {
+      "lines": 278,
+      "exports": [
+        "kbFocus",
+        "kbItemId",
+        "kbItems",
+        "syncKbFocus"
+      ]
+    },
+    "library-actions.js": {
+      "lines": 144,
+      "exports": [
+        "applyRemove",
+        "askRemove",
+        "deleteComic",
+        "knownComic"
+      ]
+    },
+    "modals.js": {
+      "lines": 337,
+      "exports": [
+        "closeModal",
+        "modal",
+        "openAddTagModal",
+        "openTagPicker",
+        "promptModal"
+      ]
+    },
+    "nav.js": {
+      "lines": 204,
+      "exports": [
+        "openFailedList",
+        "openFailedLocation",
+        "restoreFailedItems",
+        "retryFailedItems"
+      ]
+    },
+    "package.js": {
+      "lines": 87,
+      "exports": [
+        "deleteExportFile",
+        "openExportsDir",
+        "openPackageMenu",
+        "refreshExportsCard"
+      ]
+    },
+    "plugin-disclaimer.js": {
+      "lines": 141,
+      "exports": [
+        "ensurePluginDisclaimer"
+      ]
+    },
+    "plugins.js": {
+      "lines": 112,
+      "exports": [
+        "fetchPluginStore",
+        "loadPluginFrontend",
+        "loadPluginFrontends",
+        "pluginById",
+        "refreshPluginState",
+        "storeItemsWithLocal"
+      ]
+    },
+    "profile.js": {
+      "lines": 829,
+      "exports": [
+        "applyTopAvatar",
+        "fmtReadSeconds",
+        "setupProfileEdit",
+        "startProfileEdit",
+        "viewProfile"
+      ]
+    },
+    "reader-crop.js": {
+      "lines": 196,
+      "exports": [
+        "applyAutoCrop",
+        "resetCropSettings",
+        "saveCropSettings"
+      ]
+    },
+    "reader-ui.js": {
+      "lines": 777,
+      "exports": [
+        "applyComicHabit",
+        "closeReader",
+        "flip",
+        "habitIdFrom",
+        "hideSeqTip",
+        "openBookmarkModal",
+        "openBundleEpisodePicker",
+        "openReader",
+        "openReaderBgMenu",
+        "openReaderHabitMenu",
+        "refreshBookmarks",
+        "seqAtEdge",
+        "seqGo",
+        "setDefaultHabit",
+        "setReaderFull",
+        "show",
+        "startBundlePlay",
+        "updateBookmarkBtn"
+      ]
+    },
+    "reader.js": {
+      "lines": 572,
+      "exports": [
+        "applyZoom",
+        "autoInterval",
+        "bindSeek",
+        "bindZoomDrag",
+        "cancelScrollAnim",
+        "flushProgress",
+        "groupCount",
+        "groupStart",
+        "habit",
+        "habitById",
+        "habitDirHint",
+        "habitStep",
+        "haltAutoRead",
+        "interruptAutoRead",
+        "maxScroll",
+        "onFlipWheel",
+        "openReaderAutoMenu",
+        "openReaderMenuToggled",
+        "readTrackStart",
+        "readTrackStop",
+        "refreshTops",
+        "resetZoom",
+        "scrollByGroups",
+        "scrollEl",
+        "scrollToGroup",
+        "seekDirHint",
+        "setAutoInterval",
+        "setScreenHeight",
+        "settleScrollPage",
+        "startAutoRead",
+        "startKeyHold",
+        "stopAutoRead",
+        "stopKeyHold",
+        "syncSeekDirection",
+        "syncVisibleGroup",
+        "updatePageInfo",
+        "visibleGroup",
+        "zoomAt",
+        "zoomBy"
+      ]
+    },
+    "recommend.js": {
+      "lines": 123,
+      "exports": [
+        "markRecNav",
+        "prepareRec",
+        "rerollRec",
+        "viewRecommendations"
+      ]
+    },
+    "render.js": {
+      "lines": 488,
+      "exports": [
+        "card",
+        "cardTagSub",
+        "gridOpen",
+        "render",
+        "section",
+        "setupCoverLoading"
+      ]
+    },
+    "routing.js": {
+      "lines": 446,
+      "exports": [
+        "backLabel",
+        "bootstrap",
+        "clearRecReturn",
+        "discardDetailDraft",
+        "goBack",
+        "navHome",
+        "navSidebar",
+        "openRecommended",
+        "refreshBootMeta",
+        "renderNav",
+        "renderTags",
+        "showRecDetail",
+        "syncSearchBox"
+      ]
+    },
+    "search.js": {
+      "lines": 192,
+      "exports": []
+    },
+    "selection.js": {
+      "lines": 253,
+      "exports": [
+        "askConfirm",
+        "askRemoveMissingFolders",
+        "compressSelected",
+        "deleteForwardItem",
+        "deleteSelected",
+        "enterSelectMode",
+        "exitSelectMode",
+        "failedSelectBar",
+        "moveSelected",
+        "purgeRecycle",
+        "restoreRecycle",
+        "revealForward",
+        "selectBar",
+        "showForwardContents",
+        "toggleFavorite",
+        "toggleSelect",
+        "updateSelectionUI"
+      ]
+    },
+    "settings-events.js": {
+      "lines": 147,
+      "exports": [
+        "refreshLostStatus",
+        "refreshReaderCache"
+      ]
+    },
+    "settings.js": {
+      "lines": 966,
+      "exports": [
+        "actionKey",
+        "applySetCards",
+        "applySettingsCategory",
+        "currentHotkey",
+        "gotoSettingsCard",
+        "hotkeyLabel",
+        "ignFieldLabel",
+        "isHotkeyEvent",
+        "loadMergeCandidates",
+        "mountExtraPlugin",
+        "openSortMenu",
+        "paintIgnoredCard",
+        "paintMergeBoard",
+        "paintPluginCard",
+        "paintSimilarCard",
+        "paintSimilarList",
+        "playViewEnter",
+        "refreshTagCards",
+        "renderHotkeyPanel",
+        "saveHotkey",
+        "tagUi",
+        "viewSettings"
+      ]
+    },
+    "ui-events.js": {
+      "lines": 833,
+      "exports": []
+    },
+    "views-home.js": {
+      "lines": 258,
+      "exports": [
+        "appendHomeRecent",
+        "clampHistoryPages",
+        "historyPagesCap",
+        "isFailedFolder",
+        "rerollHomeRandom",
+        "viewForward",
+        "viewGrid",
+        "viewHome",
+        "viewRecycle"
+      ]
+    },
+    "year-report.js": {
+      "lines": 245,
+      "exports": [
+        "loadStats",
+        "loadYearReport"
+      ]
+    }
+  }
+}

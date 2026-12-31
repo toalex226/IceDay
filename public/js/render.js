@@ -48,6 +48,10 @@ async function render(opts = {}) {
   if (draftBox && state.view === 'detail' && state.reviewDraftFor === state.comicId) {
     state.reviewDraft = draftBox.value;
   }
+  // 抓取失败库入口依赖抓取插件（JM / Ehentai）：两个都未加载时该视图不存在，直接回落首页。
+  if (state.view === 'failed' && typeof window.IceDay?.plugins?.loaded === 'function' && !window.IceDay.plugins.loaded()) {
+    state.view = 'home'; state.backStack = []; state.selectMode = false; state.selected.clear();
+  }
   const v = state.view;
   const content = $('#content');
   const prevView = state.prevView;        // 用于判断「是否刚进入设置页」，决定要不要重放分区动画
@@ -72,7 +76,7 @@ async function render(opts = {}) {
   // 失败库的选择只对失败库有效：离开这一栏就退出，避免把别的列表也画成可勾选、并弹出失败库操作栏。
   if (state.selectMode && state.selectKind === 'failed' && v !== 'failed') { state.selectMode = false; state.selected.clear(); }
   // 检视库同理：只有仍在这个重复检视库文件夹视图里才保留 dup 选择模式。
-  if (state.selectMode && state.selectKind === 'dup' && !isDupFolder()) { state.selectMode = false; state.selected.clear(); }
+  if (state.selectMode && state.selectKind === 'dup' && !(window.IceDayDuplicates?.isOpen?.())) { state.selectMode = false; state.selected.clear(); }
   try {
     if (v === 'home') { await loadHome(); if (!fresh()) return; paintContent(content, viewHome(), reuseDom); }
     else if (v === 'recycle') { state.recycle = await api('/api/recycle'); if (!fresh()) return; setListPage(state.recycle?.items?.length || 0); paintContent(content, viewRecycle(), reuseDom); }
@@ -196,11 +200,11 @@ async function render(opts = {}) {
   if (selectBtn) {
     selectBtn.classList.toggle('active-mode', state.selectMode);
     selectBtn.title = isFailedFolder() ? '选择作品：可批量重抓或移出失败栏'
-      : isDupFolder() ? '选择作品：可批量移出重复检视库或删除'
+      : (window.IceDayDuplicates?.isOpen?.()) ? '选择作品：可批量移出重复检视库或删除'
       : '选择作品：可批量删除、移动、压缩转发';
   }
   if (state.selectMode) content.insertAdjacentHTML('afterbegin',
-    state.selectKind === 'failed' ? failedSelectBar() : state.selectKind === 'dup' ? dupSelectBar() : selectBar());
+    state.selectKind === 'failed' ? failedSelectBar() : state.selectKind === 'dup' ? (window.IceDayDuplicates?.selectBar?.() || '') : selectBar());
   if (v === 'settings') applySettingsCategory(prevView !== 'settings');
   setupCoverLoading();
   setupRecommendCarousel();
@@ -313,7 +317,7 @@ function card(c, subText, subTitle, fromRec = false) {
       <button class="card-del" data-delcomic="${c.id}" title="删除作品">×</button>
       <button class="card-detail" data-detail="${c.id}">详情</button>`;
   return `<div class="card ${coverClass(c)} ${c.lost ? 'lost' : ''} ${c.isBundle ? 'bundle' : ''} ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''} ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-card-id="${esc(c.id)}" style="${coverStyle(c)}" ${attrs}>
-    <div class="card-cover">${cover}${controls}${c.inFailed ? '<span class="card-flag">抓取失败</span>' : ''}</div>
+    <div class="card-cover">${cover}${controls}${c.inFailed && (typeof window.IceDay?.plugins?.loaded !== 'function' || window.IceDay.plugins.loaded()) ? '<span class="card-flag">抓取失败</span>' : ''}</div>
     <div class="card-title" title="${esc(c.fullTitle || c.title)}">${esc(c.title)}</div>
     ${c.altTitle ? `<div class="card-alt" title="${esc(c.altTitle)}">${esc(c.altTitle)}</div>` : ''}
     <div class="card-tag-viewport"${tip ? ` title="${esc(tip)}"` : ''}><div class="card-tag-track">${trackTags.map((t, i) => `<span class="tag${i === 0 && hasAuthor ? ' author' : ''}">${esc(t)}</span>`).join('')}</div></div>

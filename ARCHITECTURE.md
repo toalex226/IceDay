@@ -1,6 +1,6 @@
 # IceDay 系统架构与接口文档
 
-> 适用版本：v0.43（`0.43.0`）。最后整理：2026-12-29。
+> 适用版本：v0.45（`0.45.0`）。最后整理：2026-12-31。
 >
 > 这份文档面向后续开发者与 AI 协作者：先讲**系统怎么分层**，再讲**数据长什么样**，然后按**业务链路**把功能串起来，最后给出**完整接口清单**与**开发约定**。
 > 不需要先读完全部源码；遇到某个功能时，从「功能链路」找到入口，再回到「接口表」查参数和副作用即可。
@@ -19,6 +19,7 @@
 | 改标签逻辑 | §5.5 标签体系 → `src/store.js#renameTag/suggestTags/purgeIgnored*` / `/api/tags/*` |
 | 改抓取 / 反爬 | §5.2 元数据链路 → `src/metadata.js` / `src/fetch-window.js` / `src/browser-cdp.js` / `src/proxy.js` |
 | 查某个接口的参数 | §7 按业务域分组的接口表 |
+| 查某个功能模块对外暴露哪些接口 / 依赖哪个插件 | §9 功能模块接口（逐模块契约） |
 | 避免踩坑 | §8 开发约定与已知边界（尤其是沙箱测试不要写真实数据） |
 
 ---
@@ -51,7 +52,7 @@ start.bat / npm start
        └─ 关闭窗口时执行 JS 钩子 window.__iceDayExitState() 判断未完成操作
 ```
 
-服务端在加载 `src/api-shared.js`（由 `src/api.js` 引入）时还会做启动自愈：`sanitizeAppRoot()` 防止把程序目录当书库，`adoptOrphans()` 处理检视库孤儿，失败库 `ensureFolder()` 等。
+启动自愈与旧数据迁移已迁到 `src/services/startup.js#initialize()`，由 `server.start()` 调 `startup.initOnce()` 显式执行（`require api-shared` 不再写盘）：`sanitizeAppRoot()` 防止把程序目录当书库，`adoptOrphans()` 处理检视库孤儿，失败库 `ensureFolder()`、无效标签库兜底清理等。
 
 ### 1.3 技术栈与约束
 
@@ -170,6 +171,7 @@ start.bat / npm start
 visibleComics() = !inBundleId && !inFailed
 queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 失联 lost：文件夹不在磁盘，隐藏于正常视图，数据保留，可从回收站还原
+在回收站可读 inRecycle/canRead：lost 且 recycledPath 在 delete/ 下且文件夹仍存在 → 仍不出现在书库/搜索/推荐/合集/收藏，但详情可读、封面/原图/本地路径可用（唯一权威 src/recycle-path.js：readableDirOf/effectiveCoverOf/localPathOf）；只有目录已消失才是「真失联」
 失败 inFailed：文件夹还在原书库，只从书库视图移到失败栏，搜索/标签仍可命中
 检视 inDuplicates：实体文件夹在 duplicates/，正主并行展示，可还原/删除/替换/成集
 ```
@@ -184,8 +186,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ```
 /api/*  → api.handle(req, res, url)      入口只读请求体，然后按顺序调度 src/routes/*.js
-/media  → api.serveMedia(res, url)       原图（实现位于 src/api-shared.js），受 allowedRoots() 白名单保护
-/thumb  → api.serveThumb(res, url)       220px 缩略图（实现位于 src/api-shared.js），缺失时回退原图
+/media  → api.serveMedia(res, url)       原图（实现位于 src/services/media.js），受 allowedRoots() 白名单保护
+/thumb  → api.serveThumb(res, url)       220px 缩略图（实现位于 src/services/media.js），缺失时回退原图
 其它 GET → public/ 静态文件
 异常 → sendJson(res, 500, { error: e.message })
 ```
@@ -210,12 +212,13 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `backgrounds.js` | 背景图片与历史背景的上传/读取/删除/清理 |
 | `integrations.js` | 禁漫账号、抓取窗口、剪贴板/元数据导入 |
 
-共享工具与内存缓存集中在 `src/api-shared.js`：公开数据转换、查询/排序、合集动作、元数据导入、背景与设置投影、以及媒体/缩略图服务。模块加载时还会执行原有的启动自愈与数据迁移。`src/api.js` 对外仍只导出 `handle / serveMedia / serveThumb` 与插件使用的 `helpers`，`server.js` 和插件无需感知拆分。
+原 `src/api-shared.js` 已按领域拆到 `src/services/`（P2）：`backgrounds`（设置投影与背景/窗口）、`bundles-service`（合集领域服务）、`read-models`（bootstrap/列表/搜索/详情读模型）、`import-edit`（抓取落库/导入/手动编辑）、`media`（/media、/thumb、文件选择）、`file-url`、`startup`（启动自愈与旧数据迁移）。路由与 `src/api.js` 直接引用这些服务；`src/api-shared.js` 仅保留 170 键兼容门面（装配重导出，`require` 不写盘）给插件与旧引用。`src/api.js` 对外仍只导出 `handle / serveMedia / serveThumb` 与插件使用的 `helpers`，`server.js` 和插件无需感知拆分。
 
 独立的后端共享子模块（不依赖 api-shared，供各业务模块直接引用，避免循环依赖与重复实现）：
 
 | 子模块 | 职责 |
 | --- | --- |
+| `src/recycle-path.js` | 回收站有效路径与可读性唯一权威：`RECYCLE_DIR`、`inRecycleDir`、`inRecycle`、`readableDirOf`、`canRead`、`localPathOf`、`effectiveCoverOf`（回收站封面按相对路径映射到 delete/，失败退回目录第一页）。 |
 | `src/fsmove.js` | 文件夹搬运公共实现：`uniqueDest` 重名落点、`moveFolderSync` 同步搬运、`moveFolderAsync` 异步搬运（走 libuv 线程池，失败清理半成品）。归档 / 失败库 / 回收站 / 书库整体移动 / 重复检视库全部引用它，不再各自复制。 |
 | `src/bundles.js` | 合集成员归属规则唯一实现：`attachByIds/attachMember` 写 `inBundleId` 并置 `duplicateHandled=true`（不抢其它合集的成员）；`detachByIds/detachMember` 只清指向该合集的 `inBundleId`、保留 `duplicateHandled`。手动建集/编辑/解散、导入合集、自动合集、store 删合集/删成员都只调它。 |
 | `src/scanner.js#collectPagesAsync` | 页收集的异步版，与同步 `collectPages` 共用 `imageNames/subDirNames/buildPages` 规则（同层图片→正篇，否则子目录按自然序分章节），只差读盘方式。 |
@@ -271,18 +274,21 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | `detail-edit.js` | 详情编辑模式：封面旋转/镜像/宽度、标签批量删除 |
 | `carousels.js` | 详情推荐轮播与合集分册轮播 |
 | `modals.js` | 通用弹窗、确认框、标签选择器 |
-| `library-actions.js` | 添加/导入、重复提示、删除、收藏夹、合集编辑与排序 |
+| `library-actions.js` | 书库动作（删除/回收站域）：删除决策弹窗、取消收藏、移入回收站、详情移动收藏夹；经 `window.IceDay.actionsDelete` 暴露删除域函数 |
+| `actions-import.js` | 书库动作（导入域）：添加菜单、路径导入与结果汇总、重复作品清单移入检视库；`window.IceDay.actionsImport` |
+| `actions-bundle.js` | 书库动作（合集域）：合集制作/编辑弹窗、分册候选搜索、拖拽排序、保存与解散；`window.IceDay.actionsBundle` |
 | `selection.js` | 通用多选模式批量操作（移动/删除/做成合集/压缩转发）、失败库选择栏、转发页、回收站操作；检视库专用栏与动作为 `duplicates.js` 公开函数，由 `updateSelectionUI` / `deleteSelected` 分发调用 |
 | `drag.js` | 卡片/导航项/标签拖拽 |
 | `nav.js` | 抓取失败库、书库右键菜单、文件夹导航动作、框选 |
 | `backgrounds.js` | 阅读背景与颜色选择器、历史背景、各区域背景预览 |
 | `settings.js` | 设置页：快捷键、标签库设置（无效/合并/相似三页）、插件包列表（加载/删除）、设置分类与二级页 |
-| `about.js` | 「关于 IceDay → 版本信息」浅色卡片页面（自有 `ver-row-*` 样式，不耦合设置页 `.set-row-*`）：版本展示、功能介绍（读取本地 `CHANGELOG.md`）、版本更新检查（GitHub 最新 Release）、清理缓存（`/api/cache`） |
+| `about.js` | 「关于 IceDay → 版本信息」浅色卡片页面（自有 `ver-row-*` 样式，不耦合设置页 `.set-row-*`）：版本展示、功能介绍（读取本地 `CHANGELOG.md`）、版本更新检查（GitHub 最新 Release）、清理缓存（`/api/cache`）；年度报告入口由 `ABOUT_YEAR_REPORT_ENABLED=false` 隐藏并拦截 `report` 子页（代码保留） |
+| `year-report.js` | 年度报告 12 页翻页（进度条/步骤名/翻页动效）与「统计数据」子页 |
 | `reader.js` / `reader-crop.js` / `reader-ui.js` | 阅读器核心（习惯/自动阅读/缩放/滚动/翻页）、自动裁剪白边、界面与书签/顺序阅读 |
 | `ui-events.js` | 全局 UI 事件：焦点刷新、滚轮、全局点击事件委托 |
 | `fetch-tools.js` | 剪贴板导入、代理、禁漫账号、抓取窗口、批量抓取状态 |
 | `settings-events.js` | 设置页/全局输入事件 |
-| `search.js` | 搜索历史与搜索框联动 |
+| `search.js` | 搜索历史与搜索框联动；搜索框里打出 `+` 或 `/` 输入标签时，下拉从搜索历史切为「标签推荐」（`GET /api/tags/recommend`，常看优先，点选只填入不搜索、不写历史） |
 | `keyboard.js` | 键盘导航模式 |
 | `public/app.js` | 最后加载的启动入口：窗口事件、退出确认、hashchange、滚动节流、悬浮导航、`bootstrap()` |
 
@@ -347,9 +353,10 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 2. `/api/library/preview` 用签名缓存扫一次并创建会话（返回 `sessionId`），不再弹重复询问；`/api/library/add` 交给 `import-pipeline` 的管道-过滤器：`discover → validate → archive → transform → persist → finalize`，阶段只经 `ctx` 通信、独立 try/catch，单阶段失败记入 `stageErrors` 并继续。
    - `discover` 直接复用预览结果，避免第二次全量 `collectPages()`；`archive` 逐包 `extractArchive()` → 抓号 → 抓名 → 重命名 → 入库，失败只记状态、不拖垮其他作品；原包在 `finalize` 落盘成功后才删，避免写盘失败时数据与原包双失。
    - `transform` 构造 `comicFromEntry()`、可选 `enrich()`（默认关闭，且需 `JMComic-Tag-Skill` 显式启用；禁漫抓取成功后目录会改名「作品全名_禁漫号」，这里同步扫描条目 `e` 的路径/封面/章节与 `processedDirs`，预览与断点续跑沿用新路径）；回收站同路径恢复原记录；同名/同号重复一律跳过，留给导入后的检视库清单统一处理（只移动不删除）。
-   - `persist` 只改内存（`upsertComic(deferred)`），`finalize` 清无效标签、同步自动合集、应用作品包后**整批只调一次 `store.save()`**；`data/import-checkpoint.json` 原子记录阶段/已处理目录/熔断与取消标志，支持断点续跑。
+   - `persist` 只改内存（`upsertComic(deferred)`），`finalize` 清无效标签、同步自动合集、应用作品数据（固定 `data/works-meta.json` + 启用中的书库根与本次新增根目录里发现的作品数据文件）后**整批只调一次 `store.save()`**；`data/import-checkpoint.json` 原子记录阶段/已处理目录/熔断与取消标志，支持断点续跑。
    - 联网兜底一次失控（403/验证页/超时）即置 `ctx.onlineDisabled`，本次后续作品与压缩包全部跳过联网，降级为纯本地元数据。
-3. `/api/library/refresh`：先对所有书库根 `listArchives()` 并 `importArchive()`（自动解压新丢进来的压缩包、抓取改名、入库/归入失败库，原包按添加时规则删除）；再预建 `byId/byPath/byKey` 索引；认领改名文件夹（`byPath` 防重复记录）；同步页数/封面/章节；磁盘消失的标 `lost`；顺带 `healDuplicates()`；整批只写一次盘。
+3. `/api/library/refresh`：先对所有书库根 `listArchives()` 并 `importArchive()`（自动解压新丢进来的压缩包、抓取改名、入库/归入失败库，原包按添加时规则删除）；再预建 `byId/byPath/byKey` 索引；认领改名文件夹（`byPath` 防重复记录）；同步页数/封面/章节；磁盘消失的标 `lost`；顺带 `healDuplicates()`；整批只写一次盘；末尾调用 `applyWorksMeta(store, { roots })` 应用作品数据（结果写入 `worksMeta` 并单独落盘）。
+   - **书库根作品数据自动读取**（`src/works-meta.js`）：除固定入口 `data/works-meta.json` 外，刷新与添加文件夹时发现每个启用书库根目录下的根级 `*.json`（任意命名，靠内容识别）与 `作品数据 / 作品元数据 / works-meta / works-data` 等子目录里的 `*.json`，内容为加密作品数据包（外层 `kind:'chaste-workdata-enc'`，AES-256-GCM 认证加密，解密后内层 `kind:'chaste-workdata'` 且 `items` 为数组）且校验通过才加载；匹配沿用 `folderName → 唯一 code → 唯一 title`，只补空/追加（不动已有标签顺序、本地 path/进度/收藏，尊重无效标签与排除名单），幂等；拆分包里 `partial:true` 的跨组合集按标题合并成员后再重建（与同名完整合集取并集）；按 大小+mtime 缓存解析结果，无关/损坏 JSON 静默跳过；**旧明文作品数据和校验失败（被篡改/损坏）的文件一律跳过**，记入 `worksMeta.warnings` 并在刷新汇总/添加提示里显示（`skipped` 计数），防止用明文替换密文绕过校验；只读浅层不吃大书库扫描性能。
 4. 增量扫描：`data/library.json` 的 `scanIndex` 按目录路径存 `{stamp}`；`folderStamp()` 用目录自身 + 一层章节子目录的 `mtimeMs` 做签名，只 `stat` 不读图片。签名与缓存一致且记录仍在时，`scanRoot()` 直接复用已有 `cover/pageCount/chapters`（`entries[].cached=true`），跳过 `collectPages()` 的逐页 readdir + 自然排序；图片增删改会改变目录 mtime 触发重扫。刷新结果 `cached` 即略过数，前端提示「略过未变化 N 部」。缓存按库根隔离替换，某库扫描失败只保留该库旧签名。
 5. 耗时交互：前端 `withBusy(promise, text, immediate, onCancel)` 包住「添加」的 `preview/add/bootstrap` 与「刷新」的 `refresh/bootstrap`。超过 400ms 才显示 `#busyOverlay`（整页 `backdrop-filter: blur(6px)` + 屏幕中心 CSS 转圈），小库瞬时完成不闪动画；并发时用 `busyDepth` 计数，短任务先结束不提前收起遮罩。导入时可点「取消导入」→ `/api/library/import/cancel` 置检查点标志，阶段间/逐本前检查，已写数据保留、下次同路径续跑；退出确认卡 z-index 10001 盖过遮罩 10000，加载中也能退出。
 
@@ -384,10 +391,12 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
    - `pending`：只抓没抓过的，跳过失败库、合集成员与用户手动标注件；
    - `failed`：只抓失败库，先清标记，成功即移出；
    - `all`：**重抓全库**（`batchAllTargets()`），用于修「以前抓少了标签/作者」的部。有禁漫号、未失联、不在失败库/检视库的都要抓，**合集成员按个体单独抓**（合集只是合并显示的虚拟记录，不解散、不改成员文件夹、不重建合集，`renameComicFolderToTitle` 在此范围显式跳过）；用户手动标注件默认跳过，勾选 `includeManual` 才覆写。此范围抓失败**不进失败库**（`refreshMissed` 只计数），保留原数据，避免一次站点抖动把整库打成失败。
-5. 失败件：`src/failed.js` 只打标记 + 写名单，文件夹留在原库；左栏「抓取失败库」可重抓、查看名单、还原。
+5. 失败件：`src/failed.js` 只打标记 + 写名单，文件夹留在原库；左栏「抓取失败库」可重抓、查看名单、还原。失败库入口属于联网抓取插件能力：前端 `fetchPluginsLoaded()` 只在 `JMComic-Tag-Skill` / `Ehentai-Tag`（兼容旧 id `JMComic`）任一已加载时为真；两个都未加载时左栏入口/徽标、失败库视图（`render()` 回落首页）、搜索结果失败提示与卡片「抓取失败」角标、设置页重抓/失败名单按钮全部不出现，`inFailed` 标记与 `data/抓取失败名单.txt` 保留不删，重新启用插件即恢复。核心 `/api/failed/*` 只读/数据接口保留（供插件后端与数据维护使用）。
 6. 无效标签当场清理：所有抓取结果都经 `applyFetched()` 落库（内部 `applyMetadata()` + `store.stripIgnoredFrom(comic)`），抓回来的标签/作者/人物/原作只要在无效标签库里就**当场删掉**，并把原名登记进该作品的 `excludedMeta`，下次抓取也不会写回；扫描入库（`enrich` 之后）同样过一遍。批量收尾仍跑 `purgeIgnoredAll()` 兜底。
 
-### 5.3 重复检视库
+### 5.3 重复检视库（`duplicate-review` 插件）
+
+> 本功能已整体插件化：领域逻辑在 `plugins/duplicate-review/domain.js`，HTTP 在 `plugins/duplicate-review/backend.js`，界面在 `plugins/duplicate-review/frontend.js` + `frontend.css`。核心只保留作品身份判定（`src/work-identity.js`: `sameWork/isSequelPair/sequelInfo`）与兼容链接层（`src/duplicate-review-link.js`，按 `pluginManager.isEnabled('duplicate-review')` 决定是否转发/建目录）。它不是用户可见可单独开关的独立插件：本地默认关闭（`data/plugin-state.json` 记 `"duplicate-review": false`），当 `JMComic-Tag-Skill` 或 `Ehentai-Tag` 任一已安装且已加载时自动启用、两者都未加载/未安装时自动关闭；不出现在设置页「已安装插件」列表、插件商店与计数中，`setEnabled/install/uninstall` 均返回 400 `AUTO_PLUGIN`。自动关闭（或目录不存在）时，`/api/duplicates/*` 全部 404，bootstrap 不返回 `isDuplicates` 文件夹且 `stats.dupCount=0`，`queryComics()` 不放行 `inDuplicates` 记录（缓存键带插件加载状态，切换后立即生效），左栏入口、检视库视图、「检测重复」入口与比对/编辑弹窗全部消失；`inDuplicates` 记录与 `duplicates/` 文件夹保留不删，抓取插件重新启用即恢复。接口清单见 §9.2、§7.7。
 
 1. `sameWork()` 判同名/同号；`sequelInfo()/isSequelPair()` 识别明确分册（第一部/第二部、1/2、第X卷…），分册不判重。
 2. `/api/duplicates` 返回待处理清单与检视库条目；`/api/duplicates/move` 把重复件**移动**到 `duplicates/`（实体文件夹）。
@@ -432,6 +441,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 - 收藏：`/api/comics/:id/favorite` 切换；多收藏夹时弹菜单；批量移动 `/api/comics/move`；卡片拖拽到侧栏收藏夹。
 - 删除决策：`askRemove()` 按收藏/非收藏/失联给不同操作；`unfavorite` 只清标记，`recycle` 把文件夹移到 `delete/` 并标失联，`purge-lost` 只移除磁盘已不存在的记录。
 - 回收站：`/api/recycle` 列出条目与孤儿文件夹；`restore` 移回原路径并重扫；`purge` 真删文件与记录，不可撤销。
+- 回收站条目可读：`src/recycle-path.js` 是回收站有效目录/封面映射的唯一权威。`publicComic` 输出 `canRead / inRecycle / localPath` 并按有效目录生成封面与 `pageUrls`；`media-roots` 白名单只放行 delete/ 直属的回收站目录；`/thumb`、POST `/api/thumb`、`/api/comics/reveal`、`/api/comics/reveal-page`、书签添加都按 `canRead` 放行；详情页 `inRecycle` 显示「已移入回收站」横幅、阅读/本地路径/还原到书库/彻底删除，不再误报「关联漫画已失联」；书库/搜索/推荐/合集/收藏仍排除 `lost` 记录，回收站内不开放编辑与收藏。
 
 ### 5.7 阅读链路
 
@@ -444,10 +454,10 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 5.8 设置与个人中心
 
-- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 标签库设置 / 通用设置 / 额外设置 / 关于 IceDay**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；整页 `.settings-page` 最宽 1240px，左栏 240px。分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主，每项为「36px 图标瓦片 + 14px 实心名称 + 11.5px 浅色简介」。右侧入口卡片在 `applySetCards()` 里由 `decorateSetCards()` 幂等重组成「38px 图标瓦片 + `.set-row-title` 实心标题 + `.set-row-desc` 浅色简介」（元数据 `SET_CARD_META` 按卡片 id 取图标与简介，未知插件卡片只留标题；只换头部内容、保留 `h2/summary` 元素本身与 `data-decorated` 标记；`setCardKey` 兜底文本改读 `.set-row-title`）；进入二级页 `.set-open` 后图标放大为 44px、标题 20px。保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（可选插件 `harmony-mode`）、锁屏（可选插件 `screen-lock`）、压缩设置；个性化组含阅读习惯、背景（软件背景只分内容区/左侧导航栏两个二级区域，一级标题 20px → 二级标题 16px 递进；顶部栏固定浅色底不再支持自定义背景）、白边裁剪；**标签库设置**组含「无效标签 / 合并标签 / 相似标签」三个独立二级页（`#setIgnored/#setMerge/#setSimilar`，状态存 `state.tagUi` 跨重绘保留）；通用组含常规、快捷键、书库、失联；额外组含抓取插件与插件包管理。「关于 IceDay」分类沿用设置页壳（左侧分类导航保留），版本页 `#versionPage` 放在 `.settings-main` 内，仅隐藏 page-head / savebar / foot；首页为「返回设置」+ 应用信息浅色卡片 + 功能介绍 / 版本更新两个入口行（复用 `.set-row-*` 样式），直接叠在内容区背景上，不再铺深色整页；子页带浅色吸顶返回条，Release 列表与 Markdown 说明均为浅色主题。
+- 设置页：Windows 风格左侧分类导航（**安全设置 / 个性化设置 / 标签库设置 / 通用设置 / 额外设置 / 关于 IceDay**）+ 右侧卡片分组，点分类只显示对应 `data-setcat` 的卡片；整页 `.settings-page` 最宽 1240px，左栏 240px。分类导航做成无边框、无阴影的页面内轻量子栏（仅一条细分隔线 + 选中态左侧细条），不做悬浮卡片以免喧宾夺主，每项为「36px 图标瓦片 + 14px 实心名称 + 11.5px 浅色简介」。右侧入口卡片在 `applySetCards()` 里由 `decorateSetCards()` 幂等重组成「38px 图标瓦片 + `.set-row-title` 实心标题 + `.set-row-desc` 浅色简介」（元数据 `SET_CARD_META` 按卡片 id 取图标与简介，未知插件卡片只留标题；只换头部内容、保留 `h2/summary` 元素本身与 `data-decorated` 标记；`setCardKey` 兜底文本改读 `.set-row-title`）；进入二级页 `.set-open` 后图标放大为 44px、标题 20px。保存按钮在顶部 `.settings-savebar` 常驻条。安全组含和谐模式（可选插件 `harmony-mode`）、锁屏（可选插件 `screen-lock`）、压缩设置；个性化组含阅读习惯、个人中心编辑方式、背景（软件背景只分内容区/左侧导航栏两个二级区域，一级标题 20px → 二级标题 16px 递进；顶部栏固定浅色底不再支持自定义背景）、白边裁剪；**标签库设置**组含「无效标签 / 合并标签 / 相似标签」三个独立二级页（`#setIgnored/#setMerge/#setSimilar`，状态存 `state.tagUi` 跨重绘保留）；通用组含常规、快捷键、书库、失联；额外组含抓取插件与插件包管理。「关于 IceDay」分类沿用设置页壳（左侧分类导航保留），版本页 `#versionPage` 放在 `.settings-main` 内，仅隐藏 page-head / savebar / foot；首页为「返回设置」+ 应用信息浅色卡片 + 功能介绍 / 版本更新两个入口行（复用 `.set-row-*` 样式），直接叠在内容区背景上，不再铺深色整页；子页带浅色吸顶返回条，Release 列表与 Markdown 说明均为浅色主题。
 - 保存设置走 `/api/settings`，校验 `defaultHabitId`、`autoReadInterval`、`historyLimit` 与所有 `hotkey*`；保存后 `bootstrap(true)` 保持滚动位置。
 - 个人中心：`/api/profile` 汇总收藏、书评、统计；统计只算可见作品，但书评保留失联作品的。设计原则：展示用户想展示的内容——挑选展示的书评、挑选展示给别人的收藏、自动统计的历史数据。
-- 个人中心编辑：点「编辑个人资料」不弹窗，留在主页进入编辑态（草稿 `state.profileEdit`，离开个人中心或点「取消」丢弃，点「保存」统一 POST `/api/profile`）。编辑态下头像框右上角叠「编辑 / 历史 / 移除」按钮：「编辑」选图后复用框选裁剪器；「历史」展开深色历史头像面板（`user.avatarHistory` 保存用过的旧头像 dataURL，不含当前头像、去重、最新在前，最多 8 张，由后端在保存新头像时自动把旧头像记入；点选缩略图即时预览，统一由「保存」落盘），名字变单行输入框，个性签名变多行输入框（自动换行、自动增高最多约 4 行，前端上限 64 字并带实时计数与「清空」按钮，展示态同样换行显示；服务端仍保留 120 字硬上限兜底）；「精选」「我的书评」「我的收藏」标题条右侧出现「编辑」按钮，就地展开面板（同一时间只开一个），改动局部刷新展柜与计数、不整页重绘。`user.reviewShow` 保存用户挑选的展示书评 id（最多 10 条，`null`/空 = 恢复默认最新 10 条，后端校验 id 存在、去重、截断）；`user.favShow` 保存挑选展示的收藏作品 id（最多 12 部，`null`/空 = 恢复默认最近收藏的 12 部，后端只收当前可见且仍收藏的作品、去重、截断）。「我的收藏」展示态最多显示 12 部（未设置则默认最近收藏 12 部），计数显示「展示 N / M 部」。右栏「最近书评」显示最新 10 条（含标题、日期、两行正文摘要）。
+- 个人中心编辑：点「编辑个人资料」不弹窗，留在主页进入编辑态（草稿 `state.profileEdit`，离开个人中心或点「取消」丢弃，点「保存」统一 POST `/api/profile`）。编辑态下头像框右上角叠「编辑 / 历史 / 移除」按钮：「编辑」选图后复用框选裁剪器；「历史」展开深色历史头像面板（`user.avatarHistory` 保存用过的旧头像 dataURL，不含当前头像、去重、最新在前，最多 8 张，由后端在保存新头像时自动把旧头像记入；点选缩略图即时预览，统一由「保存」落盘），名字变单行输入框，个性签名变多行输入框（自动换行、自动增高最多约 4 行，前端上限 64 字并带实时计数与「清空」按钮，展示态同样换行显示；服务端仍保留 120 字硬上限兜底）；进入编辑态后「精选」「我的书评」「我的收藏」三块展柜直接可编辑（不再有标题条「编辑」按钮和第二层面板），所有控件通过 `data-pe` 动作委托到 `.profile-page` 根容器（每次 `render()` 重建，不累积监听），改动只局部重绘受影响的展柜/浮层与计数、不整页重绘，所有修改只改草稿 `state.profileEdit`，统一由顶部「保存」提交。编辑界面按个性化设置分流（`state.boot.settings`，点选即存、后端白名单校验）：**我的书评** `profileReviewStyle`：`a`（默认）原位勾选墙——展示卡片右上角「✓ 展示中」取消、下方未展示列表点「＋ 展示」加回、支持恢复默认；`b` 角标 + 添加抽屉——展示卡片右上角「×」取消，点「＋ 添加书评」打开底部抽屉（全部书评最新在前、可搜索、点已展示的取消）；`c` 侧滑双栏管理——展示区保持原样，点「管理展示书评」打开右侧抽屉，上半展示顺序（↑↓ 调序、× 移除、恢复默认），下半未展示候选（可搜索）。A/B 两套的展示顺序始终按最新归一，C 套保留草稿自定义顺序。**精选 + 我的收藏** `profileShowcaseStyle`：`1`（默认）原位编辑 + 选书抽屉——封面右上角「×」移除、悬停 ‹ › 调序（精选上限 8、收藏上限 12，满额提示），点「＋ 添加精选 / 收藏」打开底部抽屉选书（精选候选来源：最近添加 / 我的收藏 / 页数最多，收藏候选直接用本地收藏列表，均可搜索）；`2` 侧滑管理面板——展柜只保留可点卡片（点开或标题条「管理」打开右侧「展示管理」面板，标签页切精选/收藏，上半已选可调序/移除，下半候选可搜索切来源）；`3` 原位候选墙——展柜下方直接展开候选墙，封面右上角数字 = 展柜顺序，点封面加入/再点取消，可搜索切来源，收藏可一键恢复默认。候选来源「最近添加 / 页数最多」走后端 `/api/profile/candidates?sort=added|pages`，「我的收藏」与收藏候选直接用内存里的 `favorites`；候选请求带序号丢弃过期响应。收藏重新加入时追加到末尾（与默认最近收藏顺序一致时 `favShow` 存 `null` 继续跟随默认）。展示态（非编辑）三块展柜外观不受这两个设置影响。`user.reviewShow` 是「我的书评」固定名单（最多 10 条，后端校验 id 存在、去重、截断）：未设置（`null`/空，含点「恢复默认」）时展示最新 10 条；书评总数满 10 条后由后端 `Store#freezeReviewShowIfFull` 把当时最新 10 条自动冻结写入（`Store` 启动加载迁移 + 新增书评追加前/后各调一次），之后新增书评只进候选、不顶替这 10 条（固定名单成员被删后展示少一条，不自动补位）；编辑态手动保存一律写显式固定名单（A/B 按最新归一、C 保留草稿顺序，不再把恰好等于默认最新 10 条折叠成 `null`）；`user.favShow` 保存挑选展示的收藏作品 id（最多 12 部，`null`/空 = 恢复默认最近收藏的 12 部，后端只收当前可见且仍收藏的作品、去重、截断），两者均按草稿顺序提交。个性化设置里的「个人中心编辑方式」卡片（`#setProfileStyle`，`data-pestyle` / `data-pestyleval` 两组三选一按钮，选中态 `.on` + `aria-pressed`）点一下即存 `POST /api/settings`，成功回填返回的 `settings`，失败回滚并提示。「我的收藏」展示态最多显示 12 部（未设置则默认最近收藏 12 部），计数显示「展示 N / M 部」。右栏「最近书评」显示最新 10 条（含标题、日期、两行正文摘要）。
 
 ### 5.9 导航、分页与返回
 
@@ -457,21 +467,23 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 - `backStack` 记录视图、查询词、分组、页码与滚动位置；重复导航与绕圈导航会去重/截断，避免「返回」来回跳。
 - **连点两次左栏「首页」＝清空所有浏览页**：`navHome()` 第一次点击仍走 `go('home')` 正常压栈，已在首页时的第二次点击调 `clearBrowsePages()` 清掉 `backStack / pageMemory / pendingResume / recReturn`，重绘后顶部「返回上一页」条消失并保留当前滚动位置；只清界面浏览状态，不动作品数据、阅读历史（阅读记录）与磁盘文件。
 
-### 5.10 插件包（JMComic-Tag-Skill / Ehentai-Tag / harmony-mode / screen-lock）
+### 5.10 插件包（JMComic-Tag-Skill / Ehentai-Tag / harmony-mode / screen-lock / breath-bloom / dlsite-link / duplicate-review）
 
 - 插件位于 `plugins/<目录>/`，必须包含 `plugin.json`（`id/name/version/backend/frontend`）；目录存在即已安装。`data/plugin-state.json` 按插件 id 记录 loaded 状态，缺省为加载。
+- **主仓库不随附用户插件包**：`.gitignore` 忽略 `plugins/*`（仅豁免内部隐藏组件 `plugins/duplicate-review/`），从 GitHub 下载后 `plugins/` 里没有任何可安装插件，设置页「插件包管理」的已安装区为空；需要的插件在「插件商店」按需下载安装（`install()` 会 `mkdirSync` 创建 `plugins/<id>/` 并写入状态）。插件 zip 通过 `plugin-store` 分支分发；本地开发目录里的插件不再被 git 跟踪。
 - 启动时前端 `bootstrap()` 调 `refreshPluginState()` 取列表，再 `loadPluginFrontends()` 逐个加载启用插件的 `frontend.js`（`/api/plugins/:id/asset` 只放行 `frontend.js/frontend.css`，且要求插件已加载）。后端由 `src/plugin-manager.js#dispatch()` 只把请求交给已加载插件；禁用的插件接口自然 404。
-- 目前内置四个插件包（都可独立加载/删除，删除后都可通过 `plugins/<id>.zip` 在线重新安装）：
+- 可安装插件共六个（下载后都可独立加载/删除，删除后可再从插件商店重新安装）：
   - `JMComic-Tag-Skill` (`plugins/JMComic-Tag-Skill/`)：详情页禁漫号字段/编辑、按禁漫号抓取 tag 按钮、`Ctrl+Shift+F` 抓取当前作品、`/api/comics/:id/fetch-metadata` 后端；同时包含设置页的自动/批量抓取区块，以及 `/api/metadata/batch-*`、`/api/failed/retry` 后端。详情页通过 `window.IceDayJmTag.detailFieldHtml/detailActionHtml` 接入，设置页通过 `window.IceDayJmTag.fetchHtml/batchHtml` 接入；未加载时字段、按钮和设置区块都不出现。
   - `Ehentai-Tag` (`plugins/Ehentai-Tag/`)：Ehentai 双语元数据抓取（英文/日文精确匹配 + 候选确认、`tags.zh.json` 中英词库）与批量抓取；与 `JMComic-Tag-Skill` 同为联网抓取插件，下载/加载前需通过免责声明确认。
   - 批量/自动抓取后端位于同插件的 `batch.js`，由 `backend.js` 统一分发；底层抓取引擎、抓取窗口、代理与登录设置仍由主程序共享。
   - `JMComic-Tag-Skill` 的浏览器扩展补充件：根目录 `extension/`（Chrome / Edge，MV3）与 `extension-firefox/`（Firefox，MV2），在插件 `plugin.json` 的 `supplements` 列表中声明（`id/name/platform/path`），由 `src/plugin-manager.js#normalizeSupplements` 清洗并通过 `/api/plugins` 下发，设置页插件卡片据此显示「补充件」标注；扩展通过 `/api/extension/*` 桥接在用户正常登录的浏览器里取页面 HTML 与登录态，目录保留在项目根目录，不随插件卸载删除。
   - `harmony-mode` (`plugins/harmony-mode/`)：可选和谐模式。启用时在顶栏插入「和谐」开关，在设置页安全分类的 `#setHarmonySlot` 中挂载和谐模式卡片，并注入 `frontend.css` 模糊样式；通过 `window.IceDayHarmony.init/mountSettings` 接入。`/api/harmony/verify` 与 `/api/harmony/security-check` 后端也随插件提供。未加载时上述界面、模糊样式与校验接口都不存在，但设置里的密码/密保/豁免标签保持原值，重新加载后可恢复。`/api/settings` 的和谐字段校验仍留在核心设置路由。
+  - `duplicate-review` (`plugins/duplicate-review/`)：重复检视库。后端 `backend.js` 经插件分发接管 `/api/duplicates/*`（全部接口见 §7.7），领域逻辑 `domain.js`，前端 `frontend.js` 提供并排比对、编辑、内容预览、移回/替换/删除、转合集、检视库卡片与选择栏、检测重复并移入 `duplicates/`，并暴露 `window.IceDayDuplicates` 钩子；`frontend.css` 由插件前端加载时注入，仅含检视库/比对专属样式。它随 `JMComic-Tag-Skill` / `Ehentai-Tag` 自动启停（本地默认关闭），不在插件包界面/商店显示，不能单独开关/安装/删除；自动关闭时入口、视图、样式与全部接口消失，记录与 `duplicates/` 文件夹保留不删。
   - `screen-lock` (`plugins/screen-lock/`)：可选锁屏。启动时由 `window.IceDayScreenLock.init()` 读取 `/api/screen-lock/status`、在顶栏插入 `#screenLockTopBtn`，并在 `#setScreenLockSlot` 挂载设置卡片；任何状态下 `locked` 为真都会显示全屏 `#screenLockLayer`（未设密码时点击即可解锁，设置密码后需校验 PIN）（z-index 20000，覆盖 app / reader / 通用弹窗 / busy overlay，并把其它 body 子节点设为 inert）。数字密码为 4–12 位，后端用 scrypt 加盐哈希保存在 `data/screen-lock.json`（不下发 bootstrap）；无操作自动锁屏按 pointer/keyboard/wheel/touch 活动计时。接口 `/api/screen-lock/status|lock|verify|password|settings` 全由插件提供，停用即 404。
 - **免责声明确认**：`src/plugin-disclaimer.js` 是三语（中文 / 日本語 / English）正文与版本唯一来源，正文同源写入两个抓取插件目录的 `Disclaimer-ZH/JA/EN.txt`；同意记录存 `data/plugin-consent.json`（按插件 id 记 `{version, lang, acceptedAt}`，不写入 `plugin-state.json`）。`pluginManager.install()` 与 `setEnabled(id, true)` 对未同意的受管插件返回 403 `DISCLAIMER_REQUIRED`，已加载（enabled）的旧用户放行，`uninstall()` 清除记录；前端 `public/js/plugin-disclaimer.js` 弹窗要求当前语言滚动到底才能确认。
 - 插件的快捷键动作：`hotkeyHarmonyToggle`（默认 `Ctrl+Shift+KeyH`）与 `hotkeyScreenLock`（默认 `Ctrl+Shift+KeyL`）加入 `HOTKEY_ACTIONS`；`hotkeyActionVisible()` 只在对应插件已加载时显示这两行。全局 keydown 保持 `typing`/`hotkeyCapture` 守卫：和谐模式在主界面与阅读器内可用且有弹窗时不抢键；立即锁屏在阅读器、弹窗和输入中也可用，但录入快捷键时不触发。两项都支持录入、恢复默认、清除和冲突清理。
-- 设置 → 插件包管理列出已安装插件，每行「加载」复选框（切换后自动刷新页面）与「删除插件」按钮；删除会递归移除插件目录、同名 zip 与状态记录，并按实际删掉的目录与 zip 字节数在响应里返回 `freedBytes`（`src/util.js#pathBytes` 统计，删除失败不计入），前端删除成功后提示释放了多少空间，保留约 2 秒再刷新页面。在线安装支持 `JMComic-Tag-Skill`、`Ehentai-Tag`、`harmony-mode` 与 `screen-lock`（插件包地址分别为 `plugins/<id>.zip`），删除后可重新安装。
-- 单部抓取与批量/自动抓取接口都已由 `JMComic-Tag-Skill` 插件后端接管；`fetch-metadata` 和批量接口在插件禁用/卸载后返回 404，核心不再保留兜底实现。和谐校验接口同理，由 `harmony-mode` 插件接管；锁屏接口同理，由 `screen-lock` 插件接管。
+- 设置 → 插件包管理列出已安装插件，每行「加载」复选框（切换后自动刷新页面）与「删除插件」按钮；删除会递归移除插件目录、同名 zip 与状态记录，并按实际删掉的目录与 zip 字节数在响应里返回 `freedBytes`（`src/util.js#pathBytes` 统计，删除失败不计入），前端删除成功后提示释放了多少空间，保留约 2 秒再刷新页面。在线安装支持 `JMComic-Tag-Skill`、`Ehentai-Tag`、`harmony-mode`、`screen-lock`、`breath-bloom` 与 `dlsite-link`（从 `plugin-store` 分支按 `<id>.zip` 下载，校验 sha256），下载后默认加载，删除后可重新安装。`duplicate-review` 不在可安装/已安装列表展示，也不可单独安装（目录随主仓库分发，仅在抓取插件已加载时生效）。
+- 单部抓取与批量/自动抓取接口都已由 `JMComic-Tag-Skill` 插件后端接管；`fetch-metadata` 和批量接口在插件禁用/卸载后返回 404，核心不再保留兜底实现。和谐校验接口同理，由 `harmony-mode` 插件接管；锁屏接口同理，由 `screen-lock` 插件接管；重复检视库接口同理，由 `duplicate-review` 插件接管。各模块完整接口契约见 §9。
 
 ---
 
@@ -498,7 +510,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | GET | `/api/home` | `pool=<id,id,...>`、`recent=<条数>`、`random=<条数>` 可选 | `topRated / newlyAdded / favorites / random / recentTotal`；每行 `perRow` 本，`newlyAdded` 默认 4 行、`random` 默认 1 行（其余 1 行）；`recent` 按前端 `homeRecentRows` 行数请求，钳到 `recentTotal=可见未失联作品总数`，始终按 `addedAt` 降序；随机池缓存，仅刷新/换一批时换。首页「最近添加」右下角显示最后一部作品的入库时间（`YYYY-MM.DD`，本地时区）与「查看更多」，点击 `homeRecentRows += 2` 后**只把新增两行的卡片追加到 `#homeRecentGrid`、刷新 `#homeRecentFoot`**（不整页重绘，保留已解码封面/滚动位置/`content-visibility` 状态）；**返回前把本次显示作品与合集前 5 张成员封面排进高优缩略图预热队列**，避免滚动到附近时 `/thumb` 同步解码大图 |
 | GET | `/api/profile` | — | `user / favorites / reviews / stats`；`user.reviewShow` / `user.favShow` 为挑选展示的书评 id / 收藏 id（均可缺省），`user.avatarHistory` 为历史头像 dataURL 数组（最多 8 张、不含当前头像，均可缺省）；`reviews` 始终返回全部（按 createdAt 倒序），`favorites` 始终返回全部可见收藏（按 added 倒序） |
 | POST | `/api/profile` | `name / avatar / signature / featured[]`，可选 `reviewShow[] \| null`、`favShow[] \| null` | 校验后整体写回 `store.data.user` 并保存；`featured` 最多 8 部；后端维护 `avatarHistory`（旧头像与新头像不同才入队首，选回历史头像则原当前头像入队，过滤失效/重复项、截断 8 张，不含当前头像）；`reviewShow` 只收现有书评 id（去重、截断 10 条），`favShow` 只收可见且仍收藏的作品 id（去重、截断 12 部），两者 `null`/空数组删除该字段（恢复默认），不传则保留原设置；返回 `{user, featured}` |
-| POST | `/api/settings` | 任意 `settings` 字段 | 校验后 `Object.assign(store.settings, body)` 并保存；和谐模式字段另行校验密码格式、密保答案与豁免标签，密码/答案不下发 |
+| GET | `/api/profile/candidates` | `q`（最多 80 字）、`limit`（1–80，默认 60）、`sort=added\|pages`（默认 `added`，其余回落 `added`） | 个人中心挑精选时的候选作品：可见且未失联、按 `q` 匹配标题/标签等，`sort=pages` 按页数最多在前，返回 `{items}`（`publicComic` 投影） |
+| POST | `/api/settings` | 任意 `settings` 字段 | 校验后 `Object.assign(store.settings, body)` 并保存；和谐模式字段另行校验密码格式、密保答案与豁免标签，密码/答案不下发；`profileReviewStyle` 只收 `a/b/c`（否则 400「书评编辑方式无效」）、`profileShowcaseStyle` 只收 `1/2/3`（否则 400「精选与收藏编辑方式无效」），默认 `a` / `1` |
 | POST | `/api/harmony/verify` | `pass` | 校验和谐模式密码（退出和谐模式 / 清除密码时用）；没设密码回 `{ok:true,noPass:true}`，密码只在服务端比对。由 `harmony-mode` 插件后端提供，未加载时 404 |
 | POST | `/api/harmony/security-check` | `answers[]` | 1–5 道密保答对任一题即 `{ok:true}`（清除密码时可代替当前密码）；未设置答案回 `notSet:true`。由 `harmony-mode` 插件后端提供，未加载时 404 |
 | GET | `/api/screen-lock/status` | — | 返回 `configured / locked / idleMinutes`；由 `screen-lock` 插件提供，未加载时 404 |
@@ -573,6 +586,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 7.5 抓取失败库
 
+> 前端入口仅在 `JMComic-Tag-Skill` 或 `Ehentai-Tag` 插件已加载时出现；两插件都未加载时入口/视图/提示全部隐藏，数据保留。`/api/failed/retry` 由 `JMComic-Tag-Skill` 插件后端提供。
+
 | 方法 | 路径 | 主要参数 | 返回 / 副作用 |
 | --- | --- | --- | --- |
 | GET | `/api/failed/list` | — | 失败件列表与原因 |
@@ -589,8 +604,8 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | POST | `/api/fs/browse` | `path` | 目录浏览 |
 | POST | `/api/fs/pick-folder` / `/api/fs/pick-file` | — | Electron 原生选择对话框 |
 | POST | `/api/library/preview` | `path` | 扫描预览、重复冲突、压缩包列表 |
-| POST | `/api/library/add` | `path, skipDuplicates?, overwrite?, onlineMetadata?, extractArchives?, html?` | 压缩包解压 + 扫描入库 + 恢复失联 + 清无效标签 |
-| POST | `/api/library/refresh` | — | 自动解压书库内新增压缩包 + 增量重扫所有书库（签名未变的作品跳过逐页读取），返回 `archives/scanned/added/updated/restored/lost/skipped/cached/healedCovers/promoted/purged/errors` |
+| POST | `/api/library/add` | `path, skipDuplicates?, overwrite?, onlineMetadata?, extractArchives?, html?` | 压缩包解压 + 扫描入库 + 恢复失联 + 清无效标签；`finalize` 应用作品数据（固定包 + 书库根/新根目录发现的作品数据文件），结果在 `worksMeta` |
+| POST | `/api/library/refresh` | — | 自动解压书库内新增压缩包 + 增量重扫所有书库（签名未变的作品跳过逐页读取）+ 应用作品数据，返回 `archives/scanned/added/updated/restored/lost/skipped/cached/healedCovers/promoted/purged/worksMeta/errors` |
 | POST | `/api/library/reorder` | `items[{path,level}]` 或 `paths[]` | 侧栏顺序与层级持久化 |
 | POST | `/api/library/rename` | `path, name` | 只改显示名 |
 | POST | `/api/library/level` | `path, level` | 一级/二级切换 |
@@ -600,7 +615,9 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | POST | `/api/library/remove` | `path` | 移除书库与记录，不碰磁盘 |
 | POST | `/api/library/remove-missing` | — | 一键清磁盘已消失的书库与记录 |
 
-### 7.7 重复检视库
+### 7.7 重复检视库（`duplicate-review` 插件）
+
+> 以下接口全部由 `plugins/duplicate-review/backend.js` 接管；插件未安装/未加载时统一 404。
 
 | 方法 | 路径 | 主要参数 | 返回 / 副作用 |
 | --- | --- | --- | --- |
@@ -635,6 +652,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 | POST | `/api/tags/merge` | `field, from[], to` | 人工确认合并：改写全库、去重、登记别名、清理同字段等效组、同步快捷/固定/无效标签，返回 `{comics,renamed,deduped,aliases,shelfChanged,to}`；`field=authors` 返回 400（作者标签禁止合并） |
 | DELETE | `/api/tags/aliases?field=&alias=` | `field, alias` | 解除已合并别名（不改回已合并的数据） |
 | POST | `/api/tags/suggest` | `comicId, field, limit, q?` | 传 q 时按输入推荐已有标签（规范化 key 匹配），否则相关标签推荐，最多 30 |
+| GET | `/api/tags/recommend` | `limit`（1–30，默认 20） | 搜索框标签推荐：`items[{name,count,readSeconds}]`；常看优先——`readStats.log` 按标签累计阅读秒数（无效标签 1:1 过滤、别名归并），其余按书库常用（`facets.tags` 作品数降序），只含 facets 中仍存在的标签；纯只读 |
 
 ### 7.9 代理、抓取任务与浏览器窗口
 
@@ -675,7 +693,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 8.1 版本与发布
 
-- 当前版本 `0.43.0`；**只有用户明确说「升版本」时才升**。
+- 当前版本 `0.45.0`；**只有用户明确说「升版本」时才升**。
 - 日常改代码/修 bug：不改版本号、不写 CHANGELOG、不提交、不推送。
 - 升版本时统一同步版本串与文档：`package.json`、`package-lock.json`（顶层与 `packages.""` 两处）、`server.js` 启动日志、`public/app.js` 文件头、`public/js/settings.js` 设置页页脚、`public/js/about.js` 的 `ABOUT_APP_VERSION`、`README.md`、`ARCHITECTURE.md` 适用版本、`CHANGELOG.md`（头部当前版本 + 新条目）；补 CHANGELOG → 跑相关专项验证 → 提交/打 tag/Release → 同步 GitHub。
 
@@ -688,6 +706,7 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 
 ### 8.3 接口/前端改动检查清单
 
+0. 新增前端脚本 → 在 `public/js/modules.json` 登记并声明对外导出的全局函数白名单，并同步 `public/index.html` 的 `<script>` 顺序与缓存参数；跨文件调用未声明导出会被 `npm run arch:check` 拒绝（新代码优先用 `window.IceDay.<域>`）。
 1. 新增 `data-*` 可点元素 → 同步更新 `public/js/ui-events.js` 全局 click 的 selector。
 2. 新增后端 action（如 `bundleMeta`）→ 同步更新 `src/routes/comic-actions.js` 的正则白名单，否则分支永远不可达。
 3. 新增视图 → 同步 `applyHash()` 白名单、`render()` 分支、`PAGED_VIEWS`、`renderNav()` 计数。
@@ -704,3 +723,169 @@ queryComics 有 q/tag 时 = !inBundleId（仍排除 lost，包含失败件）
 - 单用户本地 JSON，无云同步与账号体系；尚未打包单文件 exe。
 - 浏览器模式下原生对话框、资源管理器定位、抓取窗口不可用，相关接口会返回明确错误。
 - 本地 HTTP 没有用户账号体系，靠回环 Host / Origin / Sec-Fetch-Site 校验挡住网页跨站调用；同一台机器上的其他本地程序仍可直接请求，别把服务端口暴露到局域网。
+
+---
+
+## 9. 功能模块接口（逐模块契约）
+
+> 每个功能模块一节：归属文件、依赖插件与消失条件、HTTP 路由、后端导出、前端接入、数据字段。
+> 「核心」模块只依赖 `src/` 与 `public/js/`；「插件」模块的接口只在插件已安装且已加载时存在（`src/plugin-manager.js#dispatch` 只分发给已加载插件，未加载自然 404）。
+> 插件后端统一导出 `create(ctx) => { handle(req,res,u,body) → falsy | 已写响应 }`；插件前端由 `loadPluginFrontends()` 加载，通过 `window.IceDay<域>` 暴露钩子给核心，核心调用一律用可选链。
+
+### 9.1 插件管理（核心）
+
+- **归属**：`src/plugin-manager.js`、`src/plugin-disclaimer.js`、`src/routes/plugins.js`；前端 `public/js/plugins.js`、`public/js/settings.js`、`public/js/settings-events.js`、`public/js/plugin-disclaimer.js`。
+- **依赖与消失条件**：核心常驻。插件目录 `plugins/<目录>/plugin.json` 存在即已安装；`data/plugin-state.json` 的 `enabled:false` 为卸载（缺省加载，两个抓取插件缺省不加载，需显式 `true` 且通过免责声明）。
+- **HTTP**：`GET /api/plugins`、`GET /api/plugins/store`、`POST /api/plugins/store/refresh`、`POST /api/plugins/:id/install`、`POST /api/plugins/:id/toggle`、`DELETE /api/plugins/:id`、`GET /api/plugins/:id/asset?file=frontend.js|frontend.css`、`GET /api/plugins/disclaimer`、`POST /api/plugins/:id/consent`；`src/routes/plugins.js` 在 `/api/plugins` 之外的请求上先调用 `pluginManager.dispatch()`，是所有插件路由的总入口。
+- **后端导出**：`pluginManager.{ list, available, snapshot, store, storeSnapshot, status, install, uninstall, asset, handler, dispatch, setEnabled, isEnabled, findInstalled, setContext, invalidate, reload, runEnrichFallbacks, DOWNLOAD_URL, PLUGIN_DIR, PLUGINS_DIR, STATE_FILE }`，内置可安装清单 `KNOWN`（`duplicate-review` 虽登记在 `KNOWN` 供包地址解析，但 `available()/catalogFromKnown()/storeSnapshot()` 均过滤它，不出现在商店/可安装列表）。`entryStatus` 对 `duplicate-review` 返回 `hidden: true`（前端据此隐藏渲染，但仍保留在 `/api/plugins` 的 `plugins` 数组中供 `loadPluginFrontends()` 加载其前端脚本）。
+- **前端**：`refreshPluginState()`、`pluginById(id)`、`pluginEnabled(id)`、`fetchPluginsLoaded()`、`fetchPluginStore(force)`、`storeItemsWithLocal()`、`loadPluginFrontend(plugin)`、`loadPluginFrontends(plugins)`；`state.plugins / state.pluginAvailable / state.plugin / state.pluginStore`。
+- **数据字段**：`data/plugin-state.json`（`{ [id]: boolean }`）、`data/plugin-consent.json`（`{ [id]: { version, lang, acceptedAt } }`）、`plugins/<id>.zip`（离线安装包，zip 内为插件文件根目录）。
+
+### 9.2 重复检视库（随抓取插件自动启停的插件 `duplicate-review`）
+
+- **归属**：`plugins/duplicate-review/{plugin.json,backend.js,domain.js,frontend.js,frontend.css}` 与 `plugins/duplicate-review.zip`；核心保留 `src/work-identity.js`（作品身份判定）与 `src/duplicate-review-link.js`（兼容链接层，按插件启用状态转发或返回安全空值）。
+- **依赖与消失条件**：`enabledFor()` 对 `duplicate-review` 返回派生值 `fetchPluginLoaded()`——`JMComic-Tag-Skill` 或 `Ehentai-Tag` 任一在 `data/plugin-state.json` 为 `true` 且目录已安装即启用；两者都未加载/未安装则自动关闭；自身状态不参与（本地默认记 `false`，仅作默认关闭标记）。它不出现在设置页插件列表/商店，`POST /api/plugins/duplicate-review/toggle|install` 与 `DELETE /api/plugins/duplicate-review` 均返回 400 `AUTO_PLUGIN`。自动关闭（目录不存在）时：`/api/duplicates/*` 404；bootstrap 过滤 `isDuplicates` 文件夹、`stats.dupCount=0`；`queryComics()` 不放行 `inDuplicates`（缓存键含插件状态）；启动不建 `duplicates/` 目录、不认领孤儿；左栏「重复检视库」、检视库视图、「检测重复」按钮、比对/编辑/预览弹窗与 `frontend.css` 全部不出现。`inDuplicates` 记录与 `duplicates/` 文件夹保留不删。
+- **HTTP**（`backend.js` 分发）：`GET /api/duplicates`（待处理清单 + 检视库条目）、`GET /api/duplicates/status`、`GET /api/duplicates/list`、`GET /api/duplicates/compare?id=`、`POST /api/duplicates/fetch|edit|heal|delete|move|restore|to-bundle|replace|open`（参数见 §7.7）。
+- **后端导出**：
+  - `plugins/duplicate-review/domain.js`：`DUPLICATES_DIR, FOLDER_NAME, sameWork, sequelInfo, isSequelPair, findDuplicates, moveDuplicates, listDuplicates, restoreDuplicates, deleteDuplicates, replaceKeeper, ensureFolder, adoptOrphans, compareDuplicate, healDuplicates, duplicateStatus`；
+  - `src/duplicate-review-link.js`：`PLUGIN_ID, DUPLICATES_DIR, active(), domain(), sameWork/isSequelPair/sequelInfo` 及上述领域函数的门面（未启用返回安全空值：`duplicateStatus → {pending:0,stored:0,total:0,scannedAt:'',available:false}`、`listDuplicates → {items:[],count:0}` 等）；核心 `src/services/read-models.js / startup.js / routes/library.js / api-shared.js` 只经此门面访问；
+  - `plugins/duplicate-review/backend.js`：`module.exports = () => ({ handle })`。
+- **前端**：`window.IceDayDuplicates = { isOpen, card, selectBar, updateSelectionUI, restoreSelected, deleteSelected, offerCleanup, resumeReaderReturn, clearReaderReturn, showCompare, preview, toBundle, restoreItem, deleteItem, replaceItem }`；核心在 `views-home.js / render.js / selection.js / ui-events.js / actions-import.js / reader-ui.js` 中一律以 `window.IceDayDuplicates?.xxx?.()` 可选调用，未加载不抛错；`public/js/modules.json` 不包含插件前端。
+- **数据字段**：作品记录 `inDuplicates, duplicateOf, duplicateReason, duplicateAt, duplicateHandled, originalPath, dupExempt`；检视库文件夹在 `library.json#folders` 中带 `isDuplicates:true`；磁盘目录 `duplicates/`。
+
+### 9.3 抓取失败库（核心数据 + 抓取插件门面）
+
+- **归属**：`src/failed.js`、`src/routes/history-failed.js`、`src/services/startup.js`；前端 `public/js/views-home.js`（`viewGrid/isFailedFolder`）、`public/js/render.js`、`public/js/routing.js`、`public/js/nav.js`、`public/js/selection.js`、`plugins.js#fetchPluginsLoaded()`。
+- **依赖与消失条件**：界面属于 `JMComic-Tag-Skill` / `Ehentai-Tag`（兼容 `JMComic`）插件能力，任一已加载才显示；两者都未加载时左栏入口/徽标、`view=failed`（自动回落 `home`）、搜索失败提示与卡片角标、设置页失败重抓/失败名单按钮不出现；`inFailed` 标记与失败名单保留，插件重新启用即恢复。
+- **HTTP**（核心 `src/routes/history-failed.js`）：`GET /api/failed/list`、`GET /api/failed/status`、`POST /api/failed/restore`、`POST /api/failed/open`、`POST /api/failed/open-list`；重抓接口 `POST /api/failed/retry` 与 `POST /api/metadata/batch-fetch`（`scope:'failed'`）由 `JMComic-Tag-Skill` 插件后端提供。
+- **后端导出**：`src/failed.js#ensureFolder, markFailed, restoreFailed, releaseFailedMembers, listFailed, failedStatus, writeFailureList`（`src/api-shared.js` 转出）。
+- **前端**：`fetchPluginsLoaded()`、`isFailedFolder()`、`failedSelectBar()`（`selection.js`）、`retryFailedItems(ids)`、`restoreFailedItems(ids)`、`openFailedList()`、`openFailedLocation()`（`nav.js`）；`state.failed / state.failedReasons / state.selectKind='failed'`。
+- **数据字段**：`inFailed, failedReason, failedAt, failedOriginalPath, failedOriginalRoot`；磁盘 `failed/`（迁移兜底）与 `data/抓取失败名单.txt`。
+
+### 9.4 JM 抓取插件（`JMComic-Tag-Skill`）
+
+- **归属**：`plugins/JMComic-Tag-Skill/{plugin.json,backend.js,batch.js,frontend.js}`；补充件 `extension/`、`extension-firefox/`（`plugin.json#supplements`）。
+- **依赖与消失条件**：需用户通过免责声明确认且 `enabled:true`；未加载时详情页禁漫号字段/抓取按钮、设置页批量抓取卡片、快捷键 `hotkeyFetchMeta` 与全部后端接口消失（404）。
+- **HTTP**：`POST /api/comics/:id/fetch-metadata`、`GET /api/metadata/batch-status`、`POST /api/metadata/batch-fetch`（`scope: pending|failed|all`）、`POST /api/metadata/batch-cancel`、`POST /api/failed/retry`、`/api/metadata/title-noise`；核心共享 `/api/jm/account`、`/api/jm/login-test`、`/api/browser/*`、`/api/extension/*` 仍在 `src/routes/integrations.js`。
+- **后端导出**：`create() => { handle, batchStatus }`（`batch.js` 提供批量状态机 `startBatch/startFailedRetry/batchPending/runBatchFetch/...`）。
+- **前端**：`window.IceDayJmTag = { detailFieldHtml, detailActionHtml, fetchHtml, batchHtml, fetchMeta, askFetchMetaCode, ... }`；`window.IceDayExtraFetch = { fetchHtml, batchHtml }` 兼容别名；核心接入点：`detail.js` 字段/按钮、`settings.js` 设置区块（`fetchHtml/batchHtml`）、`keyboard.js` 快捷键。
+- **数据字段**：作品 `metaSource` 等抓取元数据、抓取任务状态、`data/import-checkpoint.json`（断点）、`data/抓取失败名单.txt`。
+
+### 9.5 Ehentai 抓取插件（`Ehentai-Tag`）
+
+- **归属**：`plugins/Ehentai-Tag/{plugin.json,backend.js,frontend.js}` 及 `tags.zh.json` 等词库。
+- **依赖与消失条件**：需免责声明确认且 `enabled:true`；未加载时详情页 Ehentai 按钮、设置页批量区块与 `/api/ehentai-tag/*` 全部消失。
+- **HTTP**：`POST /api/ehentai-tag/fetch`、`GET /api/ehentai-tag/status`、`GET /api/ehentai-tag/pending`、`POST /api/ehentai-tag/bind`、`GET /api/ehentai-tag/thumb`、`GET /api/ehentai-tag/batch-status`、`POST /api/ehentai-tag/batch-fetch`、`POST /api/ehentai-tag/batch-cancel`。
+- **后端导出**：`create() => { handle }`。
+- **前端**：`window.IceDayEhentaiTag = { pollPending, closeEhModal, dHashFromImage, hamming, batchHtml, initBatch, refreshEhBatch, detailActionHtml, fetchDetail }`；核心接入点 `detail.js#detailActionHtml`、`settings.js#batchHtml`。
+- **数据字段**：作品 Ehentai 元数据字段与封面缓存。
+
+### 9.6 和谐模式（插件 `harmony-mode`）
+
+- **归属**：`plugins/harmony-mode/{plugin.json,backend.js,frontend.js,frontend.css}` 及同名 zip。
+- **依赖与消失条件**：未加载时顶栏开关、设置卡片、模糊样式与校验接口消失；核心保存的密码/密保/豁免标签保留（`/api/settings` 的和谐字段校验留在核心）。
+- **HTTP**：`POST /api/harmony/verify`、`POST /api/harmony/security-check`。
+- **后端导出**：`create() => { handle }`。
+- **前端**：`window.IceDayHarmony = { init, mountSettings, applyHarmony, askHarmonyPass, toggleHarmony, harmonyQuestions, harmonyQaRowHtml, syncQaRows, saveHarmonyQa, openHarmonyPasswordSetup, clearHarmonyPassword }`；核心接入点 `routing.js#init`、`render.js#mountSettings`、`ui-events.js`、`keyboard.js`（`hotkeyHarmonyToggle`）。
+- **数据字段**：设置中的和谐密码哈希/密保/豁免标签（`harmonyExempt` 派生，核心 `/api/settings` 校验）。
+
+### 9.7 锁屏（插件 `screen-lock`）
+
+- **归属**：`plugins/screen-lock/{plugin.json,backend.js,frontend.js,frontend.css}` 及同名 zip。
+- **依赖与消失条件**：未加载时顶栏「锁屏」、全屏遮罩、设置卡片、快捷键 `hotkeyScreenLock` 与接口消失；`data/screen-lock.json` 配置保留。
+- **HTTP**：`GET /api/screen-lock/status`、`POST /api/screen-lock/lock`、`POST /api/screen-lock/verify`、`POST /api/screen-lock/password`、`POST /api/screen-lock/settings`。
+- **后端导出**：`create() => { handle }`。
+- **前端**：`window.IceDayScreenLock = { init, mountSettings, lock, refresh, getStatus }`；核心接入点 `routing.js` 启动时 `await init()`、`render.js#mountSettings`、`keyboard.js`（`hotkeyScreenLock`）、`settings.js` 快捷键可见性。
+- **数据字段**：`data/screen-lock.json`（scrypt 加盐 PIN 哈希、自动锁屏分钟数、locked 状态）。
+
+### 9.8 呼吸柔雾背景色（插件 `breath-bloom`）
+
+- **归属**：`plugins/breath-bloom/{plugin.json,backend.js,frontend.js,frontend.css}` 及同名 zip。
+- **依赖与消失条件**：未加载时设置卡片、背景色注入与接口消失。
+- **HTTP**：`GET /api/breath-bloom/status`、`POST /api/breath-bloom/settings`。
+- **后端导出**：`create() => { handle }`。
+- **前端**：`window.IceDayBreathBloom = { init, mountSettings, applyBloom, palettes }`；核心接入点 `routing.js#init`、`render.js#mountSettings`。
+- **数据字段**：设置中柔雾背景色选择（随插件状态保留）。
+
+### 9.9 DLsite 正版链接（插件 `dlsite-link`）
+
+- **归属**：`plugins/dlsite-link/{plugin.json,backend.js,frontend.js}`（及 zip）。
+- **依赖与消失条件**：未加载时详情页 DLsite 按钮/链接面板与接口消失。
+- **HTTP**：`GET /api/dlsite-link/links`、`POST /api/dlsite-link/search`、`POST /api/dlsite-link/save`、`POST /api/dlsite-link/remove`。
+- **后端导出**：`create() => ({ handle })`。
+- **前端**：`window.IceDayDlsiteLink = { detailActionHtml, loadLinks, openSearch }`；核心接入点 `detail.js#detailActionHtml`。
+- **数据字段**：作品 `dlsiteUrl` 及相关匹配记录。
+
+### 9.10 书库、扫描与文件管理（核心）
+
+- **归属**：`src/routes/library.js`、`src/routes/library-nav.js`、`src/routes/library-ops.js`、`src/scanner.js`、`src/store.js`、`src/import-stages.js`；前端 `public/js/actions-import.js`、`library-actions.js`、`nav.js`、`drag.js`、`views-home.js`。
+- **依赖与消失条件**：核心常驻（检视库相关 `healDuplicates`/`ensureFolder`/`adoptOrphans` 经链接层随插件门控）。
+- **HTTP**：`POST /api/fs/browse|pick-folder|pick-file`、`POST /api/library/preview|add|refresh|import/cancel|reorder|rename|level|info|reveal|move|remove|remove-missing|enabled`、`GET /api/comics/reveal|reveal-page`、`GET /api/bootstrap`、`POST /api/flush`。
+- **后端导出**：各路由处理函数；核心能力经 `src/api-shared.js` 提供（`scanRoot, loadScanIndex, importArchive, sanitizeAppRoot, ensureFailedFolder, folderEntry, folderStats, sameWork, ...`）；`src/services/read-models.js#{bootstrapPayload, queryComics, folderEntry, folderStats, inFolder, alignedRanges}`。
+- **前端**：`window.IceDay.actionsImport = { closeMenus, openAddMenu, addLocalFolder, addLocalFile, importPath }`、`window.IceDay.actionsDelete = { knownComic, namesOf, askRemove, applyRemove, deleteComic, moveDetailToCollection }`；`bootstrap()`、`go()`、`navSidebar()` 等路由入口在 `routing.js`。
+- **数据字段**：`library.json` 的 `folders[] / comics[] / scanIndex`（见 §2）；作品路径字段 `path/folderPath/folderName/folderRoot`；停用书库 `enabled`。
+
+### 9.11 作品详情、元数据与转存（核心）
+
+- **归属**：`src/routes/comics.js`、`src/routes/comic-actions.js`、`src/services/read-models.js`、`src/services/media.js`、`src/services/import-edit.js`、`src/metadata.js`；前端 `public/js/detail.js`、`detail-edit.js`、`modals.js`、`library-actions.js`。
+- **依赖与消失条件**：核心常驻；单部抓取 `/api/comics/:id/fetch-metadata` 与 Ehentai 按钮属插件，未加载时对应入口隐藏、接口 404。
+- **HTTP**：`GET /api/comics`、`GET /api/comics/:id`、`POST /api/comics/:id/<what>`（元数据/评分/书评/进度/收藏/封面、转存/应用抓取等，白名单见 `src/routes/comic-actions.js`）、`POST /api/comics/batch-delete|move|recycle|unfavorite`、`GET /api/home`、`GET /api/profile`、`GET /api/read-stats`、`GET /api/stats`、`GET /api/year-report`。
+- **后端导出**：`src/services/import-edit.js#{applyFetched, canAdoptFetchedCode, editComicInfo, parseMetadataAny}`、`src/metadata.js#{fetchOnline, isSiteName, testJmLogin}`、`src/services/media.js#{serveMedia, serveThumb}`、`src/display-title.js#displayTitleOf`、`src/api.js#helpers`（`applyFetched, canAdoptFetchedCode, renameComicFolderToTitle, renameComicFolderForFetched, displayTitleOf, testJmLogin, fetchOnline`）。
+- **前端**：`api()`、`go()`、`knownComic()`、`window.IceDay.actionsDelete` 等；详情页插件扩展点 `window.IceDayJmTag?.detailFieldHtml/detailActionHtml`、`window.IceDayEhentaiTag?.detailActionHtml`、`window.IceDayDlsiteLink?.detailActionHtml`。
+- **数据字段**：§2.2 作品字段（`title, code, authors, tags, characters, works, description, favorite, collectionId, progress, reviews, ...`）。
+
+### 9.12 合集（核心）
+
+- **归属**：`src/bundles.js`、`src/services/bundles-service.js`、`src/routes/comics.js` 的 `/api/bundles/*`、`src/routes/comic-actions.js`；前端 `public/js/actions-bundle.js`、`detail.js`、`ui-events.js`。
+- **依赖与消失条件**：核心常驻；检视库里的「与正主做成合集」入口随 `duplicate-review` 插件出现/消失。
+- **HTTP**：`GET /api/bundles`、`GET /api/bundles/candidates`、`POST /api/bundles/merge|edit|dissolve`、`POST /api/duplicates/to-bundle`（插件提供）。
+- **后端导出**：`src/bundles.js#{attachByIds, detachByIds}`、`src/services/bundles-service.js#{createBundle, editBundle, dissolveBundle, visibleComics, bundleMembers, bundleReadingProgress, refreshBundleCover, refreshBundleSnapshots}`；`store.withBundleTags()` 读时派生。
+- **前端**：`window.IceDay.actionsBundle = { openBundleEditor, loadBundleCandidates, paintBundleEditor, paintBundleChosen, setupBundleDrag, startBundleRowDrag, paintBundleCandidates, saveBundle, dissolveCurrentBundle, bundleFromSelection }`。
+- **数据字段**：合集记录 `isBundle, bundleIds, title, tags, authors, ...`；成员 `inBundleId, albumId, chapterSort, albumTitle`。
+
+### 9.13 标签、搜索与个人中心（核心）
+
+- **归属**：`src/routes/tags.js`、`src/tag-normalize.js`、`src/author-tags.js`、`src/search-query.js`、`src/store.js`；前端 `public/js/search.js`、`routing.js`（`renderTags`）、`detail-edit.js`、`profile.js`。
+- **依赖与消失条件**：核心常驻。
+- **HTTP**：`POST /api/tags/rename|merge|similar|suggest`、`GET /api/tags/recommend`、`/api/tags/aliases`、`/api/tags/equivalents`、`/api/ignored-tags`、`POST /api/ignored-tags/purge`、`/api/shelf-tags`、`/api/pin-tags`、`/api/tag-order`、`/api/collections`、`/api/collections/rename`；搜索走 `GET /api/comics?q=&searchField=&tag=&tagField=&tagMode=`。
+- **后端导出**：`store.{renameTag, suggestTags, purgeIgnoredAll, stripIgnoredFrom, canonicalKey, withBundleTags}`、`tag-normalize.js#{ignoredKey}`、`author-tags.js#{splitAuthorTag, normalizeAuthorTags, normalizeAuthorTagsForTitle}`、`search-query.js#{parseSearchQuery, matchSimple, matchComplex, matchField}`。
+- **前端**：`renderTags()`、`doSearch()`、`applyHash()`、`visibleMeta()`；`state.{q, searchField, tag, tagField, aliasHints}`。
+- **数据字段**：`tags/authors/characters/works/shelfTags`、`excludedMeta`、`user.json` 的 `ignoredTags, tagAliases, equivalentTags, tagOrder, pinTags, collections`。
+
+### 9.14 收藏夹、书签、回收站、阅读历史（核心）
+
+- **归属**：`src/routes/comics-actions.js`、`src/routes/history-failed.js`、`src/recycle.js`、`src/recycle-path.js`、`src/services/read-models.js#bookmarksPayload`；前端 `public/js/bookmarks.js`、`views-home.js`（`viewRecycle` 与历史卡片）、`selection.js`、`profile.js`。
+- **依赖与消失条件**：核心常驻（书签视图在 `public/js/bookmarks.js`、回收站视图在 `views-home.js#viewRecycle`，均已从原 `duplicates.js` 拆回核心，不随重复检视库插件消失）。
+- **HTTP**：`GET /api/recycle`、`POST /api/recycle/restore|purge`、`POST /api/comics/recycle`、`GET /api/bookmarks`、`POST /api/bookmarks`、`POST /api/comics/unfavorite`、`GET /api/history`、`/api/collections`。
+- **后端导出**：`src/recycle.js#listRecycle` 等回收站读写、`src/recycle-path.js#{RECYCLE_DIR, inRecycleDir, inRecycle, readableDirOf, canRead, localPathOf, effectiveCoverOf}`、`read-models.js#bookmarksPayload`、`routes/comics-actions.js` 路由。
+- **前端**：`viewBookmarks()`、`bookmarkCapacity()`、`bookmarkLayout()`、`openBookmark(id)`、`editBookmarkReason(id)`、`deleteBookmark(id)`（`modules.json` 的 `bookmarks.js` 导出白名单）；`viewRecycle()`；`restoreRecycle(ids)`、`purgeRecycle(ids)`；`state.bookmarks / state.recycle`。
+- **数据字段**：`favorite, collectionId`；`user.json#bookmarks[]`（`id, comicId, page, reason, createdAt`）；`lost, recycledPath, recycledAt, inRecycle`。
+
+### 9.15 阅读器（核心）
+
+- **归属**：`src/reader-pages.js`、`src/services/media.js`、`src/routes/system.js`（`/api/thumb`、`/api/flush`）、`src/routes/settings.js`（`/api/reader-cache*`）；前端 `public/js/reader.js`、`reader-ui.js`、`reader-crop.js`、`backgrounds.js`。
+- **依赖与消失条件**：核心常驻；阅读器内「返回比对弹窗」行为由 `window.IceDayDuplicates.resumeReaderReturn/clearReaderReturn` 可选钩子提供，插件未加载时自动跳过。
+- **HTTP**：`GET /media/*`、`GET /thumb?path=`、`POST /api/thumb`、`POST /api/flush`、`GET /api/reader-cache`、`POST /api/reader-cache/clear`、`/api/reader-themes`、`POST /api/reader-themes/apply`。
+- **后端导出**：`src/services/media.js#{serveMedia, serveThumb}`、`src/reader-pages.js`、`src/habits.js#{HABITS}`、`src/display-title.js`；裁剪与高清化在前端 `reader-crop.js`/`reader.js`。
+- **前端**：`openReader(id, page)`、`closeReader()`、`flip()`、`applyReaderBg()`、`applyComicHabit()`、`setDefaultHabit()`、`openBookmarkModal()`、`show()`、`seqGo()` 等（`reader-ui.js` 导出白名单见 `modules.json`）。
+- **数据字段**：`progress, lastRead, readerHabit, pageCount, chapters`；书签 `page`；缓存 `data/page-cache`、`data/thumbs`。
+
+### 9.16 导入导出、压缩包与转发（核心）
+
+- **归属**：`src/routes/exports.js`、`src/routes/forward.js`、`src/routes/integrations.js`（剪贴板导入）、`src/import-stages.js`、打包/转发相关模块；前端 `public/js/package.js`、`views-home.js#viewForward`、`actions-import.js`。
+- **依赖与消失条件**：核心常驻；压缩包自动解压抓取依赖联网抓取插件时，未加载则降级为纯本地元数据（入口不消失）。
+- **HTTP**：`/api/exports*`、`POST /api/exports/open`、`POST /api/package`、`GET /api/forward/list`、`GET /api/forward/contents`、`POST /api/forward/create|delete|reveal`、`POST /api/metadata/clipboard`、`POST /api/metadata/import`。
+- **后端导出**：`src/routes/exports.js`、`src/routes/forward.js` 路由函数；`import-stages.js`、`src/services/import-edit.js`、`src/util.js#pathBytes` 等。
+- **前端**：`viewForward(items)`、`showForwardContents(id)`、`revealForward(id)`、`deleteForwardItem(id)`、`compressSelected()`（`selection.js`）、`importPath(folder)`。
+- **数据字段**：转发记录、导出记录、作品 `archiveImported` 等导入标记。
+- **作品数据加密防篡改**（`src/works-crypto.js` + `src/works-package.js` + `src/works-meta.js`）：顶栏「打包 → 作品数据」导出时把明文作品数据用 AES-256-GCM 认证加密后写入 zip 内 `data/works-meta.json`（外层 `kind:'chaste-workdata-enc'`，内置密钥，零新依赖；返回 `encrypted:true`）；读取端 `readWorkPackageInfo()` 只接受认证通过的加密包，文件任何字节被改动即 `tampered` 拒绝加载、旧明文包 `legacy` 跳过并警告，`applyWorksMeta` 结果带 `skipped/warnings`；用户数据包（`用户数据_*.zip`）不在此机制内。
+
+### 9.17 设置、背景、缓存、关于与更新（核心）
+
+- **归属**：`src/routes/settings.js`、`src/routes/backgrounds.js`、`src/routes/system.js`、`src/routes/stats.js`、`src/services/backgrounds.js`；前端 `public/js/settings.js`、`settings-events.js`、`backgrounds.js`、`appearance.js`、`about.js`、`year-report.js`、`fetch-tools.js`。
+- **依赖与消失条件**：核心常驻；设置页中的和谐/锁屏/柔雾/插件卡片分别由对应插件挂载，插件未加载时槽位为空；失败库相关批量抓取设置由抓取插件提供。
+- **HTTP**：`GET/POST /api/settings`、`POST /api/settings/bg-image`、`/api/settings/bg-history*`（含 `/bg-history/file`、`/scope`）、`GET /api/cache`、`POST /api/cache/clear`、`GET /api/stats`、`GET /api/year-report`、`GET /api/about/features`、`POST /api/proxy/apply|status|test`、`/api/plugins/*`（见 §9.1）。
+- **后端导出**：`src/services/backgrounds.js#{publicSettings}`、`src/routes/settings.js`、`src/services/read-models.js` 统计与 bootstrap。
+- **前端**：`render()` 设置分支、`applyAppBackground()`、`applyDisplayPreset()`、`applyReaderTheme()`、`openSettings` 相关渲染、可选挂载 `window.IceDayHarmony?.mountSettings?.()`、`window.IceDayScreenLock?.mountSettings?.()`、`window.IceDayBreathBloom?.mountSettings?.()`。
+- **数据字段**：`user.json#settings`（阅读习惯、背景、显示、代办、和谐字段等）、背景历史、`data/thumbs`、`data/page-cache`。
+

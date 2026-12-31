@@ -4,20 +4,16 @@
  */
 'use strict';
 
-const {
-  THUMBS_DIR,
-  bootstrapPayload,
-  fs,
-  healStaleCover,
-  idFrom,
-  nowISO,
-  publicSettings,
-  sendJson,
-  store,
-  thumbPath
-} = require('../api-shared');
-const { cacheStats: thumbCacheStats, clearCache: clearThumbCache, thumbFresh, writeThumbMeta } = require('../thumbs');
-const readerPages = require('../reader-pages');
+const { THUMBS_DIR, thumbPath } = require('../thumbs');
+const { bootstrapPayload } = require('../services/read-models');
+const fs = require('fs');
+const { healStaleCover } = require('../bundle-cover');
+const { effectiveCoverOf } = require('../recycle-path');
+const { idFrom, nowISO, sendJson } = require('../util');
+const { publicSettings } = require('../services/backgrounds');
+const store = require('../store');
+const { thumbFresh, writeThumbMeta } = require('../thumbs');
+const systemCache = require('../system-cache');
 const changelog = require('../changelog');
 const { cancelToken, releaseToken } = require('../cancel');
 
@@ -65,7 +61,8 @@ module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
       return sendJson(res, 400, { error: '图片数据无效' });
     }
     healStaleCover(c);
-    const src = (c.cover && fs.existsSync(c.cover)) ? c.cover : '';
+    const cover = effectiveCoverOf(c);
+    const src = (cover && fs.existsSync(cover)) ? cover : '';
     if (!src) return sendJson(res, 200, { ok: true, skipped: true }); // 封面已不存在：不缓存旧图
     const fp = thumbPath(id);
     // 已有缓存只在仍对应当前封面时复用（幂等）；旧封面被删/替换后覆盖重写。
@@ -81,27 +78,14 @@ module.exports = async function handleSystem(req, res, u, body, rawBgUpload) {
     return sendJson(res, 200, { ok: true });
   }
 
-  // 关于页「清理缓存」：只统计/清理两类可自动重建的缓存——封面缩略图（data/thumbs）与阅读页降采样（data/page-cache）。
-  // 书库、收藏、书评、进度、原图、设置与凭据等用户数据一律不动；删除后浏览/阅读时按需重建。
+  // 关于页「清理缓存」：统一统计/清理程序运行产生的缓存与冗余文件（详见 src/system-cache.js）。
+  // 书库、收藏、书评、进度、原图、设置与凭据等用户数据一律不动；清理后按需重建。
   if (p === '/api/cache' && method === 'GET') {
-    const t = thumbCacheStats();
-    const g = readerPages.cacheStats();
-    const thumbs = { count: t.count, bytes: t.bytes };
-    const pages = { count: g.count, bytes: g.bytes };
-    return sendJson(res, 200, { thumbs, pages, totalBytes: thumbs.bytes + pages.bytes });
+    return sendJson(res, 200, systemCache.getCacheStats(store));
   }
   if (p === '/api/cache/clear' && method === 'POST') {
-    const before = thumbCacheStats().bytes + readerPages.cacheStats().bytes;
-    const thumbsRemoved = clearThumbCache();
-    const pagesRemoved = readerPages.clearCache();
-    const after = thumbCacheStats().bytes + readerPages.cacheStats().bytes;
-    return sendJson(res, 200, {
-      ok: true,
-      removed: thumbsRemoved + pagesRemoved,
-      thumbsRemoved,
-      pagesRemoved,
-      freed: Math.max(0, before - after)
-    });
+    const ids = Array.isArray(body.ids) ? body.ids : null;
+    return sendJson(res, 200, await systemCache.clearCache(ids, store));
   }
 
   if (p === '/api/reader-themes' && method === 'GET') {

@@ -333,29 +333,47 @@ function navBarAspect() {
   const h = window.innerHeight || 900;
   return Math.max(0.16, Math.min(0.6, w / h));
 }
+/** 内容区实际宽高比（宽 / 高）：优先量当前 .main 容器；量不到时按窗口宽减导航栏宽估算。 */
+function contentAreaAspect() {
+  const r = document.querySelector('.main')?.getBoundingClientRect?.();
+  if (r && r.width > 0 && r.height > 0) return Math.max(0.5, Math.min(3.2, r.width / r.height));
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--nav-w');
+  const w = parseFloat(raw) || 256;
+  const cw = Math.max(240, (window.innerWidth || 1440) - w);
+  return Math.max(0.5, Math.min(3.2, cw / (window.innerHeight || 900)));
+}
+/** 各区域背景裁剪锁定比例：导航栏取窄栏比例，内容区取主区域比例。 */
+function bgAreaCropRatio(area) { return area === 'content' ? contentAreaAspect() : navBarAspect(); }
 /** 生成上传用的安全文件名：去扩展名、去路径分隔与非法字符，再拼接后缀。 */
 function bgFileName(name, suffix) {
   const base = String(name || '背景').replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim().slice(0, 80) || '背景';
   return base + suffix;
 }
-/** 导航栏背景裁剪弹窗：拖拽选区 / 四角缩放（锁定导航栏比例），右侧实时预览窄栏效果。
- *  source: { url, name, revoke? } —— url 为本地 objectURL 或漫画页地址；revoke 在弹窗关闭时回收临时地址。 */
-function openNavBgCropModal(source) {
+/** 区域背景裁剪弹窗：拖拽选区 / 四角缩放（锁定对应区域比例），右侧实时预览效果。
+ *  area: 'nav' | 'content'；source: { url, name, revoke? } —— url 为本地 objectURL 或漫画页地址；revoke 在弹窗关闭时回收临时地址。 */
+function openBgCropModal(area, source) {
+  if (area !== 'content') area = 'nav';
   const url = source?.url;
   if (!url) return;
-  const ratio = navBarAspect();
-  modal('裁剪导航栏背景', `<div class="navcrop">
+  const ratio = bgAreaCropRatio(area);
+  const isNav = area === 'nav';
+  const label = isNav ? '导航栏' : '内容区';
+  const title = isNav ? '裁剪导航栏背景' : '裁剪内容区背景';
+  const previewTitle = isNav ? '导航栏预览' : '内容区预览';
+  const suffix = isNav ? '-导航栏裁剪.jpg' : '-内容区裁剪.jpg';
+  const okMsg = isNav ? '导航栏背景已更新' : '内容区背景已更新';
+  modal(title, `<div class="navcrop">
       <div class="navcrop-left">
-        <div class="hint" style="margin:0 0 8px">拖动选区调整位置，拖四角缩放（已锁定导航栏比例）；点图片任意位置可把选区移过去。</div>
+        <div class="hint" style="margin:0 0 8px">拖动选区调整位置，拖四角缩放（已锁定${label}比例）；点图片任意位置可把选区移过去。</div>
         <div class="navcrop-stage" id="navCropStage"><img id="navCropImg" src="${esc(url)}" alt="" draggable="false"><div class="navcrop-box" id="navCropBox" hidden>
           <span class="navcrop-handle nw" data-corner="nw"></span><span class="navcrop-handle ne" data-corner="ne"></span>
           <span class="navcrop-handle sw" data-corner="sw"></span><span class="navcrop-handle se" data-corner="se"></span></div></div>
       </div>
       <div class="navcrop-right">
-        <div class="navcrop-right-title">导航栏预览</div>
+        <div class="navcrop-right-title">${previewTitle}</div>
         <div class="navcrop-preview" id="navCropPreview"></div>
         <div class="hint" id="navCropMeta" style="margin:0">正在读取图片…</div>
-        <div class="hint" style="margin:0">按当前窗口左侧导航栏的宽高比裁剪（约 ${ratio.toFixed(2)} : 1）</div>
+        <div class="hint" style="margin:0">按当前窗口${isNav ? '左侧导航栏' : '内容区'}的宽高比裁剪（约 ${ratio.toFixed(2)} : 1）</div>
       </div>
     </div>`,
     `<span class="spacer"></span><button type="button" class="btn" data-close id="navCropCancel">取消</button><button type="button" class="btn primary" id="navCropOk" disabled>确认使用</button>`);
@@ -480,10 +498,10 @@ function openNavBgCropModal(source) {
       ctx.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, outW, outH);
       cv.toBlob(async blob => {
         if (!blob) { busy = false; okBtn.disabled = false; okBtn.textContent = '确认使用'; return toast('生成裁剪图片失败'); }
-        const file = new File([blob], bgFileName(source.name, '-导航栏裁剪.jpg'), { type: 'image/jpeg' });
-        const done = await uploadBgImage('nav', file, '导航栏背景已更新');
+        const file = new File([blob], bgFileName(source.name, suffix), { type: 'image/jpeg' });
+        const done = await uploadBgImage(area, file, okMsg);
         if (done) {
-          await saveBgDisplay('nav', 'fit', 'cover'); // 裁剪图正好是导航栏比例，用填充铺满不再留边
+          await saveBgDisplay(area, 'fit', 'cover'); // 裁剪图正好是该区域比例，用填充铺满不再留边
           cleanup(true); closeModal();
         } else {
           busy = false; okBtn.disabled = false; okBtn.textContent = '确认使用';
@@ -495,39 +513,11 @@ function openNavBgCropModal(source) {
     }
   };
 }
-/** 读取漫画页原图并包成上传用的 File（校验状态、空文件与 20MB 上限）。 */
-async function pageImageFile(url, name) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('读取漫画原图失败（' + res.status + '）');
-  const blob = await res.blob();
-  if (!blob.size) throw new Error('这一页图片内容为空');
-  if (blob.size > 20 * 1024 * 1024) throw new Error('这一页图片超过 20MB，不能设为背景');
-  const ext = ({ 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/bmp': '.bmp', 'image/avif': '.avif' })[blob.type] || '.jpg';
-  return new File([blob], bgFileName(name, '') + ext, { type: blob.type || 'image/jpeg' });
-}
-/** 阅读器右键「设为内容页背景 / 设为导航栏背景」的引导入口：由背景模块统一接管。
+/** 兼容旧入口：导航栏背景裁剪（等价 openBgCropModal('nav', source)）。 */
+function openNavBgCropModal(source) { return openBgCropModal('nav', source); }
+/** 阅读器右键「设为内容页背景 / 设为导航栏背景」的引导入口：两个区域都先进裁剪弹窗再上传。
  *  info: { url（该页原图地址）, previewUrl（阅读器里的预览地址）, name } */
 function openBgFromPage(area, info) {
   if (!info || !info.url) return;
-  if (area === 'nav') return openNavBgCropModal({ url: info.url, name: info.name });
-  if (area !== 'content') return;
-  const previewUrl = info.previewUrl || info.url;
-  modal('设为内容区背景', `<div class="hint" style="margin:0 0 10px">确认把这一页设为内容区（作品列表与详情页）的背景吗？保存后仍可在「软件背景」里调整适配方式或移除。</div>
-    <div class="bgfrompage-preview"><img src="${esc(previewUrl)}" alt=""></div>
-    <div class="hint" style="margin:8px 0 0">${esc(info.name || '')}</div>`,
-    `<span class="spacer"></span><button type="button" class="btn" data-close id="bgFromPageCancel">取消</button><button type="button" class="btn primary" id="bgFromPageOk">确认设为内容区背景</button>`);
-  const okBtn = $('#bgFromPageOk');
-  okBtn.onclick = async () => {
-    if (okBtn.disabled) return;
-    okBtn.disabled = true; okBtn.textContent = '正在应用…';
-    try {
-      const file = await pageImageFile(info.url, info.name);
-      const done = await uploadBgImage('content', file, '内容区背景已更新');
-      if (done) closeModal();
-      else { okBtn.disabled = false; okBtn.textContent = '确认设为内容区背景'; }
-    } catch (e) {
-      okBtn.disabled = false; okBtn.textContent = '确认设为内容区背景';
-      toast('设置内容区背景失败：' + e.message);
-    }
-  };
+  if (area === 'nav' || area === 'content') return openBgCropModal(area, { url: info.url, name: info.name });
 }

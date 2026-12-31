@@ -4,14 +4,11 @@
  */
 'use strict';
 
-const { ignoredKey } = require('../tag-normalize');
-const {
-  collectionsPayload,
-  nowISO,
-  refreshBundleSnapshots,
-  sendJson,
-  store
-} = require('../api-shared');
+const { ignoredKey, tagKey } = require('../tag-normalize');
+const { collectionsPayload } = require('../services/read-models');
+const { nowISO, sendJson } = require('../util');
+const { refreshBundleSnapshots } = require('../services/bundles-service');
+const store = require('../store');
 
 module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -24,6 +21,10 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
   }
   if (p === '/api/collections/rename' && method === 'POST') {
     try { store.renameCollection(String(body.id || ''), body.name); } catch (e) { return sendJson(res, 400, { error: e.message }); }
+    return sendJson(res, 200, { collections: collectionsPayload() });
+  }
+  if (p === '/api/collections/reorder' && method === 'POST') {
+    if (!store.setCollectionOrder(body && body.ids)) return sendJson(res, 400, { error: '收藏夹顺序无效（与当前收藏夹不一致），请刷新后重试' });
     return sendJson(res, 200, { collections: collectionsPayload() });
   }
   if (p === '/api/collections' && method === 'DELETE') {
@@ -175,6 +176,36 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const removed = store.removeEquivalentGroup(field, name);
     if (removed) store.save();
     return sendJson(res, 200, { removed, items: store.equivalentTags });
+  }
+
+  /* 搜索框标签推荐（在搜索框里打出 + 或 / 输入标签时展示）：
+   * 常看优先 —— 读 store.readStats.log 按标签累计阅读秒数（与年度报告同一时间加权口径，
+   * 无效标签 1:1 过滤，别名解析后按 tagKey 归并回 facets 的规范展示名）；
+   * 其余按书库常用（facets.tags 已按作品数降序，已排除无效标签/失联/停用书库，合集按继承标签计）。
+   * 只返回当前 facets 里仍存在的标签，保证点选后一定能搜到结果；纯只读，不写任何数据。 */
+  if (p === '/api/tags/recommend' && method === 'GET') {
+    const rawLimit = Number(u.searchParams.get('limit'));
+    const limit = Math.max(1, Math.min(30, Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 20));
+    const secByKey = new Map();
+    const log = Array.isArray(store.readStats.log) ? store.readStats.log : [];
+    for (const e of log) {
+      const s = Math.max(0, Number(e && e.s) || 0);
+      if (!s) continue;
+      for (const raw of (Array.isArray(e.tags) ? e.tags : [])) {
+        const name = String(raw ?? '').trim();
+        if (!name || store.isIgnoredTag('tags', name)) continue;
+        const resolved = store.resolveAlias('tags', name) || name;
+        const key = tagKey(resolved) || resolved.toLowerCase();
+        secByKey.set(key, (secByKey.get(key) || 0) + s);
+      }
+    }
+    const ranked = (store.facets().tags || []).map(t => {
+      const key = t.key || tagKey(t.name) || String(t.name || '').toLowerCase();
+      return { name: t.name, count: Number(t.count) || 0, readSeconds: secByKey.get(key) || 0 };
+    }).filter(t => t.name);
+    ranked.sort((a, b) => (b.readSeconds - a.readSeconds) || (b.count - a.count)
+      || String(a.name).localeCompare(String(b.name), 'zh'));
+    return sendJson(res, 200, { items: ranked.slice(0, limit) });
   }
 
   // 相关标签推荐：传了 q 时按当前输入搜索书库已有标签（避免自创/重复写法）；

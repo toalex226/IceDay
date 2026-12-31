@@ -76,9 +76,9 @@ function duplicateRules(files) {
     const baseline = { 'src/tag-normalize.js': 1, 'public/js/core.js': 1 }[rel] || 0;
     if (defs > baseline)
       bad.push(`${rel}: 新增 ignoredKey() 定义（现有 ${defs} 处，基线 ${baseline}）；唯一权威在 src/tag-normalize.js，前端应消费 bootstrap 的 ignoredTags[].key`);
-    // 单一真相：合集成员排除只允许在 src/api-shared.js 的 visibleComics() 等既有入口
-    if (/\!\w+\.inBundleId/.test(src) && rel !== 'src/api-shared.js')
-      bad.push(`${rel}: 新增散落的 inBundleId 排除规则，请统一走 src/api-shared.js 的 visibleComics()`);
+    // 单一真相：合集成员排除只允许在 src/services/bundles-service.js 的 visibleComics() 等既有入口
+    if (/\!\w+\.inBundleId/.test(src) && rel !== 'src/services/bundles-service.js')
+      bad.push(`${rel}: 新增散落的 inBundleId 排除规则，请统一走 src/services/bundles-service.js 的 visibleComics()（api-shared.js 仅兼容门面）`);
   }
   return bad;
 }

@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { APP_ROOT, nowISO } = require('./util');
+const { encodeWorkPackage } = require('./works-crypto');
 
 const EXPORTS_DIR = path.join(APP_ROOT, 'exports');
 // 作品数据包字段（白名单，绝不带 path/id/cover/收藏/评分/进度等）。
@@ -210,7 +211,9 @@ function createPackage(store, type) {
   let baseName, entries;
   if (t === 'works') {
     baseName = `作品数据_${stamp(now)}`;
-    entries = [{ name: 'data/works-meta.json', data: JSON.stringify(buildWorksPackage(store), null, 2) }];
+    // 作品数据加密防篡改：zip 内 data/works-meta.json 保存 AES-256-GCM 密文外壳，
+    // 软件读取时解密并校验，任何字节被改动都会校验失败被拒绝加载。
+    entries = [{ name: 'data/works-meta.json', data: JSON.stringify(encodeWorkPackage(buildWorksPackage(store)), null, 2) }];
   } else {
     baseName = `用户数据_${stamp(now)}`;
     entries = [
@@ -239,6 +242,7 @@ function createPackage(store, type) {
     path: target,
     dir: EXPORTS_DIR,
     size: st.size,
+    encrypted: t === 'works',
     createdAt: st.mtime.toISOString()
   };
 }

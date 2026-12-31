@@ -4,23 +4,11 @@
  */
 'use strict';
 
-const {
-  alignedRanges,
-  bundleMembers,
-  createBundle,
-  dissolveBundle,
-  editBundle,
-  matchQuery,
-  mergeByDrop,
-  queryTerms,
-  publicComic,
-  queryComics,
-  sendJson,
-  sortComics,
-  store,
-  visibleComics,
-  windowPerRow
-} = require('../api-shared');
+const { alignedRanges, matchQuery, queryTerms, publicComic, queryComics, sortComics } = require('../services/read-models');
+const { bundleMembers, createBundle, dissolveBundle, editBundle, mergeByDrop, visibleComics } = require('../services/bundles-service');
+const { sendJson } = require('../util');
+const store = require('../store');
+const { windowPerRow } = require('../services/backgrounds');
 
 /* 精选作品：只保留仍可见的记录，旧 id 原样留在用户数据里不删，失联 / 停用 / 合集成员暂不展示。 */
 const PROFILE_REVIEW_SHOW_MAX = 10; // 个人中心「我的书评」最多展示条数（用户可挑选展示哪些）
@@ -225,12 +213,14 @@ module.exports = async function handleComics(req, res, u, body, rawBgUpload) {
     });
   }
 
-  /* 精选作品挑选器：只从书库可见作品里按关键词取最近添加的一批，避免把整库下发到前端。 */
+  /* 精选作品挑选器：只从书库可见作品里按关键词取一批，避免把整库下发到前端。
+     sort=added 最近添加（默认）/ pages 页数最多；其余值一律按 added 处理。 */
   if (p === '/api/profile/candidates' && method === 'GET') {
     const q = String(u.searchParams.get('q') || '').trim().slice(0, 80);
+    const sort = u.searchParams.get('sort') === 'pages' ? 'pages' : 'added';
     const limit = Math.max(1, Math.min(80, Number(u.searchParams.get('limit')) || 60));
     const terms = q ? queryTerms(q) : null;
-    const items = sortComics(visibleComics().filter(c => !c.lost && matchQuery(c, q, terms)), 'added')
+    const items = sortComics(visibleComics().filter(c => !c.lost && matchQuery(c, q, terms)), sort)
       .slice(0, limit).map(c => publicComic(c));
     return sendJson(res, 200, { items });
   }

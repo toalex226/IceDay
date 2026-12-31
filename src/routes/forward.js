@@ -4,13 +4,11 @@
  */
 'use strict';
 
-const {
-  forward,
-  fs,
-  path,
-  sendJson,
-  store
-} = require('../api-shared');
+const forward = require('../forward');
+const fs = require('fs');
+const path = require('path');
+const { sendJson } = require('../util');
+const store = require('../store');
 
 module.exports = async function handleForward(req, res, u, body, rawBgUpload) {
   const p = u.pathname;

@@ -1,11 +1,15 @@
 /* IceDay 后端 · API 入口
- * 负责读取请求体并按顺序调度各业务路由；具体实现见 api-shared.js 与 routes/*.js。
- * 说明：`handle()` 仍是所有 /api/* 请求的唯一入口，媒体与缩略图服务由 api-shared 提供。
+ * 负责读取请求体并按顺序调度各业务路由；具体实现见 services/* 与 routes/*.js。
+ * 说明：`handle()` 仍是所有 /api/* 请求的唯一入口，媒体与缩略图服务由 services/media 提供。
  */
 'use strict';
 
 const { readBody, sendJson } = require('./util');
-const shared = require('./api-shared');
+const { serveMedia, serveThumb } = require('./services/media');
+const { applyFetched, canAdoptFetchedCode } = require('./services/import-edit');
+const { renameComicFolderToTitle, renameComicFolderForFetched } = require('./comic-rename');
+const { displayTitleOf } = require('./display-title');
+const { testJmLogin, fetchOnline } = require('./metadata');
 
 // 顺序与拆分前 handle() 内的 if 链一致，避免同名路径的匹配优先级发生变化。
 const sections = [
@@ -15,7 +19,6 @@ const sections = [
   require('./routes/comics-actions'),
   require('./routes/comic-actions'),
   require('./routes/library'),
-  require('./routes/duplicates'),
   require('./routes/history-failed'),
   require('./routes/library-nav'),
   require('./routes/exports'),
@@ -47,16 +50,16 @@ async function handle(req, res, u) {
 
 module.exports = {
   handle,
-  serveMedia: shared.serveMedia,
-  serveThumb: shared.serveThumb,
+  serveMedia,
+  serveThumb,
   // 插件通过这里复用主程序共用的底层能力，避免复制文件夹改名/元数据写回逻辑。
   helpers: {
-    applyFetched: shared.applyFetched,
-    canAdoptFetchedCode: shared.canAdoptFetchedCode,
-    renameComicFolderToTitle: shared.renameComicFolderToTitle,
-    renameComicFolderForFetched: shared.renameComicFolderForFetched,
-    displayTitleOf: shared.displayTitleOf,
-    testJmLogin: shared.testJmLogin,
-    fetchOnline: shared.fetchOnline
+    applyFetched,
+    canAdoptFetchedCode,
+    renameComicFolderToTitle,
+    renameComicFolderForFetched,
+    displayTitleOf,
+    testJmLogin,
+    fetchOnline
   }
 };

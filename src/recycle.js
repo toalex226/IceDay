@@ -10,9 +10,11 @@ const store = require('./store');
 const { nowISO, naturalCompare, isAppDir, isUnder } = require('./util');
 const { collectPages } = require('./scanner');
 const { uniqueDest, moveFolderSync: moveFolder } = require('./fsmove');
+const { detachByIds } = require('./bundles');
 
 const APP_ROOT = path.join(__dirname, '..');
-const DELETE_DIR = path.join(__dirname, '..', 'delete');
+const { RECYCLE_DIR } = require('./recycle-path');
+const DELETE_DIR = RECYCLE_DIR; // 回收站目录常量唯一权威在 recycle-path.js
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
 const FAILED_DIR = path.join(APP_ROOT, 'failed');
 /** 程序目录绝不能被移动/删除；回收站、检视库、失败库里的漫画除外。 */
@@ -31,15 +33,39 @@ function inDeleteDir(p) {
   return !!p && path.dirname(p).toLowerCase() === DELETE_DIR.toLowerCase();
 }
 
-/** 把指定 id 的作品移入回收站。返回 { recycled, dropped, failed, deleteDir }。
- *  本地文件夹已不存在（书库缺失）时不报错，直接移除软件内记录。 */
+/** 把指定 id 的作品移入回收站。返回 { recycled, dropped, failed, deleteDir, bundles }。
+ *  本地文件夹已不存在（书库缺失）时不报错，直接移除软件内记录。
+ *  传合集 id：连同合集内全部成员作品一起移入回收站，最后移除合集记录本身（bundles 为被移除合集标题）。 */
 function recycleIds(ids) {
   fs.mkdirSync(DELETE_DIR, { recursive: true });
   const roots = store.folders.map(f => f.path);
   const recycled = [], dropped = [], failed = [];
   const changed = [], toDrop = [];
+  const bundleIds = [], bundles = [], bundleMembers = new Map();
   let clearedFailed = false;
-  for (const id of ids) {
+  // 合集没有自己的磁盘文件夹：删除合集 = 展开为全部成员 id 逐个走成员回收，合集记录最后统一移除。
+  const targets = [], seen = new Set();
+  for (const raw of ids) {
+    const id = String(raw);
+    if (seen.has(id)) continue;
+    const c = store.comic(id);
+    if (c && c.isBundle) {
+      seen.add(id);
+      bundleIds.push(c.id);
+      bundles.push(c.title);
+      const mids = Array.isArray(c.bundleIds) ? c.bundleIds.map(String) : [];
+      bundleMembers.set(c.id, mids);
+      for (const m of mids) {
+        if (seen.has(m)) continue;
+        seen.add(m);
+        targets.push(m);
+      }
+      continue;
+    }
+    seen.add(id);
+    targets.push(id);
+  }
+  for (const id of targets) {
     const c = store.comic(String(id));
     if (!c) { failed.push({ id, title: '', error: '记录不存在' }); continue; }
     if (c.lost) continue;
@@ -81,7 +107,15 @@ function recycleIds(ids) {
     }
   }
   if (toDrop.length) store.removeComics(toDrop);
-  return { recycled, dropped, failed, deleteDir: DELETE_DIR, moved: changed.length, removed: toDrop.length };
+  // 合集记录最后移除：成员已逐部移入回收站（移入失败/已失联的成员随合集摘出 inBundleId，回到书库显示）。
+  if (bundleIds.length) store.removeComics(bundleIds);
+  // 被删合集的所有成员（含已移入回收站/移入失败/已失联的）都不再指向这份合集：
+  // 成员剩 <2 部时合集壳会在 detachBundleMembers 里提前自动解散，所以这里按展开时的成员表再清一次，
+  // 复用 bundles.js 的权威实现，不在本模块手写 inBundleId。
+  let detached = false;
+  for (const [bid, mids] of bundleMembers) if (detachByIds(store, mids, bid)) detached = true;
+  if (detached) store.save();
+  return { recycled, dropped, failed, deleteDir: DELETE_DIR, moved: changed.length, removed: toDrop.length, bundles };
 }
 
 const ORPHAN = 'orphan:';

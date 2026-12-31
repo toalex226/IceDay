@@ -6,7 +6,9 @@
  */
 'use strict';
 
-const { publicComic, sendJson, store } = require('../api-shared');
+const { publicComic } = require('../services/read-models');
+const { sendJson } = require('../util');
+const store = require('../store');
 
 const FIRST_REPORT_YEAR = 2027;
 const MAX_YEAR = 2100;

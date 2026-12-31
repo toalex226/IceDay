@@ -4,28 +4,19 @@
  */
 'use strict';
 
-const {
-  HABIT_IDS,
-  bundleCoverSources,
-  bundleMembers,
-  bundleReadingProgress,
-  collectPages,
-  displayTitleOf,
-  fs,
-  idFrom,
-  isAllowed,
-  isImage,
-  nowISO,
-  path,
-  publicComic,
-  refreshBundleCover,
-  renameComicFolderToTitle,
-  sendJson,
-  snapshotBundleMeta,
-  store,
-  thumbPath,
-  uniq
-} = require('../api-shared');
+const { HABIT_IDS } = require('../habits');
+const { bundleCoverSources, publicComic } = require('../services/read-models');
+const { bundleMembers, bundleReadingProgress, snapshotBundleMeta } = require('../services/bundles-service');
+const { collectPages } = require('../scanner');
+const { displayTitleOf } = require('../display-title');
+const fs = require('fs');
+const { idFrom, isImage, nowISO, sendJson, uniq } = require('../util');
+const { isAllowed } = require('../media-roots');
+const path = require('path');
+const { refreshBundleCover } = require('../bundle-cover');
+const { renameComicFolderToTitle } = require('../comic-rename');
+const store = require('../store');
+const { thumbPath } = require('../thumbs');
 
 module.exports = async function handleComicActions(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -260,7 +251,11 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
         existing.text = text;
         existing.updatedAt = nowISO();
       } else {
+        // 书评满 10 条后展示名单固定：追加前先冻结当时最新 10 条（已有 10 条时新书评不入选）；
+        // 追加后若刚好满 10 条也立即冻结（把这 10 条连同新书评一起固定）。
+        store.freezeReviewShowIfFull();
         c.reviews.unshift({ id: idFrom(nowISO() + Math.random()), text, createdAt: nowISO() });
+        store.freezeReviewShowIfFull();
       }
     } else if (what === 'favorite') {
       const on = body.value === undefined ? !c.favorite : !!body.value;

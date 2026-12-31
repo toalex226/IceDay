@@ -141,13 +141,13 @@ function updateSelectionUI() {
   if (fr) { fr.disabled = !n; fr.textContent = n ? `移出所选 (${n})` : '移出所选'; }
   if (fx) { fx.disabled = !n; fx.textContent = n ? `重抓所选 (${n})` : '重抓所选'; }
   // 检视库选择栏由检视库模块（duplicates.js）自行更新，选择模块不感知其按钮细节
-  updateDupSelectionUI(n);
+  window.IceDayDuplicates?.updateSelectionUI?.(n);
 }
 async function deleteSelected() {
   const ids = [...state.selected];
   if (!ids.length) return;
   // 检视库是真实文件夹（duplicates/），通用删除接口按原书库路径处理会不对，交给检视库模块的专用删除。
-  if (isDupFolder()) return deleteSelectedDuplicates();
+  if (window.IceDayDuplicates?.isOpen?.()) return window.IceDayDuplicates.deleteSelected();
   const action = await askRemove(ids);
   if (!action) return;
   try {
@@ -194,7 +194,12 @@ async function restoreRecycle(ids) {
   if (!ids.length) return toast('没有可还原的作品');
   try {
     const r = await api('/api/recycle/restore', { method: 'POST', body: { ids } });
-    await bootstrap(); await render();
+    await bootstrap();
+    // 在详情页里点「还原到书库」：先刷新该作品详情（已恢复为正常作品）再重绘，不留旧对象。
+    if (state.view === 'detail' && ids.includes(state.comicId)) {
+      try { state.detail = await api('/api/comics/' + encodeURIComponent(state.comicId)); } catch (_) {}
+    }
+    await render();
     toast(`已还原 ${r.moved} 部作品` + (r.failed?.length ? `，${r.failed.length} 部失败：${r.failed.map(f => f.error).join('；')}` : ''));
   } catch (e) { toast(e.message); }
 }
@@ -209,7 +214,10 @@ async function purgeRecycle(ids) {
   if (!ok) return;
   try {
     const r = await api('/api/recycle/purge', { method: 'POST', body: all ? {} : { ids } });
-    await bootstrap(); await render();
+    await bootstrap();
+    // 在回收站条目的详情页里彻底删除后回到回收站列表，不停留在已被删除的详情。
+    if (state.view === 'detail' && ids && ids.includes(state.comicId)) await go('recycle');
+    else await render();
     toast(`已彻底删除 ${r.removed} 个条目` + (r.failed?.length ? `，${r.failed.length} 个失败` : ''));
   } catch (e) { toast(e.message); }
 }

@@ -266,11 +266,7 @@ function profileShownReviews(ids, reviews) {
   }
   return out;
 }
-/** 默认展示的书评 id：最新 PROFILE_REVIEW_SHOW_MAX 条（reviews 已按发布时间倒序）。 */
-function profileDefaultReviewIds(reviews) {
-  return (reviews || []).slice(0, PROFILE_REVIEW_SHOW_MAX).map(r => String(r.id));
-}
-/** 编辑态草稿对应的展示书评：reviewShow=null 表示默认（最新 10 条），数组（可为空）按所选展示。 */
+/** 编辑态草稿对应的展示书评：reviewShow=null 表示未固定（默认最新 10 条），数组按所选固定名单展示。 */
 function profileEditShownReviews(ed, reviews) {
   return Array.isArray(ed.reviewShow) ? profileShownReviews(ed.reviewShow, reviews) : reviews.slice(0, PROFILE_REVIEW_SHOW_MAX);
 }
@@ -295,58 +291,427 @@ function profileDefaultFavoriteIds(favorites) {
 function profileEditShownFavorites(ed, favorites) {
   return Array.isArray(ed.favShow) ? profileShownFavorites(ed.favShow, favorites) : favorites.slice(0, PROFILE_FAV_SHOW_MAX);
 }
+/* ---------------- 个人中心编辑交互风格（个性化设置里切换） ----------------
+ * 展示态（非编辑）三块展柜外观不变；编辑态由两个设置分流：
+ *   profileReviewStyle：'a' 原位勾选墙 / 'b' 角标+添加抽屉 / 'c' 侧滑双栏管理
+ *   profileShowcaseStyle：'1' 原位编辑+选书抽屉 / '2' 侧滑管理面板 / '3' 原位候选墙
+ * 所有编辑界面只改 state.profileEdit 草稿，统一由顶部「保存」提交。 */
+function profileReviewStyle() {
+  const v = state.boot?.settings?.profileReviewStyle;
+  return v === 'b' || v === 'c' ? v : 'a';
+}
+function profileShowcaseStyle() {
+  const v = state.boot?.settings?.profileShowcaseStyle;
+  return v === '2' || v === '3' ? v : '1';
+}
+/** 本文件统一用这两个薄封装调用跨文件函数（重绘容器并保留滚动 + 封面懒加载 / 轻提示），调用点不散落。 */
+function pePaint(box, html) {
+  if (!box) return;
+  const sc = box.scrollTop;
+  box.innerHTML = html;
+  box.scrollTop = sc;
+  setupCoverLoading(box);
+}
+function peToast(msg) { toast(msg); }
+
+/** 按草稿顺序写回展示书评：keepOrder=false 时按「最新在前」的接口顺序归一（A/B 两套用），
+ *  keepOrder=true 保留草稿顺序（C 套可调序）；只要在编辑态动过就写入显式固定名单
+ *  （不再「恰好等于默认前 10 条就折叠成 null」），保存后新增书评不会顶替这 10 条；
+ *  要回到跟随最新请用「恢复默认」（ed.reviewShow = null）。 */
+function profileSetReviewShow(ed, ids, reviews, keepOrder) {
+  const list = reviews || [];
+  const valid = new Set(list.map(r => String(r.id)));
+  const seen = new Set(), out = [];
+  for (const raw of ids || []) {
+    const id = String(raw ?? '');
+    if (!id || seen.has(id) || !valid.has(id)) continue;
+    seen.add(id); out.push(id);
+    if (out.length >= PROFILE_REVIEW_SHOW_MAX) break;
+  }
+  ed.reviewShow = keepOrder ? out : list.map(r => String(r.id)).filter(x => seen.has(x));
+}
+/** 按草稿顺序写回展示收藏（最多 12 部）；恰好等于默认 12 部时存 null。 */
+function profileSetFavShow(ed, ids, favorites) {
+  const list = favorites || [];
+  const valid = new Set(list.map(c => String(c.id)));
+  const seen = new Set(), out = [];
+  for (const raw of ids || []) {
+    const id = String(raw ?? '');
+    if (!id || seen.has(id) || !valid.has(id)) continue;
+    seen.add(id); out.push(id);
+    if (out.length >= PROFILE_FAV_SHOW_MAX) break;
+  }
+  const def = profileDefaultFavoriteIds(list);
+  const isDef = out.length === def.length && out.every((x, i) => x === def[i]);
+  ed.favShow = isDef ? null : out;
+}
+/** 我的收藏网格列数：每行最多 7 格（桌面容器约 814px 时 7×104 + 6×12 = 800 恰好放满），
+ *  按数量均衡分行，例如 12 部 = 6+6 两行铺满，不再出现 7+5 第二行空两格。 */
+function profileFavGridCols(n) {
+  if (!(n > 0)) return 6;
+  const rows = Math.max(1, Math.ceil(n / 7));
+  return Math.max(1, Math.ceil(n / rows));
+}
 /** 我的收藏格子（展示态与编辑态局部刷新共用）。 */
 function favoriteGridHtml(list) {
-  return `<div class="profile-fav-row">${list.map(c => `
+  const cols = profileFavGridCols(list.length);
+  return `<div class="profile-fav-row" style="--pfav-cols:${cols}">${list.map(c => `
     <button type="button" class="profile-fav ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-detail="${esc(c.id)}">
       <span class="profile-fav-cover">${c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}</span>
       <b>${esc(c.title)}</b>
     </button>`).join('')}</div>`;
 }
-/** 精选展柜内容（展示态与编辑态共用）：按已选数量决定列数，8 部铺成 4×2 填满每一排。 */
+/** 精选展柜列数：按已选数量决定列数，8 部铺成 4×2 填满每一排。 */
+function profileFeaturedGridCols(n) {
+  return ({ 1: 1, 2: 2, 3: 3, 4: 4, 5: 3, 6: 3, 7: 4, 8: 4 })[n] || 4;
+}
+/** 精选展柜内容（展示态用）。 */
 function featuredGridHtml(featured, emptyHint) {
   if (!featured.length) return `<div class="hint" style="margin:0 14px">${esc(emptyHint)}</div>`;
-  const fpCols = ({ 1: 1, 2: 2, 3: 3, 4: 4, 5: 3, 6: 3, 7: 4, 8: 4 })[featured.length] || 4;
+  const fpCols = profileFeaturedGridCols(featured.length);
   return `<div class="profile-featured-grid" style="--fp-cols:${fpCols}">${featured.map(c => `
     <button type="button" class="profile-featured ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-detail="${esc(c.id)}" title="${esc(c.title)}">
       <span class="profile-featured-cover">${c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}</span>
       <b>${esc(c.title)}</b>
     </button>`).join('')}</div>`;
 }
-/** 我的书评列表（两列参差堆叠）：展示态与编辑态局部刷新共用。 */
-function reviewListHtml(shown) {
-  const cardOf = (r, i) => {
-    const cover = r.comic?.coverUrl
-      ? `<img class="profile-review-cover" data-src="${esc(r.comic.coverUrl)}" alt="">`
-      : '<span class="profile-review-cover profile-review-nocover">无封面</span>';
-    const detailId = r.comic?.id ? String(r.comic.id) : '';
-    const detailLabel = r.comic?.title ? `查看作品详情：${r.comic.title}` : '';
-    const mediaAttrs = detailId
-      ? ` data-detail="${esc(detailId)}" title="${esc(detailLabel)}" aria-label="${esc(detailLabel)}"`
-      : ' data-detail="" aria-disabled="true"';
-    const date = r.updatedAt ? '编辑于 ' + esc(String(r.updatedAt).slice(0, 10)) : esc(String(r.createdAt || '').slice(0, 10));
-    const excerpt = String(r.text || '').trim();
-    return `<article class="profile-review-card ${r.comic?.harmonyExempt ? 'harmony-exempt' : ''}" style="--i:${i}">
-      <button type="button" class="profile-review-media"${mediaAttrs}>${cover}</button>
-      <div class="profile-review-body">
-        <div class="profile-review-head">
-          <button type="button" class="profile-review-title" data-detail="${esc(r.comic?.id || '')}">${esc(r.comic?.title || '未知作品')}</button>
-          <div class="profile-review-meta">${date}</div>
-        </div>
-        <div class="profile-review-comment">
-          <span class="profile-review-quote" aria-hidden="true">“</span>
-          <p class="profile-review-text">${esc(excerpt || '（未填写书评正文）')}</p>
-        </div>
+/** 我的书评卡片（展示态与编辑态共用）：cornerHtml 非空时在右上角叠一个角标按钮（编辑态用）；
+ *  editing=true 时卡片不再跳作品详情（点角标/空白只改草稿，避免误点离开编辑态）。 */
+function profileReviewCardHtml(r, i, cornerHtml = '', editing = false) {
+  const cover = r.comic?.coverUrl
+    ? `<img class="profile-review-cover" data-src="${esc(r.comic.coverUrl)}" alt="">`
+    : '<span class="profile-review-cover profile-review-nocover">无封面</span>';
+  const detailId = !editing && r.comic?.id ? String(r.comic.id) : '';
+  const detailLabel = r.comic?.title ? `查看作品详情：${r.comic.title}` : '';
+  const mediaAttrs = detailId
+    ? ` data-detail="${esc(detailId)}" title="${esc(detailLabel)}" aria-label="${esc(detailLabel)}"`
+    : ' data-detail="" aria-disabled="true"';
+  const titleAttrs = detailId ? ` data-detail="${esc(detailId)}"` : '';
+  const date = r.updatedAt ? '编辑于 ' + esc(String(r.updatedAt).slice(0, 10)) : esc(String(r.createdAt || '').slice(0, 10));
+  const excerpt = String(r.text || '').trim();
+  return `<article class="profile-review-card ${r.comic?.harmonyExempt ? 'harmony-exempt' : ''}" style="--i:${i}">
+    <button type="button" class="profile-review-media"${mediaAttrs}>${cover}</button>
+    <div class="profile-review-body">
+      <div class="profile-review-head">
+        <button type="button" class="profile-review-title"${titleAttrs}>${esc(r.comic?.title || '未知作品')}</button>
+        <div class="profile-review-meta">${date}</div>
       </div>
-    </article>`;
-  };
+      <div class="profile-review-comment">
+        <span class="profile-review-quote" aria-hidden="true">“</span>
+        <p class="profile-review-text">${esc(excerpt || '（未填写书评正文）')}</p>
+      </div>
+    </div>
+    ${cornerHtml}
+  </article>`;
+}
+/** 我的书评列表（两列参差堆叠）：展示态用（editing=true 时卡片不跳详情，C 套编辑态用）。 */
+function reviewListHtml(shown, editing = false) {
   const cols = [[], []];
-  shown.forEach((r, i) => cols[i % 2].push(cardOf(r, i)));
+  shown.forEach((r, i) => cols[i % 2].push(profileReviewCardHtml(r, i, '', editing)));
   return `<div class="profile-review-list">
     <div class="profile-review-col">${cols[0].join('')}</div>
     <div class="profile-review-col profile-review-col--offset">${cols[1].join('')}</div>
   </div>`;
 }
+/* ---------------- 编辑态界面构建（只出 HTML；状态与事件在 setupProfileEdit） ---------------- */
+/** 编辑态书评候选行（方案 A/B 共用）。act 为 data-pe 动作名，badge 为右侧提示文字。 */
+function profileReviewRowHtml(r, act, id, badge, cls = '') {
+  const title = r.comic?.title || '未知作品';
+  const cover = r.comic?.coverUrl ? `<img data-src="${esc(r.comic.coverUrl)}" alt="">` : '<i>无封面</i>';
+  const date = r.updatedAt ? '编辑 ' + esc(String(r.updatedAt).slice(0, 10)) : esc(String(r.createdAt || '').slice(0, 10));
+  const excerpt = esc(String(r.text || '').trim() || '（未填写书评正文）');
+  return `<button type="button" class="pe-row${cls ? ' ' + cls : ''}" data-pe="${act}" data-id="${esc(id)}" title="${esc(title)}">
+    <span class="pe-row-cover">${cover}</span>
+    <span class="pe-row-txt"><b>${esc(title)}</b><em>${excerpt}</em></span>
+    <span class="pe-row-date">${date}</span>
+    <span class="pe-row-tag">${esc(badge)}</span>
+  </button>`;
+}
+/** 书评是否命中搜索词（标题 + 书评正文，忽略大小写）。 */
+function profileReviewMatch(r, q) {
+  const kw = String(q || '').trim().toLowerCase();
+  if (!kw) return true;
+  return ((r.comic?.title || '') + ' ' + (r.text || '')).toLowerCase().indexOf(kw) >= 0;
+}
+/** 「我的书评」标题条右侧工具：A 计数+最新在前+恢复默认；B 计数+最新在前；C 计数+管理展示书评。 */
+function profileReviewToolsHtml(ed, reviews) {
+  const style = profileReviewStyle();
+  const n = profileEditShownReviews(ed, reviews).length;
+  const count = `<span class="pe-count" id="prHeadCount">展示中 <b>${n}</b> / ${PROFILE_REVIEW_SHOW_MAX}</span>`;
+  if (style === 'a') return `${count}<span class="pe-pill">最新在前</span><button type="button" class="btn small showcase-edit" data-pe="pr-reset">恢复默认</button>`;
+  if (style === 'b') return `${count}<span class="pe-pill">最新在前</span>`;
+  return `${count}<button type="button" class="btn small showcase-edit" data-pe="pr-drawer-open">管理展示书评</button>`;
+}
+/** 方案 B 底部抽屉列表（全部书评，最新在前，可搜索；已展示的带「✓ 展示中」）。 */
+function profileReviewSheetListHtml(ed, reviews) {
+  const shownIds = profileEditShownReviews(ed, reviews).map(r => String(r.id));
+  const full = shownIds.length >= PROFILE_REVIEW_SHOW_MAX;
+  const list = reviews.filter(r => profileReviewMatch(r, ed.reviewQ));
+  if (!list.length) return '<div class="pe-empty">没有匹配的书评，换个关键词试试</div>';
+  return list.map(r => {
+    const id = String(r.id), on = shownIds.includes(id);
+    return profileReviewRowHtml(r, 'pr-toggle', id, on ? '✓ 展示中' : (full ? '已满' : '＋ 添加'), on ? 'on' : (full ? 'dis' : ''));
+  }).join('');
+}
+/** 方案 C 抽屉下半部分候选（未展示且命中搜索；满额时「＋」禁用）。 */
+function profileReviewDrawerCandHtml(ed, reviews) {
+  const shown = profileEditShownReviews(ed, reviews);
+  const shownIds = shown.map(r => String(r.id));
+  const rest = reviews.filter(r => !shownIds.includes(String(r.id)));
+  const list = rest.filter(r => profileReviewMatch(r, ed.reviewQ));
+  if (!list.length) return `<div class="pe-empty">${rest.length ? '没有匹配的书评' : '全部书评都在展示中了'}</div>`;
+  const full = shown.length >= PROFILE_REVIEW_SHOW_MAX;
+  return list.map(r => `<div class="pe-drow">
+    <span class="pe-dname" title="${esc(r.comic?.title || '未知作品')}"><b>${esc(r.comic?.title || '未知作品')}</b><em>${esc(String(r.text || '').trim().slice(0, 42) || '（未填写书评正文）')}</em></span>
+    <button type="button" class="pe-dicon" data-pe="pr-add" data-id="${esc(String(r.id))}" title="加入展示"${full ? ' disabled' : ''}>＋</button>
+  </div>`).join('');
+}
+/** 「我的书评」编辑区（#reviewsBody 内容），按风格分流 A/B/C。 */
+function profileReviewBodyHtml(ed, reviews) {
+  const style = profileReviewStyle();
+  if (!reviews.length) return '<div class="empty" style="padding:26px">还没有写过书评</div>';
+  const shown = profileEditShownReviews(ed, reviews);
+  const shownIds = shown.map(r => String(r.id));
+  const full = shown.length >= PROFILE_REVIEW_SHOW_MAX;
+  if (style === 'a') {
+    const rest = reviews.filter(r => !shownIds.includes(String(r.id)));
+    const cards = shown.length
+      ? `<div class="pe-review-grid">${shown.map((r, i) => profileReviewCardHtml(r, i, `<button type="button" class="pe-corner on" data-pe="pr-rm" data-id="${esc(String(r.id))}" title="点击取消展示">✓ 展示中</button>`, true)).join('')}</div>`
+      : '<div class="empty" style="padding:22px">未选择展示的书评，从下方添加</div>';
+    const rows = rest.length
+      ? rest.map(r => profileReviewRowHtml(r, full ? 'pr-add-full' : 'pr-add', String(r.id), full ? '已满' : '＋ 展示', full ? 'dis' : '')).join('')
+      : '<div class="pe-empty pe-empty-pad">全部书评都在展示中了</div>';
+    return `<div class="pe-hint">直接编辑：点卡片右上角「✓ 展示中」取消展示；在下方按最新排序的列表里点「＋ 展示」加回。</div>${cards}
+      <div class="pe-subhead"><b>添加展示书评</b><span>未展示 ${rest.length} 条 · 最新在前</span></div>
+      <div class="pe-rows">${rows}</div>`;
+  }
+  if (style === 'b') {
+    const restCount = reviews.length - shown.length;
+    const cards = shown.length
+      ? `<div class="pe-review-grid">${shown.map((r, i) => profileReviewCardHtml(r, i, `<button type="button" class="pe-corner x" data-pe="pr-rm" data-id="${esc(String(r.id))}" title="取消展示">×</button>`, true)).join('')}</div>`
+      : '<div class="empty" style="padding:22px">未选择展示的书评，点下方「添加书评」</div>';
+    return `<div class="pe-hint">展示区保持干净：右上角「×」取消展示；要添加就打开下方抽屉，里面最新在前、可搜索。</div>${cards}
+      <div class="pe-addline"><button type="button" class="pe-dashed" data-pe="pr-sheet-open">＋ 添加书评（还有 ${restCount} 条未展示）</button></div>`;
+  }
+  const list = shown.length ? reviewListHtml(shown, true) : '<div class="empty" style="padding:22px">未选择展示的书评，点右上角「管理展示书评」</div>';
+  return `<div class="pe-hint">展示区保持原样；点右上角「管理展示书评」打开右侧抽屉：上半调顺序，下半按最新排在前面挑选（可搜索）。</div>${list}`;
+}
+/** 「我的书评」浮层（#prOverlayHost 内容）：方案 B 底部添加抽屉 / 方案 C 侧滑双栏管理抽屉。 */
+function profileReviewOverlayHtml(ed, reviews) {
+  const style = profileReviewStyle();
+  if (!reviews.length) return '';
+  const shown = profileEditShownReviews(ed, reviews);
+  if (style === 'b' && ed.reviewSheet) {
+    return `<div class="pe-layer">
+      <div class="pe-mask" data-pe="pr-sheet-close"></div>
+      <div class="pe-sheet" role="dialog" aria-label="添加展示书评">
+        <div class="pe-sheet-head"><b>添加展示书评</b><span id="prSheetSub">${shown.length} / ${PROFILE_REVIEW_SHOW_MAX} · 最新在前</span><button type="button" class="pe-link" data-pe="pr-sheet-close">完成</button></div>
+        <input type="search" class="pe-search pe-sheet-search" id="prSheetSearch" placeholder="搜索标题或书评内容" value="${esc(ed.reviewQ || '')}" autocomplete="off">
+        <div class="pe-sheet-list" id="prSheetList">${profileReviewSheetListHtml(ed, reviews)}</div>
+        <div class="pe-sheet-foot"><span>最多展示 ${PROFILE_REVIEW_SHOW_MAX} 条；点已展示的可取消</span><span>点击遮罩也可关闭</span></div>
+      </div>
+    </div>`;
+  }
+  if (style === 'c' && ed.reviewDrawer) {
+    const rows = shown.length ? shown.map((r, i) => {
+      const id = String(r.id);
+      const cover = r.comic?.coverUrl ? `<img data-src="${esc(r.comic.coverUrl)}" alt="">` : '<i></i>';
+      const date = r.updatedAt ? '编辑 ' + esc(String(r.updatedAt).slice(0, 10)) : esc(String(r.createdAt || '').slice(0, 10));
+      return `<div class="pe-drow">
+        <span class="pe-dix">${i + 1}</span>
+        <span class="pe-dthumb">${cover}</span>
+        <span class="pe-dname" title="${esc(r.comic?.title || '未知作品')}"><b>${esc(r.comic?.title || '未知作品')}</b><em>${date}</em></span>
+        <button type="button" class="pe-dicon" data-pe="pr-up" data-id="${esc(id)}"${i === 0 ? ' disabled' : ''} title="上移">↑</button>
+        <button type="button" class="pe-dicon" data-pe="pr-down" data-id="${esc(id)}"${i === shown.length - 1 ? ' disabled' : ''} title="下移">↓</button>
+        <button type="button" class="pe-dicon del" data-pe="pr-rm" data-id="${esc(id)}" title="不再展示">×</button>
+      </div>`;
+    }).join('') : '<div class="pe-empty">还没有展示书评</div>';
+    return `<div class="pe-layer">
+      <div class="pe-mask" data-pe="pr-drawer-close"></div>
+      <aside class="pe-drawer" role="dialog" aria-label="展示书评">
+        <div class="pe-drawer-head"><b>展示书评</b><span id="prDrawerSub">${shown.length} / ${PROFILE_REVIEW_SHOW_MAX} · 顺序即展示顺序</span><button type="button" class="pe-link" data-pe="pr-drawer-close">完成</button></div>
+        <div class="pe-drawer-body">
+          <div class="pe-dsec"><b>展示顺序</b><span>↑ ↓ 调整顺序，× 移除</span></div>
+          <div class="pe-drows">${rows}</div>
+          <div class="pe-dsec"><b>添加书评</b><span>${reviews.length - shown.length} 条未展示 · 最新在前</span></div>
+          <input type="search" class="pe-search" id="prDrawerSearch" placeholder="搜索标题或书评内容" value="${esc(ed.reviewQ || '')}" autocomplete="off">
+          <div class="pe-drows" id="prDrawerCand">${profileReviewDrawerCandHtml(ed, reviews)}</div>
+          <div class="pe-actions"><button type="button" class="btn small" data-pe="pr-reset">恢复默认（最新 ${PROFILE_REVIEW_SHOW_MAX} 条）</button></div>
+        </div>
+      </aside>
+    </div>`;
+  }
+  return '';
+}
+
+/** 编辑态作品卡（精选 8 / 收藏 12 的展柜格）：默认带「×」移除 + hover 出现的 ‹ › 调序；
+ *  opts.noNav 只留「×」（方案 3 候选墙上方展柜）；opts.openDrawer 整卡点击打开侧滑管理面板（方案 2）。 */
+function profileWorkCardHtml(c, kind, i, total, opts = {}) {
+  const id = String(c.id);
+  const title = c.title || '未知作品';
+  const cover = c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>';
+  if (opts.openDrawer) {
+    return `<button type="button" class="pe-card pe-card-btn" data-pe="pe-drawer-open" data-kind="${kind}" title="在展示管理面板里调整：${esc(title)}">
+      <span class="pe-cover">${cover}</span><b>${esc(title)}</b></button>`;
+  }
+  const nav = opts.noNav ? '' : `<div class="pe-nav"><button type="button" data-pe="pe-mv" data-kind="${kind}" data-id="${esc(id)}" data-dir="-1"${i <= 0 ? ' disabled' : ''} title="前移">‹</button><button type="button" data-pe="pe-mv" data-kind="${kind}" data-id="${esc(id)}" data-dir="1"${i >= total - 1 ? ' disabled' : ''} title="后移">›</button></div>`;
+  return `<div class="pe-card">
+    <div class="pe-cover-wrap"><span class="pe-cover">${cover}</span>
+      <button type="button" class="pe-x" data-pe="pe-rm" data-kind="${kind}" data-id="${esc(id)}" title="移除">×</button>${nav}</div>
+    <b title="${esc(title)}">${esc(title)}</b>
+  </div>`;
+}
+/** 编辑态候选网格（底部抽屉 / 侧滑面板 / 候选墙共用）：已选右上角显示展柜顺序数字，未选显示「＋」。
+ *  list 为 null 时表示正在加载。 */
+function profileCandGridHtml(kind, list, shownIds) {
+  if (list === null) return '<div class="pe-empty">加载中…</div>';
+  if (!list.length) return '<div class="pe-empty">没有匹配的作品</div>';
+  return list.map(c => {
+    const id = String(c.id), idx = shownIds.indexOf(id), on = idx >= 0;
+    const title = c.title || '未知作品';
+    const cover = c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>';
+    return `<button type="button" class="pe-cand${on ? ' on' : ''}" data-pe="pe-toggle" data-kind="${kind}" data-id="${esc(id)}" title="${esc(title)}">
+      <span class="pe-cand-cover">${cover}${on ? `<span class="pe-cand-badge">${idx + 1}</span>` : '<span class="pe-cand-add">＋</span>'}</span>
+      <b>${esc(title)}</b></button>`;
+  }).join('');
+}
+/** 精选候选来源切换（最近添加 / 我的收藏 / 页数最多），scope=sheet|drawer|wall。 */
+function profileSrcSegHtml(scope, src) {
+  const items = [['added', '最近添加'], ['fav', '我的收藏'], ['pages', '页数最多']];
+  return `<div class="pe-seg">${items.map(([v, label]) => `<button type="button" class="${src === v ? 'on' : ''}" data-pe="pe-src" data-scope="${scope}" data-src="${v}">${label}</button>`).join('')}</div>`;
+}
+/** 精选 / 我的收藏标题条右侧工具（编辑态）：计数 + 各风格入口按钮。 */
+function profileShowcaseToolsHtml(kind, ed, favorites) {
+  const style = profileShowcaseStyle();
+  if (kind === 'feat') {
+    const n = ed.featured.length;
+    const count = `<span class="pe-count" id="featHeadCount">展示中 <b>${n}</b> / 8</span>`;
+    if (style === '2') return `${count}<button type="button" class="btn small showcase-edit" data-pe="pe-drawer-open" data-kind="feat">管理</button>`;
+    return count;
+  }
+  const n = profileEditShownFavorites(ed, favorites).length;
+  const count = `<span class="pe-count" id="favHeadCount">展示中 <b>${n}</b> / ${PROFILE_FAV_SHOW_MAX}</span>`;
+  if (style === '1') return `${count}<button type="button" class="btn small showcase-edit" data-pe="pe-reset" data-kind="fav">恢复默认</button>`;
+  if (style === '2') return `${count}<button type="button" class="btn small showcase-edit" data-pe="pe-drawer-open" data-kind="fav">管理</button>`;
+  return count;
+}
+/** 精选展柜编辑区（#featuredBody 内容），按风格分流 1/2/3。 */
+function profileFeaturedBodyHtml(ed) {
+  const style = profileShowcaseStyle();
+  const list = ed.featured, n = list.length;
+  if (style === '3') {
+    if (!n) return '<div class="pe-hint pe-hint-empty">还没有精选作品，在下面的候选墙里点封面加入。</div>';
+    return `<div class="pe-fgrid" style="--fp-cols:${profileFeaturedGridCols(n)}">${list.map((c, i) => profileWorkCardHtml(c, 'feat', i, n, { noNav: true })).join('')}</div>`;
+  }
+  if (style === '2') {
+    const hint = '<div class="pe-hint">展柜保持干净，增删与排序都在右侧「展示管理」面板里；点任意封面也能直接打开对应面板。</div>';
+    if (!n) return hint + '<div class="pe-hint pe-hint-empty">还没有精选作品</div>';
+    return hint + `<div class="pe-fgrid" style="--fp-cols:${profileFeaturedGridCols(n)}">${list.map(c => profileWorkCardHtml(c, 'feat', 0, n, { openDrawer: true })).join('')}</div>`;
+  }
+  const hint = '<div class="pe-hint">直接点封面右上角「×」移除，鼠标移上去可用 ‹ › 调顺序；点「＋ 添加精选」从书库里挑（最近添加 / 我的收藏 / 页数最多）。</div>';
+  const add = n < 8 ? '<button type="button" class="pe-addcard" data-pe="pe-sheet-open" data-kind="feat"><span class="pe-addplus">＋</span><span>添加精选</span></button>' : '';
+  const empty = !n ? '<div class="pe-hint pe-hint-empty">还没有精选作品，点下面的「＋」从书库里挑。</div>' : '';
+  const full = n >= 8 ? '<div class="pe-fullhint">已满 8 / 8，想换一部请先点封面右上角的「×」移除</div>' : '';
+  const cells = n + (n < 8 ? 1 : 0);
+  const cols = cells <= 4 ? 4 : profileFeaturedGridCols(cells);
+  return hint + empty + `<div class="pe-fgrid" style="--fp-cols:${cols}">${list.map((c, i) => profileWorkCardHtml(c, 'feat', i, n)).join('')}${add}</div>` + full;
+}
+/** 我的收藏展柜编辑区（#favoritesBody 内容），按风格分流 1/2/3。 */
+function profileFavoritesBodyHtml(ed, favorites) {
+  const style = profileShowcaseStyle();
+  if (!favorites.length) return '<div class="hint" style="margin:0 14px">还没有收藏作品</div>';
+  const list = profileEditShownFavorites(ed, favorites), n = list.length;
+  const colsOf = cells => Math.max(4, profileFavGridCols(cells));
+  if (style === '3') {
+    if (!n) return '<div class="pe-hint pe-hint-empty">还没有展示的收藏，在下面的候选墙里点封面加入。</div>';
+    return `<div class="pe-vgrid" style="--pfav-cols:${colsOf(n)}">${list.map((c, i) => profileWorkCardHtml(c, 'fav', i, n, { noNav: true })).join('')}</div>`;
+  }
+  if (style === '2') {
+    const hint = '<div class="pe-hint">展柜保持干净，增删与排序都在右侧「展示管理」面板里；点任意封面也能直接打开对应面板。</div>';
+    if (!n) return hint + '<div class="pe-hint pe-hint-empty">还没有展示的收藏</div>';
+    return hint + `<div class="pe-vgrid" style="--pfav-cols:${colsOf(n)}">${list.map(c => profileWorkCardHtml(c, 'fav', 0, n, { openDrawer: true })).join('')}</div>`;
+  }
+  const hint = `<div class="pe-hint">直接点封面右上角「×」移除，鼠标移上去可用 ‹ › 调顺序；点「＋ 添加收藏」从收藏里挑，最多 ${PROFILE_FAV_SHOW_MAX} 部，默认展示最近收藏的 ${PROFILE_FAV_SHOW_MAX} 部。</div>`;
+  const add = n < PROFILE_FAV_SHOW_MAX ? '<button type="button" class="pe-addcard pe-addcard-sm" data-pe="pe-sheet-open" data-kind="fav"><span class="pe-addplus">＋</span><span>添加收藏</span></button>' : '';
+  const empty = !n ? '<div class="pe-hint pe-hint-empty">还没有展示的收藏，点下面的「＋」从收藏里挑。</div>' : '';
+  const full = n >= PROFILE_FAV_SHOW_MAX ? `<div class="pe-fullhint">已满 ${PROFILE_FAV_SHOW_MAX} / ${PROFILE_FAV_SHOW_MAX}，想换一部请先点封面右上角的「×」移除</div>` : '';
+  const cells = n + (n < PROFILE_FAV_SHOW_MAX ? 1 : 0);
+  return hint + empty + `<div class="pe-vgrid" style="--pfav-cols:${colsOf(cells)}">${list.map((c, i) => profileWorkCardHtml(c, 'fav', i, n)).join('')}${add}</div>` + full;
+}
+/** 精选/收藏浮层（#peOverlayHost 内容）：方案 1 底部选书抽屉 / 方案 2 侧滑管理面板。
+ *  候选网格占位由 setupProfileEdit 的 paintCands 填充（异步 / 本地缓存统一走那里）。 */
+function profileShowcaseOverlayHtml(ed, favorites) {
+  const style = profileShowcaseStyle();
+  if (style === '1' && ed.sheet) {
+    const kind = ed.sheet, isF = kind === 'feat';
+    const shownIds = isF ? ed.featured.map(x => x.id) : profileEditShownFavorites(ed, favorites).map(c => String(c.id));
+    const max = isF ? 8 : PROFILE_FAV_SHOW_MAX;
+    const tools = isF ? profileSrcSegHtml('sheet', ed.sheetSrc) : `<span class="pe-note">共 ${favorites.length} 部收藏</span>`;
+    return `<div class="pe-layer">
+      <div class="pe-mask" data-pe="pe-sheet-close"></div>
+      <div class="pe-sheet" role="dialog" aria-label="添加${isF ? '精选' : '收藏'}">
+        <div class="pe-sheet-head"><b>${isF ? '添加精选作品' : '添加展示收藏'}</b><span id="peSheetSub">已选 <b>${shownIds.length}</b> / ${max}</span><button type="button" class="pe-link" data-pe="pe-sheet-close">完成</button></div>
+        <div class="pe-sheet-tools">
+          <input type="search" class="pe-search" id="peSheetSearch" placeholder="搜索作品名，点封面即添加或取消" value="${esc(ed.sheetQ || '')}" autocomplete="off">
+          ${tools}
+        </div>
+        <div class="pe-candgrid pe-sheet-grid" id="peSheetGrid"><div class="pe-empty">加载中…</div></div>
+        <div class="pe-sheet-foot">点封面加入展示，再点一次取消；满 ${max} 部后要先取消一部。上方展柜会实时更新。</div>
+      </div>
+    </div>`;
+  }
+  if (style === '2' && ed.drawer) {
+    const kind = ed.drawerTab === 'fav' ? 'fav' : 'feat', isF = kind === 'feat';
+    const max = isF ? 8 : PROFILE_FAV_SHOW_MAX;
+    const works = isF ? ed.featured : profileEditShownFavorites(ed, favorites);
+    const rows = works.length ? works.map((c, i) => {
+      const id = String(c.id), title = c.title || '未知作品';
+      const cover = c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i></i>';
+      return `<div class="pe-drow">
+        <span class="pe-dix">${i + 1}</span>
+        <span class="pe-dthumb">${cover}</span>
+        <span class="pe-dname" title="${esc(title)}">${esc(title)}</span>
+        <button type="button" class="pe-dicon" data-pe="pe-mv" data-kind="${kind}" data-id="${esc(id)}" data-dir="-1"${i === 0 ? ' disabled' : ''} title="前移">‹</button>
+        <button type="button" class="pe-dicon" data-pe="pe-mv" data-kind="${kind}" data-id="${esc(id)}" data-dir="1"${i === works.length - 1 ? ' disabled' : ''} title="后移">›</button>
+        <button type="button" class="pe-dicon del" data-pe="pe-rm" data-kind="${kind}" data-id="${esc(id)}" title="移除">×</button></div>`;
+    }).join('') : '<div class="pe-empty">还没有选入作品，从下面挑。</div>';
+    return `<div class="pe-layer">
+      <div class="pe-mask" data-pe="pe-drawer-close"></div>
+      <aside class="pe-drawer" role="dialog" aria-label="展示管理">
+        <div class="pe-drawer-head"><b>展示管理</b><button type="button" class="pe-link" data-pe="pe-drawer-close">完成</button></div>
+        <div class="pe-dtabs">
+          <button type="button" class="${isF ? 'on' : ''}" data-pe="pe-drawer-tab" data-tab="feat">精选 <b>${ed.featured.length}</b>/8</button>
+          <button type="button" class="${!isF ? 'on' : ''}" data-pe="pe-drawer-tab" data-tab="fav">我的收藏 <b>${profileEditShownFavorites(ed, favorites).length}</b>/${PROFILE_FAV_SHOW_MAX}</button>
+        </div>
+        <div class="pe-drawer-body">
+          <div class="pe-dsec"><b>展示中（按顺序）</b><span>‹ › 换位置 · × 移除</span></div>
+          <div class="pe-drows">${rows}</div>
+          <div class="pe-dsec"><b>添加到${isF ? '精选' : '我的收藏'}</b><span>点封面即加入，再点取消</span></div>
+          <input type="search" class="pe-search" id="peDrawerSearch" placeholder="搜索作品名" value="${esc(ed.drawerQ || '')}" autocomplete="off">
+          ${isF ? profileSrcSegHtml('drawer', ed.drawerSrc) : ''}
+          <div class="pe-candgrid" id="peDrawerGrid"><div class="pe-empty">加载中…</div></div>
+        </div>
+      </aside>
+    </div>`;
+  }
+  return '';
+}
+/** 方案 3 候选墙（精选 / 收藏展柜正下方）：候选封面右上角数字 = 展柜顺序，点选/取消；list 为 null 表示加载中。 */
+function profileWallHtml(kind, ed, favorites, list) {
+  const isF = kind === 'feat';
+  const ids = isF ? ed.featured.map(x => x.id) : profileEditShownFavorites(ed, favorites).map(c => String(c.id));
+  const max = isF ? 8 : PROFILE_FAV_SHOW_MAX;
+  const q = isF ? (ed.wallQFeat || '') : (ed.wallQFav || '');
+  return `<div class="pe-wall">
+    <div class="pe-wall-head"><b>${isF ? '候选墙 · 从书库里挑精选' : '候选墙 · 从我的收藏里挑'}</b><span class="pe-wall-count">已选 <b>${ids.length}</b> / ${max} · 封面右上角数字 = 展柜顺序，再点一次取消</span></div>
+    <div class="pe-wall-tools">
+      <input type="search" class="pe-search" id="${isF ? 'peWallFeatQ' : 'peWallFavQ'}" placeholder="搜索作品名" value="${esc(q)}" autocomplete="off">
+      ${isF ? profileSrcSegHtml('wall', ed.wallSrcFeat || 'added') : `<button type="button" class="btn small" data-pe="pe-reset" data-kind="fav">恢复默认（最近 ${PROFILE_FAV_SHOW_MAX} 部）</button>`}
+    </div>
+    <div class="pe-candgrid" id="${isF ? 'peWallFeatGrid' : 'peWallFavGrid'}">${profileCandGridHtml(kind, list, ids)}</div>
+  </div>`;
+}
+
 /** 进入个人中心编辑态：把可编辑内容拷进草稿再就地重绘（不弹窗、不离开个人中心）。 */
 function startProfileEdit() {
   const p = state.profile; if (!p) return;
@@ -362,9 +727,15 @@ function startProfileEdit() {
     name: String(u.name || '本地用户'),
     signature: String(u.signature || ''),
     featured: (p.featured || []).map(c => ({ id: String(c.id), title: c.title || '未知作品', coverUrl: c.coverUrl || '' })),
-    reviewShow: picked.length ? picked : null, // null = 默认（最新 10 条）
+    reviewShow: picked.length ? picked : null, // null = 未固定（展示最新 10 条）
     favShow: pickedFav.length ? pickedFav : null, // null = 默认（最近 12 部）
-    panel: '' // 当前展开的组件编辑面板：'featured' | 'reviews' | 'favorites' | ''
+    // 编辑界面运行态（全部随草稿丢弃）：书评 B 底部抽屉 / C 侧滑抽屉与搜索词；
+    // 精选+收藏 1 底部选书抽屉 / 2 侧滑管理面板 / 3 候选墙的搜索词与来源；单槽候选缓存。
+    reviewSheet: false, reviewDrawer: false, reviewQ: '',
+    sheet: null, sheetQ: '', sheetSrc: 'added',
+    drawer: false, drawerTab: 'feat', drawerQ: '', drawerSrc: 'added',
+    wallSrcFeat: 'added', wallQFeat: '', wallQFav: '',
+    candKey: '', candItems: null
   };
   render();
 }
@@ -377,21 +748,19 @@ async function saveProfileEdit() {
   const favorites = state.profile?.favorites || [];
   let reviewShow = null;
   if (reviews.length && Array.isArray(ed.reviewShow)) {
-    const cur = ed.reviewShow;
-    const ordered = reviews.map(r => String(r.id)).filter(id => cur.includes(id));
+    const valid = new Set(reviews.map(r => String(r.id)));
+    const ordered = [...new Set(ed.reviewShow.map(String))].filter(id => valid.has(id)).slice(0, PROFILE_REVIEW_SHOW_MAX);
     if (!ordered.length) return toast('至少保留 1 条要展示的书评，或点「恢复默认」后再保存');
-    const def = profileDefaultReviewIds(reviews);
-    const isDef = ordered.length === def.length && ordered.every((x, i) => x === def[i]);
-    reviewShow = isDef ? null : ordered; // 恰好等于默认前 10 条时存 null，继续跟随最新书评
+    reviewShow = ordered; // 手动保存即固定名单（不再折叠回 null）；恢复默认（ed.reviewShow=null）才回到跟随最新
   }
   let favShow = null;
   if (favorites.length && Array.isArray(ed.favShow)) {
-    const cur = ed.favShow;
-    const ordered = favorites.map(c => String(c.id)).filter(id => cur.includes(id));
+    const valid = new Set(favorites.map(c => String(c.id)));
+    const ordered = [...new Set(ed.favShow.map(String))].filter(id => valid.has(id)).slice(0, PROFILE_FAV_SHOW_MAX);
     if (!ordered.length) return toast('至少保留 1 部要展示的收藏，或点「恢复默认」后再保存');
     const def = profileDefaultFavoriteIds(favorites);
     const isDef = ordered.length === def.length && ordered.every((x, i) => x === def[i]);
-    favShow = isDef ? null : ordered; // 恰好等于默认最近 12 部时存 null，继续跟随最近收藏
+    favShow = isDef ? null : ordered; // 按草稿顺序提交；恰好等于默认最近 12 部时存 null，继续跟随最近收藏
   }
   try {
     const r = await api('/api/profile', { method: 'POST', body: {
@@ -519,170 +888,217 @@ function setupProfileEdit() {
   const saveBtn = byId('peSave');
   if (saveBtn) saveBtn.onclick = saveProfileEdit;
 
-  /* 组件内联编辑面板：标题条右侧「编辑」展开 / 「完成」收起，同一时间只开一个。 */
-  const panelIds = { featured: 'panelFeatured', reviews: 'panelReviews', favorites: 'panelFavorites' };
-  const toggleInlinePanel = panel => {
-    ed.panel = panel;
-    for (const key of Object.keys(panelIds)) {
-      const box = byId(panelIds[key]); if (box) box.hidden = key !== panel;
-      const btn = document.querySelector(`#content [data-inline-panel="${key}"]`);
-      if (btn) { btn.textContent = key === panel ? '完成' : '编辑'; btn.setAttribute('aria-expanded', key === panel ? 'true' : 'false'); }
-    }
-    if (panel === 'featured') { renderFeaturedPanel(); loadFeaturedCandidates(String(byId('fpSearch')?.value || '').trim()); }
-    if (panel === 'reviews') renderReviewPanel();
-    if (panel === 'favorites') renderFavoritesPanel();
-  };
-  document.querySelectorAll('#content [data-inline-panel]').forEach(btn => {
-    btn.onclick = () => toggleInlinePanel(ed.panel === btn.dataset.inlinePanel ? '' : btn.dataset.inlinePanel);
-  });
-
-  /* 精选挑选：改动后局部刷新面板 + 展柜，不整页重绘。 */
-  const paintFeatured = () => {
-    const body = byId('featuredBody');
-    if (body) { body.innerHTML = featuredGridHtml(ed.featured, '还没有精选作品，点上方「编辑」挑选'); setupCoverLoading(body); }
-  };
-  let featuredResults = [], searchTimer = 0;
-  const renderFeaturedPanel = () => {
-    const box = byId('fpSelected'); if (!box) return;
-    box.innerHTML = ed.featured.length
-      ? ed.featured.map((c, i) => `<span class="fp-chip" title="${esc(c.title)}"><i>${esc(c.title)}</i><button type="button" data-fp-rm="${i}" title="移除">×</button></span>`).join('')
-      : '<span class="fp-empty">还没有挑选精选作品</span>';
-    box.querySelectorAll('[data-fp-rm]').forEach(btn => {
-      btn.onclick = () => {
-        ed.featured.splice(Number(btn.dataset.fpRm), 1);
-        paintFeatured(); renderFeaturedPanel(); renderFeaturedResults();
+  /* ---------------- 编辑界面交互（按个性化设置里的三套风格分流） ----------------
+   * 所有按钮/输入都委托到 .profile-page 根容器（每次 render() 重建，不会累积监听）：
+   *   data-pe 动作 → 改草稿 → 局部重绘受影响的展柜/浮层；
+   *   候选来源：精选「最近添加 / 页数最多」走后端 /api/profile/candidates，「我的收藏」与收藏候选直接用内存里的 favorites。 */
+  const root = document.querySelector('#content .profile-page');
+  if (root) {
+    let candTimer = 0, candSeq = 0;
+    const styleNow = () => ({ review: profileReviewStyle(), showcase: profileShowcaseStyle() });
+    const favShownIds = () => profileEditShownFavorites(ed, favorites).map(c => String(c.id));
+    const favLocalCands = q => {
+      const kw = String(q || '').trim().toLowerCase();
+      return kw ? favorites.filter(c => String(c.title || '').toLowerCase().indexOf(kw) >= 0) : favorites;
+    };
+    const reportCands = (kind, src, q) => {
+      if (kind === 'fav' || src === 'fav') return favLocalCands(q);
+      const key = src + '|' + q;
+      return ed.candKey === key && Array.isArray(ed.candItems) ? ed.candItems : null;
+    };
+    const candDesc = () => {
+      const st = styleNow().showcase;
+      if (st === '1' && ed.sheet) return { host: 'peSheetGrid', kind: ed.sheet, src: ed.sheetSrc, q: ed.sheetQ || '' };
+      if (st === '2' && ed.drawer) return { host: 'peDrawerGrid', kind: ed.drawerTab === 'fav' ? 'fav' : 'feat', src: ed.drawerSrc, q: ed.drawerQ || '' };
+      if (st === '3') return { host: 'peWallFeatGrid', kind: 'feat', src: ed.wallSrcFeat || 'added', q: ed.wallQFeat || '' };
+      return null;
+    };
+    const drawCandHost = (hostId, kind, list) => {
+      const el = byId(hostId); if (!el) return;
+      const ids = kind === 'feat' ? ed.featured.map(x => x.id) : favShownIds();
+      pePaint(el, profileCandGridHtml(kind, list, ids));
+    };
+    /** 渲染当前可见的候选网格：本地来源立即画；库内来源查缓存 / 防抖请求（带序号丢弃过期响应）。 */
+    const paintCands = immediate => {
+      const desc = candDesc(); if (!desc) return;
+      if (desc.kind === 'fav' || desc.src === 'fav') { drawCandHost(desc.host, desc.kind, favLocalCands(desc.q)); return; }
+      const key = desc.src + '|' + desc.q;
+      if (ed.candKey === key && Array.isArray(ed.candItems)) { drawCandHost(desc.host, desc.kind, ed.candItems); return; }
+      drawCandHost(desc.host, desc.kind, null);
+      const seq = ++candSeq;
+      clearTimeout(candTimer);
+      const run = () => {
+        api(`/api/profile/candidates?q=${encodeURIComponent(desc.q)}&limit=60&sort=${desc.src === 'pages' ? 'pages' : 'added'}`)
+          .then(r => {
+            const items = r.items || [];
+            ed.candKey = key; ed.candItems = items;
+            if (seq !== candSeq) return;
+            const now = candDesc();
+            if (now && now.host === desc.host && (now.src + '|' + now.q) === key) drawCandHost(now.host, now.kind, items);
+          })
+          .catch(err => {
+            if (seq !== candSeq) return;
+            const now = candDesc();
+            if (now && now.host === desc.host) pePaint(byId(desc.host), `<div class="pe-empty">${esc(err.message || '候选加载失败')}</div>`);
+          });
       };
-    });
-  };
-  const renderFeaturedResults = () => {
-    const box = byId('fpResults'); if (!box) return;
-    box.innerHTML = featuredResults.length
-      ? featuredResults.map(c => {
-        const on = ed.featured.some(x => x.id === String(c.id));
-        return `<button type="button" class="fp-result ${on ? 'on' : ''}" data-fp-id="${esc(c.id)}">
-          <span class="fp-result-cover">${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}</span>
-          <b>${esc(c.title || '未知作品')}</b>${on ? '<span class="fp-check">✓</span>' : ''}
-        </button>`;
-      }).join('')
-      : '<div class="fp-empty">没有找到匹配的作品</div>';
-    box.querySelectorAll('.fp-result').forEach(btn => {
-      btn.onclick = () => {
-        const c = featuredResults.find(x => String(x.id) === btn.dataset.fpId); if (!c) return;
-        const id = String(c.id);
+      if (immediate) run(); else candTimer = setTimeout(run, 220);
+    };
+    const paintReviewOverlay = () => pePaint(byId('prOverlayHost'), profileReviewOverlayHtml(ed, reviews));
+    const paintReviewOverlayCand = () => { const el = byId('prDrawerCand'); if (el) pePaint(el, profileReviewDrawerCandHtml(ed, reviews)); };
+    const paintReviewSheetList = () => { const el = byId('prSheetList'); if (el) pePaint(el, profileReviewSheetListHtml(ed, reviews)); };
+    const paintReviews = () => {
+      pePaint(byId('reviewsBody'), profileReviewBodyHtml(ed, reviews));
+      const cnt = byId('prHeadCount'); if (cnt) cnt.innerHTML = `展示中 <b>${profileEditShownReviews(ed, reviews).length}</b> / ${PROFILE_REVIEW_SHOW_MAX}`;
+    };
+    const paintFeatured = () => {
+      pePaint(byId('featuredBody'), profileFeaturedBodyHtml(ed));
+      const cnt = byId('featHeadCount'); if (cnt) cnt.innerHTML = `展示中 <b>${ed.featured.length}</b> / 8`;
+    };
+    const paintFavorites = () => {
+      pePaint(byId('favoritesBody'), profileFavoritesBodyHtml(ed, favorites));
+      const cnt = byId('favHeadCount'); if (cnt) cnt.innerHTML = `展示中 <b>${favShownIds().length}</b> / ${PROFILE_FAV_SHOW_MAX}`;
+    };
+    const paintWall = kind => {
+      const host = byId(kind === 'feat' ? 'peWallFeat' : 'peWallFav'); if (!host) return;
+      const list = kind === 'feat'
+        ? reportCands('feat', ed.wallSrcFeat || 'added', ed.wallQFeat || '')
+        : favLocalCands(ed.wallQFav || '');
+      pePaint(host, profileWallHtml(kind, ed, favorites, list));
+    };
+    const paintShowcaseOverlay = () => pePaint(byId('peOverlayHost'), profileShowcaseOverlayHtml(ed, favorites));
+    /** 展柜增删/调序后统一刷新：三块展柜计数 + 对应风格的浮层或候选墙。 */
+    const refreshShowcaseUi = () => {
+      const st = styleNow().showcase;
+      paintFeatured(); paintFavorites();
+      if (st === '1' && ed.sheet) { paintShowcaseOverlay(); paintCands(true); }
+      else if (st === '2' && ed.drawer) { paintShowcaseOverlay(); paintCands(true); }
+      else if (st === '3') { paintWall('feat'); paintWall('fav'); paintCands(true); }
+    };
+
+    /* 书评：增删（A/B 按最新归一顺序，C 保留草稿顺序）、调序、恢复默认。 */
+    const toggleReview = (id, force) => {
+      const style = styleNow().review;
+      const ids = profileEditShownReviews(ed, reviews).map(r => String(r.id));
+      const i = ids.indexOf(id);
+      if (i >= 0 && force !== true) ids.splice(i, 1);
+      else if (i < 0) {
+        if (ids.length >= PROFILE_REVIEW_SHOW_MAX) return peToast(`最多展示 ${PROFILE_REVIEW_SHOW_MAX} 条书评，先取消一条再选`);
+        ids.push(id);
+      } else return;
+      profileSetReviewShow(ed, ids, reviews, style === 'c');
+      paintReviews(); paintReviewOverlay();
+    };
+    const moveReview = (id, dir) => {
+      const ids = profileEditShownReviews(ed, reviews).map(r => String(r.id));
+      const i = ids.indexOf(id), j = i + dir;
+      if (i < 0 || j < 0 || j >= ids.length) return;
+      ids[i] = ids[j]; ids[j] = id;
+      profileSetReviewShow(ed, ids, reviews, true);
+      paintReviews(); paintReviewOverlay();
+    };
+    /* 精选 / 收藏：移除、‹ › 调序、候选点选（上限 8 / 12）。 */
+    const findWork = id => favorites.find(c => String(c.id) === id) || (ed.candItems || []).find(c => String(c.id) === id) || null;
+    const removeWork = (kind, id) => {
+      if (kind === 'feat') {
+        const i = ed.featured.findIndex(x => x.id === id);
+        if (i < 0) return;
+        ed.featured.splice(i, 1);
+      } else {
+        profileSetFavShow(ed, favShownIds().filter(x => x !== id), favorites);
+      }
+      refreshShowcaseUi();
+    };
+    const moveWork = (kind, id, dir) => {
+      if (kind === 'feat') {
+        const arr = ed.featured, i = arr.findIndex(x => x.id === id), j = i + dir;
+        if (i < 0 || j < 0 || j >= arr.length) return;
+        const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+      } else {
+        const ids = favShownIds(), i = ids.indexOf(id), j = i + dir;
+        if (i < 0 || j < 0 || j >= ids.length) return;
+        ids[i] = ids[j]; ids[j] = id;
+        profileSetFavShow(ed, ids, favorites);
+      }
+      refreshShowcaseUi();
+    };
+    const toggleWork = (kind, id) => {
+      if (kind === 'feat') {
         const i = ed.featured.findIndex(x => x.id === id);
         if (i >= 0) ed.featured.splice(i, 1);
         else {
-          if (ed.featured.length >= 8) return toast('精选最多 8 部，先移除一部再添加');
+          if (ed.featured.length >= 8) return peToast('精选最多展示 8 部，先移除一部再加');
+          const c = findWork(id); if (!c) return;
           ed.featured.push({ id, title: c.title || '未知作品', coverUrl: c.coverUrl || '' });
         }
-        paintFeatured(); renderFeaturedPanel(); renderFeaturedResults();
-      };
+      } else {
+        const ids = favShownIds(), i = ids.indexOf(id);
+        if (i >= 0) ids.splice(i, 1);
+        else {
+          if (ids.length >= PROFILE_FAV_SHOW_MAX) return peToast(`我的收藏最多展示 ${PROFILE_FAV_SHOW_MAX} 部，先移除一部再加`);
+          if (!favorites.some(c => String(c.id) === id)) return;
+          ids.push(id);
+        }
+        profileSetFavShow(ed, ids, favorites);
+      }
+      refreshShowcaseUi();
+    };
+
+    root.addEventListener('click', e => {
+      const t = e.target.closest ? e.target.closest('[data-pe]') : null;
+      if (!t || !root.contains(t)) return;
+      const act = t.dataset.pe, id = t.dataset.id || '', kind = t.dataset.kind === 'fav' ? 'fav' : 'feat';
+      switch (act) {
+        case 'pr-rm': return toggleReview(id, false);
+        case 'pr-add': return toggleReview(id, true);
+        case 'pr-add-full': return peToast(`最多展示 ${PROFILE_REVIEW_SHOW_MAX} 条书评，先取消一条再选`);
+        case 'pr-toggle': return toggleReview(id);
+        case 'pr-up': return moveReview(id, -1);
+        case 'pr-down': return moveReview(id, 1);
+        case 'pr-reset': ed.reviewShow = null; paintReviews(); paintReviewOverlay(); return peToast(`已恢复默认：最新 ${PROFILE_REVIEW_SHOW_MAX} 条书评`);
+        case 'pr-sheet-open': ed.reviewSheet = true; ed.reviewQ = ''; return paintReviewOverlay();
+        case 'pr-sheet-close': ed.reviewSheet = false; return paintReviewOverlay();
+        case 'pr-drawer-open': ed.reviewDrawer = true; ed.reviewQ = ''; return paintReviewOverlay();
+        case 'pr-drawer-close': ed.reviewDrawer = false; return paintReviewOverlay();
+        case 'pe-rm': return removeWork(kind, id);
+        case 'pe-mv': return moveWork(kind, id, Number(t.dataset.dir) < 0 ? -1 : 1);
+        case 'pe-reset':
+          if (kind !== 'fav') return;
+          ed.favShow = null; refreshShowcaseUi(); return peToast(`已恢复默认：最近收藏的 ${PROFILE_FAV_SHOW_MAX} 部`);
+        case 'pe-sheet-open': ed.sheet = kind; ed.sheetQ = ''; ed.sheetSrc = 'added'; paintShowcaseOverlay(); paintCands(true); return;
+        case 'pe-sheet-close': ed.sheet = null; return paintShowcaseOverlay();
+        case 'pe-drawer-open': ed.drawer = true; ed.drawerTab = kind; ed.drawerQ = ''; ed.drawerSrc = 'added'; paintShowcaseOverlay(); paintCands(true); return;
+        case 'pe-drawer-close': ed.drawer = false; return paintShowcaseOverlay();
+        case 'pe-drawer-tab': ed.drawerTab = t.dataset.tab === 'fav' ? 'fav' : 'feat'; ed.drawerQ = ''; paintShowcaseOverlay(); paintCands(true); return;
+        case 'pe-src': {
+          const src = ['added', 'fav', 'pages'].includes(t.dataset.src) ? t.dataset.src : 'added';
+          const scope = t.dataset.scope;
+          if (scope === 'sheet') { ed.sheetSrc = src; ed.sheetQ = ''; paintShowcaseOverlay(); paintCands(true); }
+          else if (scope === 'drawer') { ed.drawerSrc = src; ed.drawerQ = ''; paintShowcaseOverlay(); paintCands(true); }
+          else if (scope === 'wall') { ed.wallSrcFeat = src; ed.wallQFeat = ''; paintWall('feat'); paintCands(true); }
+          return;
+        }
+        case 'pe-toggle': return toggleWork(kind, id);
+        default: return;
+      }
     });
-  };
-  const loadFeaturedCandidates = async q => {
-    try {
-      const r = await api(`/api/profile/candidates?q=${encodeURIComponent(q)}&limit=60`);
-      const input = byId('fpSearch'); if (!input || input.value.trim() !== q) return;
-      featuredResults = r.items || []; renderFeaturedResults();
-    } catch (err) { const box = byId('fpResults'); if (box) box.innerHTML = `<div class="fp-empty">${esc(err.message || '加载失败')}</div>`; }
-  };
-  const fpSearch = byId('fpSearch');
-  if (fpSearch) fpSearch.oninput = e => {
-    clearTimeout(searchTimer);
-    const q = e.target.value.trim();
-    searchTimer = setTimeout(() => loadFeaturedCandidates(q), 220);
-  };
-
-  /* 展示书评挑选：勾选最多 10 条；改动后局部刷新面板 + 「我的书评」列表。 */
-  const paintReviews = () => {
-    const body = byId('reviewsBody'); if (!body) return;
-    const shown = profileEditShownReviews(ed, reviews);
-    body.innerHTML = reviews.length
-      ? (shown.length ? reviewListHtml(shown) : '<div class="empty" style="padding:26px">未选择展示的书评，点标题右侧「编辑」挑选</div>')
-      : '<div class="empty" style="padding:26px">还没有写过书评</div>';
-    setupCoverLoading(body);
-  };
-  const renderReviewPanel = () => {
-    const list = byId('prList'); if (!list) return;
-    const curIds = new Set(profileEditShownReviews(ed, reviews).map(r => String(r.id)));
-    list.innerHTML = reviews.length
-      ? reviews.map(r => {
-        const id = String(r.id), on = curIds.has(id);
-        const date = r.updatedAt ? '编辑 ' + String(r.updatedAt).slice(0, 10) : String(r.createdAt || '').slice(0, 10);
-        const excerpt = String(r.text || '').trim() || '（未填写书评正文）';
-        return `<label class="pr-item ${on ? 'on' : ''}">
-          <input type="checkbox" data-prcheck value="${esc(id)}" ${on ? 'checked' : ''}>
-          <span class="pr-item-body"><b>${esc(r.comic?.title || '未知作品')}</b><small>${esc(date)}</small><em>${esc(excerpt)}</em></span>
-        </label>`;
-      }).join('')
-      : '<div class="fp-empty">还没有写过书评</div>';
-  };
-  const prList = byId('prList');
-  if (prList) prList.onchange = e => {
-    const cb = e.target && e.target.closest ? e.target.closest('input[data-prcheck]') : null; if (!cb) return;
-    const id = cb.value;
-    let cur = profileEditShownReviews(ed, reviews).map(r => String(r.id));
-    if (cb.checked) {
-      if (!cur.includes(id)) {
-        if (cur.length >= PROFILE_REVIEW_SHOW_MAX) { cb.checked = false; return toast(`最多展示 ${PROFILE_REVIEW_SHOW_MAX} 条书评，先取消一条再选`); }
-        cur.push(id);
+    root.addEventListener('input', e => {
+      const t = e.target, id = t && t.id;
+      if (!id) return;
+      if (id === 'prSheetSearch') { ed.reviewQ = t.value; paintReviewSheetList(); return; }
+      if (id === 'prDrawerSearch') { ed.reviewQ = t.value; paintReviewOverlayCand(); return; }
+      if (id === 'peSheetSearch') { ed.sheetQ = t.value; paintCands(false); return; }
+      if (id === 'peDrawerSearch') { ed.drawerQ = t.value; paintCands(false); return; }
+      if (id === 'peWallFeatQ') { ed.wallQFeat = t.value; paintCands(false); return; }
+      if (id === 'peWallFavQ') {
+        ed.wallQFav = t.value;
+        const el = byId('peWallFavGrid');
+        if (el) pePaint(el, profileCandGridHtml('fav', favLocalCands(ed.wallQFav), favShownIds()));
       }
-    } else cur = cur.filter(x => x !== id);
-    const ordered = reviews.map(r => String(r.id)).filter(x => cur.includes(x));
-    const def = profileDefaultReviewIds(reviews);
-    const isDef = ordered.length === def.length && ordered.every((x, i) => x === def[i]);
-    ed.reviewShow = isDef ? null : ordered;
-    renderReviewPanel(); paintReviews();
-  };
-  const prReset = byId('prReset');
-  if (prReset) prReset.onclick = () => { ed.reviewShow = null; renderReviewPanel(); paintReviews(); };
-
-  /* 展示收藏挑选：勾选最多 12 部；改动后局部刷新面板 + 「我的收藏」格子。 */
-  const paintFavorites = () => {
-    const body = byId('favoritesBody'); if (!body) return;
-    const shown = profileEditShownFavorites(ed, favorites);
-    body.innerHTML = favorites.length
-      ? (shown.length ? favoriteGridHtml(shown) : '<div class="empty" style="padding:26px">未选择展示的收藏，点标题右侧「编辑」挑选</div>')
-      : '<div class="hint" style="margin:0">还没有收藏作品</div>';
-    setupCoverLoading(body);
-  };
-  const renderFavoritesPanel = () => {
-    const list = byId('fvList'); if (!list) return;
-    const curIds = new Set(profileEditShownFavorites(ed, favorites).map(c => String(c.id)));
-    list.innerHTML = favorites.length
-      ? favorites.map(c => {
-        const id = String(c.id), on = curIds.has(id);
-        return `<label class="pr-item ${on ? 'on' : ''}">
-          <input type="checkbox" data-fvcheck value="${esc(id)}" ${on ? 'checked' : ''}>
-          <span class="pr-item-cover">${c.coverUrl ? `<img data-src="${esc(c.coverUrl)}" alt="">` : '<i>无封面</i>'}</span>
-          <span class="pr-item-body"><b>${esc(c.title || '未知作品')}</b></span>
-        </label>`;
-      }).join('')
-      : '<div class="fp-empty">还没有收藏作品</div>';
-    setupCoverLoading(list);
-  };
-  const fvList = byId('fvList');
-  if (fvList) fvList.onchange = e => {
-    const cb = e.target && e.target.closest ? e.target.closest('input[data-fvcheck]') : null; if (!cb) return;
-    const id = cb.value;
-    let cur = profileEditShownFavorites(ed, favorites).map(c => String(c.id));
-    if (cb.checked) {
-      if (!cur.includes(id)) {
-        if (cur.length >= PROFILE_FAV_SHOW_MAX) { cb.checked = false; return toast(`最多展示 ${PROFILE_FAV_SHOW_MAX} 部收藏，先取消一部再选`); }
-        cur.push(id);
-      }
-    } else cur = cur.filter(x => x !== id);
-    const ordered = favorites.map(c => String(c.id)).filter(x => cur.includes(x));
-    const def = profileDefaultFavoriteIds(favorites);
-    const isDef = ordered.length === def.length && ordered.every((x, i) => x === def[i]);
-    ed.favShow = isDef ? null : ordered;
-    renderFavoritesPanel(); paintFavorites();
-  };
-  const fvReset = byId('fvReset');
-  if (fvReset) fvReset.onclick = () => { ed.favShow = null; renderFavoritesPanel(); paintFavorites(); };
-
-  /* 进入编辑态时若已指定展开某个面板（重绘后恢复），同步填充内容。 */
-  if (ed.panel === 'featured' || ed.panel === 'reviews' || ed.panel === 'favorites') toggleInlinePanel(ed.panel);
+    });
+    // 方案 3 候选墙初始加载精选候选（其余风格进入编辑态时浮层都是关的，等点开再取）。
+    if (styleNow().showcase === '3') paintCands(true);
+  }
 }
 function viewProfile() {
   const p = state.profile, u = p.user || {}, st = p.stats || {};
@@ -709,32 +1125,18 @@ function viewProfile() {
     ? profileEditShownFavorites(ed, favorites)
     : (savedShownFav.length ? savedShownFav : favorites.slice(0, PROFILE_FAV_SHOW_MAX));
   const featList = editing ? ed.featured : featured;
-  const editBtn = panel => {
-    const open = editing && ed.panel === panel;
-    return `<button type="button" class="btn small showcase-edit" data-inline-panel="${panel}" aria-expanded="${open}">${open ? '完成' : '编辑'}</button>`;
-  };
+  const editShowStyle = editing ? profileShowcaseStyle() : '';
   const featuredHtml = `<section class="profile-section showcase profile-featured-section">
-    ${showcaseHead('精选', editing ? editBtn('featured') : '')}
-    <div id="featuredBody">${featuredGridHtml(featList, editing ? '还没有精选作品，点上方「编辑」挑选' : '还没有精选作品，点「编辑个人资料」挑选')}</div>
-    ${editing ? `<div class="inline-edit" id="panelFeatured"${ed.panel === 'featured' ? '' : ' hidden'}>
-      <div class="fp-picker-head"><b>挑选精选作品</b></div>
-      <div class="hint" style="margin:0 0 7px">从书库里挑选最多 8 部，展示在「精选」展柜</div>
-      <div class="fp-selected" id="fpSelected"></div>
-      <input type="text" class="fp-search" id="fpSearch" maxlength="80" placeholder="搜索作品名 / 标签后点选（默认显示最近添加）" autocomplete="off">
-      <div class="fp-results" id="fpResults"></div>
-    </div>` : ''}
+    ${showcaseHead('精选', editing ? profileShowcaseToolsHtml('feat', ed, favorites) : '')}
+    <div id="featuredBody">${editing ? profileFeaturedBodyHtml(ed) : featuredGridHtml(featList, '还没有精选作品，点「编辑个人资料」挑选')}</div>
+    ${editing && editShowStyle === '3' ? `<div id="peWallFeat">${profileWallHtml('feat', ed, favorites, null)}</div>` : ''}
   </section>`;
   const reviewsHtml = `<section class="profile-section showcase">
-    ${showcaseHead('我的书评', editing ? editBtn('reviews') : '')}
-    <div id="reviewsBody">${reviews.length
-      ? (shownReviews.length ? reviewListHtml(shownReviews) : '<div class="empty" style="padding:26px">未选择展示的书评，点标题右侧「编辑」挑选</div>')
-      : '<div class="empty" style="padding:26px">还没有写过书评</div>'}</div>
-    ${editing ? `<div class="inline-edit" id="panelReviews"${ed.panel === 'reviews' ? '' : ' hidden'}>
-      <div class="fp-picker-head"><b>展示书评</b></div>
-      <div class="hint" style="margin:0 0 7px">挑选「我的书评」里展示的条目，最多 ${PROFILE_REVIEW_SHOW_MAX} 条；不挑选时默认展示最新 ${PROFILE_REVIEW_SHOW_MAX} 条</div>
-      <div class="pr-list" id="prList"></div>
-      <div class="pr-actions"><button type="button" class="btn small" id="prReset">恢复默认（最新 ${PROFILE_REVIEW_SHOW_MAX} 条）</button></div>
-    </div>` : ''}
+    ${showcaseHead('我的书评', editing ? profileReviewToolsHtml(ed, reviews) : '')}
+    <div id="reviewsBody">${editing ? profileReviewBodyHtml(ed, reviews) : (reviews.length
+      ? (shownReviews.length ? reviewListHtml(shownReviews) : '<div class="empty" style="padding:26px">未选择展示的书评</div>')
+      : '<div class="empty" style="padding:26px">还没有写过书评</div>')}</div>
+    ${editing ? `<div id="prOverlayHost">${profileReviewOverlayHtml(ed, reviews)}</div>` : ''}
   </section>`;
   const asideHtml = `<aside class="profile-aside">
     <div class="aside-card">
@@ -809,17 +1211,13 @@ function viewProfile() {
         ${featuredHtml}
         ${reviewsHtml}
         <section class="profile-section profile-favorites-section showcase">
-          ${showcaseHead('我的收藏', editing ? editBtn('favorites') : '')}
-          <div id="favoritesBody">${favorites.length
-            ? (shownFavorites.length ? favoriteGridHtml(shownFavorites) : '<div class="empty" style="padding:26px">未选择展示的收藏，点标题右侧「编辑」挑选</div>')
-            : '<div class="hint" style="margin:0">还没有收藏作品</div>'}</div>
-          ${editing ? `<div class="inline-edit" id="panelFavorites"${ed.panel === 'favorites' ? '' : ' hidden'}>
-            <div class="fp-picker-head"><b>展示收藏</b></div>
-            <div class="hint" style="margin:0 0 7px">挑选「我的收藏」里展示给别人的收藏，最多 ${PROFILE_FAV_SHOW_MAX} 部；不挑选时默认展示最近收藏的 ${PROFILE_FAV_SHOW_MAX} 部</div>
-            <div class="pr-list" id="fvList"></div>
-            <div class="pr-actions"><button type="button" class="btn small" id="fvReset">恢复默认（最近 ${PROFILE_FAV_SHOW_MAX} 部）</button></div>
-          </div>` : ''}
+          ${showcaseHead('我的收藏', editing ? profileShowcaseToolsHtml('fav', ed, favorites) : '')}
+          <div id="favoritesBody">${editing ? profileFavoritesBodyHtml(ed, favorites) : (favorites.length
+            ? (shownFavorites.length ? favoriteGridHtml(shownFavorites) : '<div class="empty" style="padding:26px">未选择展示的收藏</div>')
+            : '<div class="hint" style="margin:0">还没有收藏作品</div>')}</div>
+          ${editing && editShowStyle === '3' ? `<div id="peWallFav">${profileWallHtml('fav', ed, favorites, favorites)}</div>` : ''}
         </section>
+        ${editing ? `<div id="peOverlayHost">${profileShowcaseOverlayHtml(ed, favorites)}</div>` : ''}
       </div>
       </div>
       ${asideHtml}

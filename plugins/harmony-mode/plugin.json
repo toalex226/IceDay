@@ -1,9 +1,0 @@
-{
-  "id": "harmony-mode",
-  "name": "和谐模式",
-  "version": "1.0.0",
-  "description": "和谐模式开关、密码与豁免标签。",
-  "backend": "backend.js",
-  "frontend": "frontend.js",
-  "builtin": true
-}

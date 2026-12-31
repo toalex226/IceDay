@@ -99,7 +99,7 @@ function viewDetail() {
     ? Object.values(state.detailPicked).reduce((n, s) => n + s.size, 0) : 0;
   // 标题右侧的醒目收藏按键：一眼可见，点击可切换 / 选择收藏夹；失联且未收藏时禁用（后端不允许）。
   const favBtn = c.lost && !c.favorite
-    ? `<button class="detail-fav" disabled title="失联作品无法收藏"><span class="heart">♡</span><span>收藏</span></button>`
+    ? `<button class="detail-fav" disabled title="${c.inRecycle ? '回收站里的作品无法收藏，先还原到书库' : '失联作品无法收藏'}"><span class="heart">♡</span><span>收藏</span></button>`
     : `<button class="detail-fav ${c.favorite ? 'on' : ''}" data-fav="${esc(c.id)}" title="${c.favorite ? '点击取消收藏' : '点击收藏，可选择收藏夹'}"><span class="heart">${c.favorite ? '♥' : '♡'}</span><span>${c.favorite ? '已收藏' : '收藏'}</span></button>`;
   // 合集：分册横向大卡片，常驻在详情右栏顶部，点一张进入对应作品详情。
   const bundleItems = c.isBundle ? (c.bundleItems || []) : [];
@@ -122,7 +122,7 @@ function viewDetail() {
   const prog = Math.max(0, Number(c.progress) || 0);
   const progTotal = Number(c.pageCount) || 0;
   const bp = isBundle ? (c.bundleProgress || null) : null;
-  const hasProgress = isBundle ? !!bp : (!c.lost && prog > 0 && progTotal > 0);
+  const hasProgress = isBundle ? !!bp : (c.canRead && prog > 0 && progTotal > 0);
   const progPct = isBundle
     ? (bp ? Math.min(100, Math.max(1, Number(bp.percent) || 1)) : 0)
     : (hasProgress ? Math.min(100, Math.max(1, Math.round((prog + 1) / progTotal * 100))) : 0);
@@ -189,10 +189,12 @@ function viewDetail() {
     : esc(c.title)}
     ${c.altTitle ? `<div class="detail-alt-title">${esc(c.altTitle)}</div>` : ''}</div>
     <div class="detail-head-actions">${editToggle}${favBtn}${pickActions}</div></div>
-  ${c.lost ? `<div class="lost-banner">关联漫画已失联：本地文件夹已移入回收站，书评保留。可在左栏「回收站」一键还原，或彻底清空释放磁盘空间。</div>` : ''}
+  ${c.lost ? (c.inRecycle
+    ? `<div class="lost-banner recycle-banner">已移入回收站：文件夹仍在 <b>delete/</b> 里，可以直接阅读，也可以点「本地路径」在文件夹中查看；需要放回书库时点「还原到书库」。</div>`
+    : `<div class="lost-banner">关联漫画已失联：本地文件夹已移入回收站，书评保留。可在左栏「回收站」一键还原，或彻底清空释放磁盘空间。</div>`) : ''}
   ${inBundle}
   <div class="detail ${coverClass(c)}${c.isBundle ? ' has-bundle' : ''}${chapterSide ? ' has-chapters' : ''}${editing ? ' editing' : ''}${effW ? ' custom-w' : ''}${c.harmonyExempt ? ' harmony-exempt' : ''}" style="${coverStyle(c)}${widthStyle}">
-    <div class="detail-cover">${c.lost ? '<div class="detail-lost">关联漫画已失联</div>'
+    <div class="detail-cover">${c.lost && !c.canRead ? '<div class="detail-lost">关联漫画已失联</div>'
       : c.isBundle ? (() => {
         const imgs = (c.bundleCovers || []).slice(0, 5);
         const full = c.bundleFullCovers || [];
@@ -219,10 +221,14 @@ function viewDetail() {
           <button class="btn" id="bundleSelect" title="从合集里挑一部直接开始阅读，之后按编纂顺序接着读">选集播放</button>
           <button class="btn" id="bundleEdit">编辑合集</button>
           <button class="btn danger" id="bundleDissolve">解散合集</button>`
-        : c.lost ? '<button class="btn" disabled>无法阅读（已失联）</button>'
+        : c.lost && !c.canRead ? '<button class="btn" disabled>无法阅读（已失联）</button>'
+        : c.inRecycle ? `<button class="btn primary" data-read="${c.id}">${hasProgress ? `继续阅读 · 第 ${prog + 1} 页` : '开始阅读'}</button>
+          ${(c.localPath || c.path) ? `<button class="btn path-btn" id="openLocalPath" title="${esc(c.localPath || c.path)}">本地路径</button>` : ''}
+          <button class="btn" data-restore="${esc(c.id)}" title="把文件夹移回原书库，恢复书库展示">还原到书库</button>
+          <button class="btn danger" data-purge="${esc(c.id)}" title="永久删除 delete/ 里的文件夹与记录">彻底删除</button>`
         : `<button class="btn primary" data-read="${c.id}">${hasProgress ? `继续阅读 · 第 ${prog + 1} 页` : '开始阅读'}</button>
           ${c.inBundleId ? '' : '<button class="btn" id="makeBundle">制作合集</button>'}
-          ${c.path ? `<button class="btn path-btn" id="openLocalPath" title="${esc(c.path)}">本地路径</button>` : ''}
+          ${(c.localPath || c.path) ? `<button class="btn path-btn" id="openLocalPath" title="${esc(c.localPath || c.path)}">本地路径</button>` : ''}
           ${window.IceDayJmTag?.detailActionHtml ? window.IceDayJmTag.detailActionHtml(c) : ''}
           ${window.IceDayEhentaiTag?.detailActionHtml ? window.IceDayEhentaiTag.detailActionHtml(c) : ''}
           ${window.IceDayDlsiteLink?.detailActionHtml ? window.IceDayDlsiteLink.detailActionHtml(c) : ''}

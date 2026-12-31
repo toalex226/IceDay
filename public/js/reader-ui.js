@@ -104,7 +104,8 @@ async function openReader(id, page = null, opts = {}) {
     $('#reader').hidden = true;
     return go('detail', { comicId: c.bundleInfo.id });
   }
-  if (c.lost || !c.pageUrls?.length) { toast('关联漫画已失联，无法阅读'); return false; }
+  // 可读性统一看后端 canRead：回收站里文件夹仍在的条目也能读，真失联才拦。
+  if (!c.canRead || !c.pageUrls?.length) { toast(c.lost && !c.inRecycle ? '关联漫画已失联，无法阅读' : '作品文件夹里没有可读图片'); return false; }
   // 单独从合集的某一分册进入阅读：自动补上该合集的顺序播放上下文，
   // 读到末页会像「顺序播放」一样接下一部（退出阅读器即结束）。
   if (!seqMode && c.bundleInfo?.id) {
@@ -396,17 +397,8 @@ function closeReader() {
     state.recLast = recInfo;
     showRecDetail(recJust.comicId);
   }
-  // 从比对预览进来的，退出阅读器后自动回到原来的比对弹窗并恢复预览，方便继续判断这两份。
-  const dupJust = !!dupReturnId;
-  if (dupReturnId) {
-    const back = dupReturnId; dupReturnId = null;
-    const pv = dupReturnPreview; dupReturnPreview = null;
-    showDupCompare(back).then(() => {
-      if (!pv || !pv.shown) return;
-      const btn = [...document.querySelectorAll('#overlay [data-pv]')].find(b => b.dataset.pv === pv.targetId);
-      if (btn) dupPreview(pv.targetId, btn, back, pv.shown);
-    }).catch(() => {});
-  }
+  // 从比对预览进来的，退出阅读器后自动回到原来的比对弹窗并恢复预览（由重复检视库插件钩子提供）。
+  const dupJust = !!(window.IceDayDuplicates && window.IceDayDuplicates.resumeReaderReturn && window.IceDayDuplicates.resumeReaderReturn());
   seqMode = null; // 退出阅读器即结束顺序播放
   hideSeqTip();
   // 从详情进入的阅读：等进度落盘后静默刷新底层详情，进度/时间立刻可见。
@@ -468,7 +460,7 @@ function openBundleEpisodePicker(bundle) {
   const items = (bundle?.bundleItems || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   if (!items.length) return toast('合集里还没有作品');
   const rows = items.map((m, i) => {
-    const lost = !!m.lost;
+    const lost = !m.canRead;
     const prog = Math.max(0, Number(m.progress) || 0);
     const pages = Number(m.pages) || 0;
     const read = pages && prog >= pages - 1 ? '已读完' : prog > 0 ? `读到第 ${prog + 1} 页` : '未读';
@@ -545,11 +537,13 @@ function openReaderCtxMenu(pageIndex, x, y) {
   const m = document.createElement('div');
   m.className = 'reader-ctx-menu';
   const bundleId = reader.comic.bundleInfo?.id || '';
+  // 回收站里的作品只读：不提供要写回作品/设置项的「设为封面/背景」，只留定位与书签。
+  const readonly = !!reader.comic.inRecycle;
   m.innerHTML = `<div class="reader-ctx-head">第 ${pageIndex + 1} 页 / 共 ${n} 页</div>
-    <button type="button" data-rctx="bg-content">设为内容页背景</button>
+    ${readonly ? '' : `<button type="button" data-rctx="bg-content">设为内容页背景</button>
     <button type="button" data-rctx="bg-nav">设为导航栏背景</button>
     <button type="button" data-rctx="cover">设为作品封面</button>
-    ${bundleId ? '<button type="button" data-rctx="bundle-cover">设为合集封面</button>' : ''}
+    ${bundleId ? '<button type="button" data-rctx="bundle-cover">设为合集封面</button>' : ''}`}
     <div class="reader-ctx-sep"></div>
     <button type="button" data-rctx="reveal">打开该页本地路径</button>
     <button type="button" data-rctx="bookmark">收藏书签</button>`;
@@ -671,7 +665,7 @@ async function readerGuidePageBg(area, pageIndex) {
   };
   closeReaderCtxMenu();
   // 从比对预览 / 推荐阅读进入的阅读器退出后会弹回原弹窗；这里要去背景设置，顺手清掉返回标记。
-  dupReturnId = null; dupReturnPreview = null;
+  window.IceDayDuplicates?.clearReaderReturn?.();
   closeReader();
   const ok = await gotoSettingsCard('setAppBg', 'personal');
   if (!ok) return toast('没能打开背景设置，请从「设置 → 个性化设置 → 软件背景」手动设置');

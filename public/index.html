@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>IceDay</title>
-<link rel="stylesheet" href="/styles.css?v=202612311530">
+<link rel="stylesheet" href="/styles.css?v=202612311830">
 </head>
 <body>
 <!-- 阅读器高清化滤镜：unsharp mask 锐化 + 轻微提对比，开关由工具栏「高清」按钮控制。 -->
@@ -22,7 +22,7 @@
     <div class="brand">IceDay</div>
     <nav class="nav-main" id="navMain"></nav>
     <div class="side-section" id="tagSection">
-      <div class="side-head"><span class="side-head-title"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.3.9-4.5 4.4 1 6.1L12 17l-5.5 3 1-6.1L3 9.5l6.3-.9z"/></svg>我的标签</span><button class="mini-add" id="addTagBtn" title="添加标签">+</button></div>
+      <div class="side-head"><span class="side-head-title"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.3.9-4.5 4.4 1 6.1L12 17l-5.5 3 1-6.1L3 9.5l6.3-.9z"/></svg>我的标签</span><button class="mini-add" id="addTagBtn" title="添加标签" aria-label="添加标签"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
       <div class="tag-list" id="tagList"></div>
     </div>
     <div class="side-bottom">
@@ -107,36 +107,38 @@
 <!-- 前端按职责拆分为多个经典脚本：不需要构建步骤，按顺序加载并共享全局作用域。
      模块说明见各文件头注释与 ARCHITECTURE.md；顺序有依赖，调整时务必保持依赖在前。 -->
 <script src="/js/core.js?v=202612311530"></script>
-<script src="/js/plugins.js?v=202612161800"></script>
-<script src="/js/routing.js?v=202612311345"></script>
+<script src="/js/plugins.js?v=202612311940"></script>
+<script src="/js/routing.js?v=202612311940"></script>
 <script src="/js/appearance.js?v=202612251502"></script>
-<script src="/js/render.js?v=202612311530"></script>
-<script src="/js/views-home.js?v=202612291345"></script>
-<script src="/js/duplicates.js?v=202612231500"></script>
-<script src="/js/profile.js?v=202612231505"></script>
-<script src="/js/detail.js?v=202612311530"></script>
+<script src="/js/render.js?v=202612311940"></script>
+<script src="/js/views-home.js?v=202612311940"></script>
+<script src="/js/bookmarks.js?v=202612312015"></script>
+<script src="/js/profile.js?v=202612311800"></script>
+<script src="/js/detail.js?v=202612311745"></script>
 <script src="/js/recommend.js?v=202612311500"></script>
 <script src="/js/detail-edit.js?v=202612251532"></script>
 <script src="/js/carousels.js?v=202612161800"></script>
 <script src="/js/modals.js?v=202612221605"></script>
-<script src="/js/library-actions.js?v=202612291345"></script>
-<script src="/js/selection.js?v=202612221705"></script>
+<script src="/js/library-actions.js?v=202612311745"></script>
+<script src="/js/actions-import.js?v=202612311910"></script>
+<script src="/js/actions-bundle.js?v=202612311900"></script>
+<script src="/js/selection.js?v=202612312015"></script>
 <script src="/js/plugin-disclaimer.js?v=202612231626"></script>
-<script src="/js/drag.js?v=202612251526"></script>
-<script src="/js/nav.js?v=202612161800"></script>
-<script src="/js/backgrounds.js?v=202612241530"></script>
-<script src="/js/about.js?v=202612291440"></script>
-<script src="/js/year-report.js?v=202612291440"></script>
-<script src="/js/settings.js?v=202612261152"></script>
+<script src="/js/drag.js?v=202612311755"></script>
+<script src="/js/nav.js?v=202612311940"></script>
+<script src="/js/backgrounds.js?v=202612311900"></script>
+<script src="/js/about.js?v=202612311940"></script>
+<script src="/js/year-report.js?v=202612311930"></script>
+<script src="/js/settings.js?v=202612311940"></script>
 <script src="/js/reader.js?v=202612291440"></script>
-<script src="/js/reader-crop.js?v=202612161800"></script>
-<script src="/js/reader-ui.js?v=202612311200"></script>
-<script src="/js/package.js?v=202612211500"></script>
-<script src="/js/ui-events.js?v=202612311530"></script>
+<script src="/js/reader-crop.js?v=202612311650"></script>
+<script src="/js/reader-ui.js?v=202612312015"></script>
+<script src="/js/package.js?v=202612311910"></script>
+<script src="/js/ui-events.js?v=202612311940"></script>
 <script src="/js/fetch-tools.js?v=202612261112"></script>
-<script src="/js/settings-events.js?v=202612241530"></script>
-<script src="/js/search.js?v=202612311345"></script>
+<script src="/js/settings-events.js?v=202612311900"></script>
+<script src="/js/search.js?v=202612311810"></script>
 <script src="/js/keyboard.js?v=202612221520"></script>
-<script src="/app.js?v=202612161800"></script>
+<script src="/app.js?v=202612311940"></script>
 </body>
 </html>

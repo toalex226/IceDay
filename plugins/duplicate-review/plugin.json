@@ -1,0 +1,9 @@
+{
+  "id": "duplicate-review",
+  "name": "重复检视库",
+  "version": "1.0.0",
+  "description": "重复作品检测与检视库：从书库检出重复文件夹、并排比对、编辑信息、移回原书库、替换正主或删除。",
+  "backend": "backend.js",
+  "frontend": "frontend.js",
+  "builtin": true
+}

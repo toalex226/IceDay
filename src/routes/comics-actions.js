@@ -4,28 +4,16 @@
  */
 'use strict';
 
-const {
-  bookmarksPayload,
-  bundleCoverSources,
-  bundleMembers,
-  bundleReadingProgress,
-  fileUrl,
-  fs,
-  idFrom,
-  isAllowed,
-  isImage,
-  listRecycle,
-  nowISO,
-  publicComic,
-  purgeIds,
-  recommend,
-  recycleIds,
-  restoreIds,
-  sendJson,
-  splitBilingualTitle,
-  store,
-  visibleComics
-} = require('../api-shared');
+const { bookmarksPayload, bundleCoverSources, publicComic } = require('../services/read-models');
+const { bundleMembers, bundleReadingProgress, visibleComics } = require('../services/bundles-service');
+const { fileUrl } = require('../services/file-url');
+const fs = require('fs');
+const { idFrom, isImage, nowISO, sendJson, splitBilingualTitle } = require('../util');
+const { isAllowed } = require('../media-roots');
+const { listRecycle, purgeIds, recycleIds, restoreIds } = require('../recycle');
+const { recommend } = require('../recommend');
+const store = require('../store');
+const { canRead } = require('../recycle-path');
 
 module.exports = async function handleComicsActions(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -155,7 +143,7 @@ module.exports = async function handleComicsActions(req, res, u, body, rawBgUplo
     const comicId = String(body.comicId || ''), page = Number(body.page);
     const c = store.comic(comicId);
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
-    if (c.lost) return sendJson(res, 400, { error: '失联作品无法添加书签' });
+    if (!canRead(c)) return sendJson(res, 400, { error: '失联作品无法添加书签' });
     if (!Number.isInteger(page) || page < 0 || page >= c.pageCount) return sendJson(res, 400, { error: '页码超出范围' });
     let b = store.bookmarks.find(x => x.comicId === comicId && x.page === page);
     if (b) { b.reason = reason; b.updatedAt = nowISO(); }

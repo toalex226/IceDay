@@ -56,7 +56,7 @@ async function runPackaging(type) {
   const label = type === 'user' ? '用户数据' : '作品数据';
   try {
     const r = await withBusy(api('/api/package', { method: 'POST', body: { type } }), '正在打包' + label + '…', true);
-    toast(`打包完成：${r.name}（${fmtBytes(r.size)}，在 exports 文件夹）`);
+    toast(`打包完成：${r.name}（${fmtBytes(r.size)}${r.encrypted ? '，已加密' : ''}，在 exports 文件夹）`);
     refreshExportsCard();
   } catch (e) {
     toast('打包失败：' + e.message);
@@ -68,7 +68,7 @@ function openPackageMenu() {
   modal('打包数据', `<div class="pkg-options">
     <button type="button" class="pkg-option" id="pkgWorks">
       <b>作品数据</b>
-      <span>分享作品标签、合集等元数据。</span>
+      <span>分享作品标签、合集等元数据；导出文件已加密并带防篡改校验。</span>
     </button>
     <button type="button" class="pkg-option" id="pkgUser">
       <b>用户数据</b>

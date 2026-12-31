@@ -28,6 +28,7 @@ function viewHome() {
     section('随机推荐', h.random, '<button class="more home-reroll" id="reroll">换一批 ↻</button>', '', 'homeRandomGrid') +
     section('最近添加', h.newlyAdded, '', homeRecentFoot(h), 'homeRecentGrid');
 }
+
 /** 「查看更多」只把新增的两行追加到网格末尾，不整页重绘：
  *  已解码的封面、滚动位置和 content-visibility 的渲染状态都保留，首页越展开越不会重新卡一次。 */
 async function appendHomeRecent() {
@@ -122,7 +123,8 @@ async function rerollHomeRandom() {
 }
 function isFailedFolder() {
   // 失败库是左栏的虚拟分类，不是磁盘上的书库；作品文件仍在原书库。
-  return state.view === 'failed';
+  // 只有抓取插件（JM / Ehentai）任一加载时才存在；都未加载时不算失败库视图。
+  return state.view === 'failed' && (typeof window.IceDay?.plugins?.loaded !== 'function' || window.IceDay.plugins.loaded());
 }
 /** 阅读历史按页保留：与后端同规则，1–3 页、每页固定 64 本，空值/非法值回 3 页。 */
 function clampHistoryPages(v) {
@@ -137,7 +139,7 @@ function historyPagesCap() {
   return Number.isFinite(n) ? Math.max(1, Math.min(3, Math.ceil(n / HISTORY_PAGE_SIZE))) : 3;
 }
 function viewGrid() {
-  const dup = isDupFolder(), failed = isFailedFolder(), history = state.view === 'history';
+  const dup = !!window.IceDayDuplicates?.isOpen?.(), failed = isFailedFolder(), history = state.view === 'history';
   const titles = { library: '本地库', favorites: '收藏夹', search: '搜索结果', tag: '搜索结果', settings: '设置', failed: '抓取失败库', history: '阅读历史',
     folder: state.boot?.folders?.find(f => f.path === state.folderPath)?.name || pathName(state.folderPath),
     collection: state.boot?.collections?.find(c => c.id === state.collectionId)?.name || '收藏夹' };
@@ -151,10 +153,10 @@ function viewGrid() {
   sub.push(state.total + ' 部作品');
   // 搜索会把「抓取失败库」里的作品也算进来（否则搜编号会得到空结果）。这里说明有几部是失败件。
   const inSearch = !!state.q && !failed && !dup;
-  if (inSearch && state.failedCount > 0) sub.push(`含 ${state.failedCount} 部抓取失败`);
+  if (inSearch && state.failedCount > 0 && (typeof window.IceDay?.plugins?.loaded !== 'function' || window.IceDay.plugins.loaded())) sub.push(`含 ${state.failedCount} 部抓取失败`);
   if (pagedView()) sub.push(`每页最多 ${pageCapacity()} 本（${pageCols()} 列 × ${pageRows()} 行）`);
   const body = state.comics.length
-    ? `${gridOpen()}${state.comics.map(c => history ? historyCard(c) : failed ? failedCard(c) : dup ? dupCard(c) : card(c)).join('')}</div>`
+    ? `${gridOpen()}${state.comics.map(c => history ? historyCard(c) : failed ? failedCard(c) : dup ? (window.IceDayDuplicates?.card?.(c) || card(c)) : card(c)).join('')}</div>`
     : `<div class="empty"><span class="big">◫</span>${failed ? '失败库是空的' : history ? '还没有阅读记录' : dup ? '检视库是空的<br>点击右上角「检测重复」扫描书库，把重复文件夹移进来比对' : '没有找到作品<br>' + (state.view === 'library' ? '试试添加书库，或换个搜索词' : '换个条件试试')}${state.backStack.length ? '<div class="empty-back"><button class="btn small" data-back title="快捷键 Alt + ←">‹ 返回上一页</button></div>' : ''}</div>`;
   const tip = history
     ? `<div class="hint" style="margin:0 0 10px">最近阅读，按时间倒序，保留 <b>${historyPagesCap()} 页（${historyPagesCap() * HISTORY_PAGE_SIZE} 本）</b>。</div>`
@@ -164,7 +166,7 @@ function viewGrid() {
       ? '<div class="hint" style="margin:0 0 10px">从书库移出的重复文件夹，正主仍在原书库；点右上角「检测重复」可继续扫描书库（同一合集里禁漫号不同的分册不算重复）。</div>'
       : (state.view === 'favorites' || state.view === 'collection') && (state.boot?.collections || []).length > 1
         ? '<div class="hint" style="margin:0 0 10px">长按拖动可移到左侧收藏夹。</div>'
-        : (inSearch && state.failedCount > 0)
+        : (inSearch && state.failedCount > 0 && (typeof window.IceDay?.plugins?.loaded !== 'function' || window.IceDay.plugins.loaded()))
           ? '<div class="hint" style="margin:0 0 10px">含抓取失败作品，文件仍在原书库。</div>' : '';
   const actions = failed
     ? '<span class="spacer"></span><button class="btn small" id="failedRetryAll" title="只重抓失败库里的这一批作品，不会抓全库；建议先在设置里换好站点地址">重抓失败作品</button><button class="btn small" id="failedListBtn">打开失败名单</button>'
@@ -182,7 +184,7 @@ function failedCard(c) {
     ? `<span class="select-dot ${state.selected.has(c.id) ? 'on' : ''}"></span>`
     : `<button class="card-detail" data-detail="${c.id}">详情</button>
       <button class="card-del" data-failedrestore="${c.id}" title="移出失败栏">↩</button>`;
-  return `<div class="card dup-card failed-card ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''}" ${sel ? `data-sel="${c.id}"` : ''}>
+  return `<div class="card dup-card failed-card ${sel ? 'selectable' : ''} ${sel && state.selected.has(c.id) ? 'selected' : ''}" data-drag-card="${esc(c.id)}" ${sel ? `data-sel="${c.id}"` : ''}>
     <div class="card-cover">${cover}${controls}</div>
     <div class="card-title" title="${esc(c.title)}">${esc(c.title)}</div>
     <div class="card-sub" title="${esc(reason)}">${esc(reason || '抓取失败')}</div>
@@ -214,15 +216,52 @@ function viewForward(items) {
   }).join('');
   return head + `<div class="forward-list">${cards}</div>`;
 }
-/** 阅读历史卡片：显示上次阅读时间与读到的页码。 */
+/** 本地时间标记：lastRead 等时间戳是 ISO UTC 串，按本地时区显示「年-月-日 时:分」（24 小时制）。
+ *  不能直接 slice 原串，否则会显示 UTC 时间（下午读显示成上午）。 */
+function readTimeLabel(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 16).replace('T', ' ');
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+/** 阅读历史卡片：显示上次阅读时间（本地时区）与读到的页码。 */
 function historyCard(c) {
   const cover = c.coverUrl ? `<img loading="lazy" src="${c.coverUrl}" alt="">` : '<div class="ph">无封面</div>';
-  const when = c.lastRead ? String(c.lastRead).slice(0, 16).replace('T', ' ') : '';
+  const when = readTimeLabel(c.lastRead);
   const page = Math.max(0, Number(c.progress) || 0) + 1;
-  return `<div class="card dup-card history-card">
+  return `<div class="card dup-card history-card" data-drag-card="${esc(c.id)}">
     <div class="card-cover">${cover}
       <button class="card-detail" data-detail="${c.id}">详情</button></div>
     <div class="card-title" title="${esc(c.title)}">${esc(c.title)}</div>
     <div class="card-sub" title="${esc(when)}">${esc(when || '读过')} · 读到第 ${page} 页</div>
   </div>`;
+}
+
+function viewRecycle() {
+  const r = state.recycle, cap = pageCapacity();
+  const items = r.items.slice((state.page - 1) * cap, state.page * cap);
+  const rows = items.map(it => {
+    const meta = [
+      it.code ? '禁漫号 ' + it.code : '',
+      it.recycledAt ? '移入 ' + it.recycledAt.slice(0, 10) : '',
+      it.orphan ? 'delete/ 中的文件夹（无作品记录）'
+        : [it.pageCount + ' 页', it.reviews ? it.reviews + ' 条书评' : ''].filter(Boolean).join(' · '),
+      it.originalPath ? '原位置 ' + it.originalPath : ''
+    ].filter(Boolean).join(' · ');
+    return `<div class="recycle-row">
+      <div class="pinfo"><div class="ptitle">${esc(it.title)}${it.orphan ? ' <span class="rbadge">无记录</span>' : ''}</div>
+        <div class="pmeta">${esc(meta)}</div>
+        ${it.folderExists ? '' : '<div class="rwarn">回收站里的文件夹已不存在，仍可移除记录</div>'}</div>
+      ${it.orphan ? '' : `<button class="btn small" data-detail="${esc(it.id)}">详情</button>`}
+      <button class="btn small" data-restore="${esc(it.id)}" ${it.orphan ? 'disabled' : ''}>还原</button>
+      <button class="btn small danger" data-purge="${esc(it.id)}">彻底删除</button></div>`;
+  }).join('');
+  const body = items.length ? `<div class="recycle-list">${rows}</div>`
+    : '<div class="empty"><span class="big">◫</span>回收站是空的<br>删除作品时，本地文件夹会移到这里</div>';
+  return `<div class="page-head"><h1>回收站</h1><span class="sub">${r.count} 个条目 · 文件夹位于 delete/ · 每页最多 ${cap} 条</span></div>
+    <div class="recycle-bar"><span>移入回收站的作品仍保留书名与书评；「还原」放回原书库，「彻底删除」或「清空回收站」会真正删掉文件夹和记录，释放磁盘空间。</span>
+      <span class="spacer"></span>
+      <button class="btn small" id="restoreAll" ${r.items.some(x => !x.orphan) ? '' : 'disabled'}>全部还原</button>
+      <button class="btn small danger-solid" id="emptyRecycle" ${r.count ? '' : 'disabled'}>清空回收站</button></div>${body}${pager()}`;
 }

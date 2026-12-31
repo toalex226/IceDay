@@ -9,11 +9,138 @@
  * 点击搜索框弹出下拉时只展示最近 10 条；删掉其中一条后，后备池里更早的记录自动递补进前 10。
  * 数据走 /api/settings 全量透传存后端，重启仍在；纯标签点击（tag 视图）不算搜索词。 */
 const SEARCH_HISTORY_MAX_SHOW = 10;
+/* ---------------- 标签推荐（在搜索框里输入标签时） ----------------
+ * 搜索语法见 src/search-query.js：`/标签` 是标签条件、`+/标签` 是交集标签、`-/标签` 是排除标签。
+ * 当光标所在条件段正在输入标签（段内含 `/`，或刚打出 `+` 尚未补 `/`）时，下拉从「搜索历史」切换为
+ * 「标签推荐」：优先常看标签（GET /api/tags/recommend 按阅读日志的标签阅读时长），其余按书库作品数；
+ * 已输入片段时在全部标签里按归一写法匹配。点选只把完整标签填进当前条件段（刚打出 + 时自动补 /），
+ * 不立即搜索、不写历史，方便继续用 + / - 拼多个条件，按 Enter 才提交搜索。
+ * 普通输入与字段搜索仍显示原来的搜索历史，行为不变。 */
+const SEARCH_TAG_LIMIT = 10;
+let searchTagPool = null;       // 本次页面加载缓存的推荐池：[{ name, count, readSeconds }]
+let searchTagLoading = null;    // 进行中的请求（并发去重）
+let searchDropKind = 'history'; // 当前下拉内容：history 搜索历史 / tags 标签推荐
+/** 推荐候选的归一写法：NFKC 全半角 + 小写 + 去标点符号与空白，只用于片段包含匹配，不写回任何数据。 */
+function searchTagNorm(v) {
+  return String(v ?? '').normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}]/gu, '').replace(/\s+/g, '');
+}
+/** 光标是否处于「输入标签」状态：返回待替换片段范围与已输入片段，否则 null。
+ *  「综合」搜索才支持标签语法，具体字段模式（state.searchField）不启用。 */
+function searchTagContext() {
+  const input = $('#searchInput');
+  if (!input || state.searchField) return null;
+  const raw = String(input.value || '');
+  const caret = Number.isInteger(input.selectionStart) ? Math.max(0, Math.min(raw.length, input.selectionStart)) : raw.length;
+  const before = raw.slice(0, caret);
+  let opAt = -1;
+  for (let i = before.length - 1; i >= 0; i--) {
+    const ch = before[i];
+    if (ch === '+' || ch === '-') { opAt = i; break; }
+  }
+  const segStart = opAt + 1;
+  const seg = before.slice(segStart);
+  const slash = seg.lastIndexOf('/');
+  let start;
+  if (slash >= 0) start = segStart + slash + 1;
+  else if (opAt >= 0 && before[opAt] === '+') start = segStart; // 刚打出 + 还没补 /：按标签输入处理，点选补成 +/标签
+  else return null; // 普通文本或 -文本（排除标题文本）仍走搜索历史
+  let end = caret;
+  while (end < raw.length && !'+-/'.includes(raw[end])) end++;
+  return { start, end, token: raw.slice(start, caret).replace(/^[\s\u3000]+/, '') };
+}
+/** 拉取并缓存推荐池；失败时退回 bootstrap 里的常用标签，避免下拉一直空白。 */
+function ensureSearchTagPool() {
+  if (Array.isArray(searchTagPool)) return Promise.resolve(searchTagPool);
+  if (searchTagLoading) return searchTagLoading;
+  searchTagLoading = api('/api/tags/recommend').then(r => {
+    searchTagPool = (Array.isArray(r && r.items) ? r.items : []).filter(x => x && x.name);
+    return searchTagPool;
+  }).catch(() => {
+    searchTagPool = (state.boot?.facets?.tags || []).slice(0, 20)
+      .map(t => ({ name: t.name, count: Number(t.count) || 0, readSeconds: 0 }));
+    return searchTagPool;
+  }).finally(() => { searchTagLoading = null; });
+  return searchTagLoading;
+}
+/** 按当前片段生成推荐列表：空片段直接用推荐池（常看在前）；有片段时在全部库内标签里按归一名匹配，常看优先、作品数其次。 */
+function searchTagCandidates(token) {
+  const rec = Array.isArray(searchTagPool) ? searchTagPool : [];
+  const q = searchTagNorm(token);
+  if (!q) return rec.slice(0, SEARCH_TAG_LIMIT);
+  const readSec = new Map(rec.map(it => [searchTagNorm(it.name), Number(it.readSeconds) || 0]));
+  const seen = new Set(), out = [];
+  for (const t of (state.boot?.facets?.tags || [])) {
+    const name = String((t && t.name) || '');
+    const k = searchTagNorm(name);
+    if (!k || seen.has(k) || !k.includes(q)) continue;
+    seen.add(k);
+    out.push({ name, count: Number(t.count) || 0, readSeconds: readSec.get(k) || 0 });
+  }
+  for (const it of rec) { // 兜底：bootstrap 里没有该标签时仍用推荐池匹配
+    const k = searchTagNorm(it.name);
+    if (!k || seen.has(k) || !k.includes(q)) continue;
+    seen.add(k); out.push(it);
+  }
+  out.sort((a, b) => (Number(b.readSeconds) - Number(a.readSeconds)) || ((Number(b.count) || 0) - (Number(a.count) || 0))
+    || String(a.name).localeCompare(String(b.name), 'zh'));
+  return out.slice(0, SEARCH_TAG_LIMIT);
+}
+function renderSearchTagDrop() {
+  const box = $('#searchHistory'); if (!box) return;
+  searchDropKind = 'tags';
+  const ctx = searchTagContext();
+  if (!ctx) return renderSearchHistory();
+  const head = '<div class="sh-head"><span>标签推荐</span><span class="sh-head-hint">打出 + 或 / 加条件</span></div>';
+  if (!Array.isArray(searchTagPool)) {
+    box.innerHTML = head + '<div class="sh-empty">正在读取推荐标签…</div>';
+    box.hidden = false;
+    return;
+  }
+  const list = searchTagCandidates(ctx.token);
+  if (!list.length) {
+    const hint = ctx.token ? `没有匹配「${esc(ctx.token)}」的标签` : '书库里还没有可推荐的标签';
+    box.innerHTML = head + `<div class="sh-empty">${hint}</div>`;
+    box.hidden = false;
+    return;
+  }
+  box.innerHTML = head + list.map(it => {
+    const hot = Number(it.readSeconds) > 0;
+    const meta = hot ? `常看 · ${Math.max(1, Math.round(Number(it.readSeconds) / 60))} 分钟` : `${Number(it.count) || 0} 部`;
+    return `<button type="button" class="sh-item sh-tag-item" data-shtag="${esc(it.name)}" title="${esc(it.name)}">`
+      + `<span class="sh-tag-name">${esc(it.name)}</span><span class="sh-tag-meta${hot ? ' hot' : ''}">${esc(meta)}</span></button>`;
+  }).join('');
+  box.hidden = false;
+}
+/** 显示标签推荐：首次先占位再拉取推荐池；回来时仍处于标签输入态且下拉未被收起才重绘，避免过期响应盖掉历史面板。 */
+function showSearchTagDrop() {
+  const box = $('#searchHistory'); if (!box) return;
+  if (Array.isArray(searchTagPool)) { renderSearchTagDrop(); return; }
+  renderSearchTagDrop();
+  ensureSearchTagPool().then(() => {
+    if (box.hidden || searchDropKind !== 'tags' || !searchTagContext()) return;
+    renderSearchTagDrop();
+  });
+}
+/** 点选推荐标签：把当前标签片段替换为完整标签（片段前还没有 `/` 时补一个），隐藏下拉并保持输入焦点，不搜索、不写历史。 */
+function insertSearchTag(name) {
+  const input = $('#searchInput'); if (!input) return;
+  const ctx = searchTagContext();
+  const tag = String(name || '').trim();
+  if (!ctx || !tag) return;
+  const raw = String(input.value || '');
+  const needSlash = raw[ctx.start - 1] !== '/';
+  input.value = raw.slice(0, ctx.start) + (needSlash ? '/' : '') + tag + raw.slice(ctx.end);
+  const caret = ctx.start + (needSlash ? 1 : 0) + tag.length;
+  hideSearchHistory();
+  input.focus();
+  try { input.setSelectionRange(caret, caret); } catch (_) {}
+}
 function searchHistoryList() {
   const arr = state.boot?.settings?.searchHistory;
   return Array.isArray(arr) ? arr.filter(x => typeof x === 'string' && x.trim()) : [];
 }
 function renderSearchHistory() {
+  searchDropKind = 'history';
   const box = $('#searchHistory');
   if (!box) return;
   const all = searchHistoryList();
@@ -24,7 +151,11 @@ function renderSearchHistory() {
     : `<div class="sh-empty">暂无搜索历史</div>`;
   box.hidden = false;
 }
-function showSearchHistory() { closeSearchFieldMenu(); renderSearchHistory(); }
+function showSearchHistory() {
+  closeSearchFieldMenu();
+  if (searchTagContext()) { showSearchTagDrop(); return; }
+  renderSearchHistory();
+}
 function hideSearchHistory() { const b = $('#searchHistory'); if (b) b.hidden = true; }
 /** 记录一次搜索词：去重后置顶，异步持久化；更新内存中的 boot.settings 供面板即时读取。 */
 async function pushSearchHistory(q) {
@@ -86,6 +217,20 @@ function closeSearchFieldMenu() {
 }
 $('#searchInput').addEventListener('focus', showSearchHistory);
 $('#searchInput').addEventListener('click', showSearchHistory); // 已聚焦时再点也要弹出
+// 输入时重判：进入标签输入态 → 推荐标签；退回普通输入 → 还原搜索历史（下拉未展开时不主动弹出，保持原行为）。
+// 输入法组词期间不重判，避免拼音串被当成标签片段显示「没有匹配」。
+$('#searchInput').addEventListener('input', () => {
+  if (searchComposing) return;
+  if (searchTagContext()) { showSearchTagDrop(); return; }
+  const box = $('#searchHistory');
+  if (box && !box.hidden) renderSearchHistory();
+});
+// 方向键/Home/End 移动光标后重判（可能从标签片段移回普通文本，或反之）。
+$('#searchInput').addEventListener('keyup', e => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const box = $('#searchHistory');
+  if (box && !box.hidden) showSearchHistory();
+});
 // 点面板外部收起；内部（历史项/清空/删除/字段菜单）交给下面的点击委托处理
 document.addEventListener('mousedown', e => {
   if (!e.target.closest?.('.search-wrap')) hideSearchHistory();
@@ -96,6 +241,12 @@ document.addEventListener('click', e => {
   const del = e.target.closest?.('[data-shdel]');
   if (del) { e.stopPropagation(); e.preventDefault(); removeSearchHistory(del.dataset.shdel); return; }
   if (e.target.closest?.('[data-shclear]')) { e.stopPropagation(); e.preventDefault(); clearSearchHistory(); return; }
+  const tagOpt = e.target.closest?.('[data-shtag]');
+  if (tagOpt) {
+    e.stopPropagation(); e.preventDefault();
+    insertSearchTag(tagOpt.dataset.shtag);
+    return;
+  }
   const opt = e.target.closest?.('#searchFieldMenu [data-searchfield]');
   if (opt) {
     e.stopPropagation(); e.preventDefault();
@@ -179,7 +330,11 @@ searchInput.addEventListener('keydown', e => {
   submitSearch();
 });
 searchInput.addEventListener('compositionstart', () => { searchComposing = true; });
-searchInput.addEventListener('compositionend', () => { searchComposing = false; });
+searchInput.addEventListener('compositionend', () => {
+  searchComposing = false;
+  const box = $('#searchHistory');
+  if (box && !box.hidden) showSearchHistory(); // 组词上屏后再按最终文本重判下拉
+});
 // 放大镜图标点击 = 按 Enter 确认搜索（同一 submitSearch 入口，不改图样，仅赋能）。
 // 命中层 .search-go 透明覆盖图标；先回焦输入框再提交：提交后焦点留在输入框可继续编辑，
 // focus 触发的历史面板由 submitSearch 统一收起。

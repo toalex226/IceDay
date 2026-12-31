@@ -204,4 +204,50 @@ function clearCache() {
   return removed;
 }
 
-module.exports = { QUALITY_MODES, modeOf, imageSize, readerPageVariant, cacheStats, clearCache, CACHE_DIR };
+/** 缓存是否不再对应当前源文件：meta 缺失/损坏，或源文件被删除、大小或修改时间变化。
+ *  与 fresh() 共用同一份 meta 字段口径；这里不限制档位（换档产生的其它档位缓存不算垃圾）。 */
+function keyStale(key) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, key + '.meta'), 'utf8'));
+    if (!m || !m.src) return true;
+    const st = fs.statSync(m.src);
+    return st.size !== m.size || Math.round(st.mtimeMs) !== Math.round(m.mtimeMs);
+  } catch (_) { return true; }
+}
+function staleKeys() {
+  let names = [];
+  try { names = fs.readdirSync(CACHE_DIR); } catch (_) { return []; }
+  const keys = new Set();
+  for (const n of names) {
+    if (n.endsWith('.jpg')) keys.add(n.slice(0, -4));
+    else if (n.endsWith('.meta')) keys.add(n.slice(0, -5));
+  }
+  return [...keys].filter(keyStale);
+}
+/** 失效页面缓存统计：源文件已删除/改名的页按 jpg 张数计，bytes 含 jpg 与对应 meta。 */
+function staleStats() {
+  let count = 0, bytes = 0;
+  for (const key of staleKeys()) {
+    const jpg = path.join(CACHE_DIR, key + '.jpg');
+    const meta = path.join(CACHE_DIR, key + '.meta');
+    try { if (fs.existsSync(jpg)) { count++; bytes += fs.statSync(jpg).size; } } catch (_) {}
+    try { bytes += fs.statSync(meta).size; } catch (_) {}
+  }
+  return { count, bytes };
+}
+
+/** 清理失效页面缓存（jpg + meta），返回删掉的文件数。 */
+function clearStale() {
+  let removed = 0;
+  for (const key of staleKeys()) {
+    for (const suffix of ['.jpg', '.meta']) {
+      try {
+        const fp = path.join(CACHE_DIR, key + suffix);
+        if (fs.existsSync(fp)) { fs.unlinkSync(fp); removed++; }
+      } catch (_) {}
+    }
+  }
+  return removed;
+}
+
+module.exports = { QUALITY_MODES, modeOf, imageSize, readerPageVariant, cacheStats, clearCache, staleStats, clearStale, CACHE_DIR };

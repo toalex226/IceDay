@@ -9,10 +9,12 @@ let cardDrag = null;
 function startCardDrag(d) {
   d.active = true;
   suppressClick = true;
-  const c = knownComic(d.id);
+  const c = d.kind === 'bookmark' ? d.bmComic : knownComic(d.id);
   const ghost = document.createElement('div');
   ghost.className = 'drag-ghost';
-  ghost.innerHTML = `${ic.fav}<span>${esc(c?.title || '')}</span><em>${cardDragHint(d.id, '')}</em>`;
+  ghost.innerHTML = `${ic.fav}<span>${esc(c?.title || '')}</span><em>${d.kind === 'bookmark'
+    ? (d.bmComic?.inBundleId ? '该作品在合集里，不能单独收藏' : '拖到左侧收藏夹收藏')
+    : d.noMerge ? '拖到左侧收藏夹收藏' : cardDragHint(d.id, '')}</em>`;
   document.body.appendChild(ghost);
   d.ghost = ghost;
   document.body.classList.add('card-dragging');
@@ -51,8 +53,10 @@ async function applyCardMerge(sourceId, targetId) {
     toast(r.message || '已合并为合集');
   } catch (e) { toast(e.message); }
 }
-async function applyCardDrag(id, collectionId) {
-  const c = knownComic(id);
+async function applyCardDrag(id, collectionId, extraComic) {
+  // 书签页的 comic 是数据快照（带 favorite/collectionId/inBundleId），优先用它判断收藏/移动。
+  const c = extraComic || knownComic(id) || null;
+  if (c?.inBundleId) return toast('这部作品在合集里，不能单独收藏；请对合集操作');
   if (c?.favorite && (c.collectionId || 'default') === collectionId) return toast('作品已在该收藏夹');
   try {
     if (c?.favorite) await api('/api/comics/move', { method: 'POST', body: { ids: [id], collectionId } });
@@ -63,6 +67,7 @@ async function applyCardDrag(id, collectionId) {
   } catch (e) { toast(e.message); }
 }
 let navDrag = null;
+let collDrag = null; // 左栏收藏夹条目长按拖动排序
 let tagPinDrag = null; // 详情页标签长按拖到左栏「我的标签」
 let tagSortDrag = null; // 左栏「我的标签」内部长按拖动排序
 document.addEventListener('mousedown', e => {
@@ -83,6 +88,15 @@ document.addEventListener('mousedown', e => {
     tagPinDrag = d;
     return;
   }
+  // 左栏收藏夹条目：长按 0.1 秒拖动排序（避开条目里的删除 ×）。
+  const collEl = e.target.closest('.nav-subs-favorites [data-collection]');
+  if (collEl && !e.target.closest('.nav-del')) {
+    if (e.target.closest('#overlay,#reader,.recycle-row,.delete-bar')) return;
+    const d = { id: collEl.dataset.collection, x: e.clientX, y: e.clientY, active: false, over: '', after: false, moved: false };
+    d.timer = setTimeout(() => startCollDrag(d), 100);
+    collDrag = d;
+    return;
+  }
   // 书库导航项本身是 button，必须先于下面的 button 排除判断处理。
   const nav = e.target.closest('[data-navfolder]');
   if (nav) {
@@ -93,6 +107,31 @@ document.addEventListener('mousedown', e => {
     return;
   }
   if (e.target.closest('button,input,select,#overlay,#reader,.recycle-row,.delete-bar')) return;
+  // 书签页（卡片墙 .bm-card / 列表 .bm-row）：长按后拖到左栏收藏夹，拖的是书签对应的作品。
+  // 失联 / 记录已移除的书签不参与拖拽，点击行为保持不变。
+  const bmEl = e.target.closest('.bm-card,.bm-row');
+  if (bmEl) {
+    const bmId = bmEl.querySelector('[data-bmread]')?.dataset.bmread || '';
+    const bm = (state.bookmarks?.items || []).find(x => x.id === bmId);
+    const bc = bm?.comic;
+    if (!bm || !bc || bc.lost) return;
+    const d = { kind: 'bookmark', bmId, bmComic: bc, id: bm.comicId, x: e.clientX, y: e.clientY, active: false, target: '', mergeTarget: '' };
+    d.timer = setTimeout(() => startCardDrag(d), 30);
+    cardDrag = d;
+    return;
+  }
+  // 阅读历史 / 抓取失败库 / 重复检视库卡片：没有 data-read，只支持拖到左栏收藏夹，不参与合并。
+  const plain = e.target.closest('.card[data-drag-card]');
+  if (plain) {
+    const id = plain.dataset.dragCard || '';
+    if (!id) return;
+    const c = knownComic(id);
+    if (c?.lost) return;
+    const d = { id, x: e.clientX, y: e.clientY, active: false, target: '', mergeTarget: '', noMerge: true };
+    d.timer = setTimeout(() => startCardDrag(d), 30);
+    cardDrag = d;
+    return;
+  }
   const card = e.target.closest('.card[data-read]');
   if (!card) return;
   const d = { id: card.dataset.read, x: e.clientX, y: e.clientY, active: false, target: '', mergeTarget: '' };
@@ -121,6 +160,10 @@ document.addEventListener('mousemove', e => {
   if (el) { el.classList.add('drop-target'); d.target = el.dataset.collection; }
   else {
     d.target = '';
+    // 书签只支持拖到收藏夹，不参与作品/合集合并落点。
+    if (d.kind === 'bookmark') { const em0 = d.ghost?.querySelector('em'); if (em0) em0.textContent = d.bmComic?.inBundleId ? '该作品在合集里，不能单独收藏' : '拖到左侧收藏夹收藏'; return; }
+    // 阅读历史/失败库/检视库卡片同样只支持收藏夹落点。
+    if (d.noMerge) { const em0 = d.ghost?.querySelector('em'); if (em0) em0.textContent = '拖到左侧收藏夹收藏'; return; }
     // 卡片落点：只认 #content 里带 data-read 的正常/合集卡片（失联卡片、选择模式、推荐位都不参与），排除拖动自身。
     const cardEl = under?.closest('#content .card[data-read]');
     const tid = cardEl?.dataset.read || '';
@@ -143,11 +186,11 @@ document.addEventListener('mouseup', () => {
   // 0.1 秒很短：若只是按住后原地松手（没真正拖动），仍按普通点击处理，避免吃掉「打开阅读」
   if (!d.moved && !target && !mergeTarget) { suppressClick = false; return; }
   setTimeout(() => { suppressClick = false; }, 90);
-  if (target) applyCardDrag(d.id, target);
+  if (target) applyCardDrag(d.id, target, d.kind === 'bookmark' ? d.bmComic : null);
   else if (mergeTarget) applyCardMerge(d.id, mergeTarget);
 });
-document.addEventListener('dragstart', e => { if (cardDrag || navDrag || tagSortDrag) e.preventDefault(); });
-window.addEventListener('blur', () => { cancelCardDrag(); cancelNavDrag(); cancelTagSortDrag(); });
+document.addEventListener('dragstart', e => { if (cardDrag || navDrag || collDrag || tagSortDrag) e.preventDefault(); });
+window.addEventListener('blur', () => { cancelCardDrag(); cancelNavDrag(); cancelCollDrag(); cancelTagSortDrag(); });
 
 /* ---------- 左侧书库导航项：长按 0.1 秒拖动排序 ---------- */
 function clearNavDropMarks() {
@@ -263,6 +306,87 @@ document.addEventListener('mouseup', () => {
   if (!d.moved && !d.over) { suppressClick = false; return; }
   setTimeout(() => { suppressClick = false; }, 90);
   if (d.over) applyNavDrag(d);
+});
+
+/* ---------- 左侧收藏夹条目：长按 0.1 秒拖动排序 ---------- */
+function clearCollDropMarks() {
+  document.querySelectorAll('.nav-subs-favorites [data-collection].drop-before,.nav-subs-favorites [data-collection].drop-after')
+    .forEach(el => el.classList.remove('drop-before', 'drop-after'));
+}
+function endCollDragVisuals(d) {
+  d.ghost?.remove();
+  document.body.classList.remove('coll-dragging');
+  document.querySelectorAll('.nav-subs-favorites [data-collection]').forEach(el => el.classList.remove('drop-before', 'drop-after', 'dragging'));
+}
+function startCollDrag(d) {
+  d.active = true;
+  suppressClick = true;
+  const c = (state.boot?.collections || []).find(x => x.id === d.id);
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost nav-drag-ghost';
+  ghost.innerHTML = `${ic.fav}<span>${esc(c?.name || '收藏夹')}</span><em>拖动调整收藏夹顺序</em>`;
+  document.body.appendChild(ghost);
+  d.ghost = ghost;
+  document.body.classList.add('coll-dragging');
+  if (!state.expanded.favorites) { state.expanded.favorites = true; renderNav(); }
+  document.querySelectorAll('.nav-subs-favorites [data-collection]').forEach(el => {
+    if (el.dataset.collection === d.id) el.classList.add('dragging');
+  });
+  Object.assign(ghost.style, { left: (d.x + 14) + 'px', top: (d.y + 14) + 'px' });
+}
+async function applyCollDrag(d) {
+  const cols = state.boot?.collections || [];
+  const list = cols.map(c => c.id);
+  if (!list.includes(d.id) || !d.over || d.over === d.id) return;
+  const rest = list.filter(id => id !== d.id);
+  const at = rest.indexOf(d.over);
+  if (at < 0) return;
+  rest.splice(at + (d.after ? 1 : 0), 0, d.id);
+  if (rest.every((id, i) => id === list[i])) return;
+  try {
+    const r = await api('/api/collections/reorder', { method: 'POST', body: { ids: rest } });
+    state.boot.collections = r.collections || [];
+    renderNav();
+    toast('收藏夹顺序已保存');
+  } catch (e) { toast(e.message); renderNav(); }
+}
+function cancelCollDrag() {
+  const d = collDrag;
+  if (!d) return;
+  clearTimeout(d.timer); collDrag = null;
+  if (!d.active) return;
+  endCollDragVisuals(d);
+  setTimeout(() => { suppressClick = false; }, 90);
+}
+document.addEventListener('mousemove', e => {
+  const d = collDrag;
+  if (!d) return;
+  if (!d.active) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 14) { clearTimeout(d.timer); collDrag = null; }
+    return;
+  }
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) d.moved = true;
+  Object.assign(d.ghost.style, { left: (e.clientX + 14) + 'px', top: (e.clientY + 14) + 'px' });
+  clearCollDropMarks();
+  d.over = ''; d.after = false;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const el = under?.closest?.('.nav-subs-favorites [data-collection]');
+  if (el) {
+    const r = el.getBoundingClientRect();
+    d.over = el.dataset.collection;
+    d.after = e.clientY > r.top + r.height / 2;
+    if (d.over !== d.id) el.classList.add(d.after ? 'drop-after' : 'drop-before');
+  }
+});
+document.addEventListener('mouseup', () => {
+  const d = collDrag;
+  if (!d) return;
+  clearTimeout(d.timer); collDrag = null;
+  if (!d.active) return;
+  endCollDragVisuals(d);
+  if (!d.moved && !d.over) { suppressClick = false; return; }
+  setTimeout(() => { suppressClick = false; }, 90);
+  if (d.over) applyCollDrag(d);
 });
 
 /* ---------- 详情页标签 → 左栏快捷入口 / 其它标签字段（长按拖动） ---------- */

@@ -79,17 +79,61 @@ function openNavMenu(p, x, y) {
     top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px'
   });
 }
+/* 收藏夹条目右键菜单：重命名 / 新建 / 删除（默认收藏夹内置，只保留新建） */
+function openCollectionMenu(id, x, y) {
+  closeMenus();
+  const c = id ? (state.boot?.collections || []).find(x2 => x2.id === id) : null;
+  if (id && !c) return;
+  const builtin = !!c?.builtin;
+  const m = document.createElement('div');
+  m.className = 'nav-menu';
+  m.dataset.coll = c ? c.id : '';
+  m.innerHTML = c
+    ? `<div class="nav-menu-head">${esc(c.name || '收藏夹')}<small>${builtin ? '默认收藏夹（内置，不可重命名或删除）' : '收藏夹 · 右键管理'}</small></div>
+       <button data-collact="rename" ${builtin ? 'disabled' : ''}>重命名收藏夹</button>
+       <button data-collact="new">新建收藏夹</button>
+       <div class="nav-menu-sep"></div>
+       <button data-collact="delete" ${builtin ? 'disabled' : ''}>删除收藏夹</button>`
+    : `<div class="nav-menu-head">收藏夹<small>管理左侧收藏夹</small></div>
+       <button data-collact="new">新建收藏夹</button>`;
+  document.body.appendChild(m);
+  navMenu = m;
+  const r = m.getBoundingClientRect();
+  Object.assign(m.style, {
+    left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px',
+    top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px'
+  });
+}
 document.addEventListener('contextmenu', e => {
-  const nav = e.target.closest?.('[data-navfolder]');
-  if (!nav || e.target.closest('#overlay,#reader')) return;
+  if (e.target.closest?.('#overlay,#reader,.nav-menu')) return;
+  // 收藏夹条目与收藏夹标题行优先走收藏夹菜单，绝不落到本地库书库文件夹菜单。
+  const coll = e.target.closest?.('[data-collection]');
+  const favHead = coll ? null : e.target.closest?.('.nav-item[data-view="favorites"]');
+  const nav = (coll || favHead) ? null : e.target.closest?.('[data-navfolder]');
+  if (!coll && !favHead && !nav) { closeNavMenu(); return; }
   e.preventDefault(); e.stopPropagation();
-  openNavMenu(nav.dataset.navfolder, e.clientX, e.clientY);
+  if (coll) openCollectionMenu(coll.dataset.collection, e.clientX, e.clientY);
+  else if (favHead) openCollectionMenu('', e.clientX, e.clientY);
+  else openNavMenu(nav.dataset.navfolder, e.clientX, e.clientY);
 }, true);
 document.addEventListener('mousedown', e => {
   if (navMenu && !e.target.closest('.nav-menu')) closeNavMenu();
 }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeNavMenu(); }, true);
 document.addEventListener('click', e => {
+  const cact = e.target.closest?.('[data-collact]');
+  if (cact) {
+    if (cact.disabled) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = navMenu?.dataset.coll || '';
+    const action = cact.dataset.collact;
+    closeNavMenu();
+    const flow = window.IceDay?.actionsCollection || {};
+    if (action === 'new') return flow.newCollectionFlow?.();
+    if (action === 'rename') return flow.renameCollectionFlow?.(id);
+    if (action === 'delete') return flow.deleteCollectionFlow?.(id);
+    return;
+  }
   const act = e.target.closest?.('[data-navact]');
   if (!act || act.disabled) return;
   e.preventDefault(); e.stopPropagation();

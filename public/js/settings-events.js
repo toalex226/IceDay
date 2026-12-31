@@ -81,15 +81,15 @@ document.addEventListener('change', async e => {
     const [id, area] = scopeEl.dataset.bghistscope.split(':');
     return toggleBgHistoryScope(id, area, scopeEl.checked);
   }
-  // 设置页「背景图片」文件选择：内容区选完立即预览并上传；导航栏先裁剪选区再上传。
+  // 设置页「背景图片」文件选择：内容区 / 导航栏都先弹出对应区域的裁剪窗口，确认后才上传。
   const bgFile = e.target?.closest?.('input[data-bgfile]');
   if (bgFile) {
     const file = bgFile.files && bgFile.files[0];
     const area = bgFile.dataset.bgfile;
     if (file) {
-      if (area === 'nav') {
+      if (area === 'nav' || area === 'content') {
         const objectUrl = URL.createObjectURL(file);
-        openNavBgCropModal({ url: objectUrl, name: file.name, revoke: () => URL.revokeObjectURL(objectUrl) });
+        openBgCropModal(area, { url: objectUrl, name: file.name, revoke: () => URL.revokeObjectURL(objectUrl) });
       } else {
         await uploadBgImage(area, file);
       }
@@ -144,3 +144,31 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'setNavTextColor') return saveNavTextColor(e.target.value);
 });
 document.addEventListener('focusin', e => { if (e.target?.id === 'pageJump') e.target.select(); });
+// 个性化设置「个人中心编辑方式」：两组三选一，点一下即存即生效（失败回滚选中态并提示）。
+document.addEventListener('click', async e => {
+  const opt = e.target?.closest?.('[data-pestyleval]');
+  if (!opt) return;
+  const box = opt.closest('[data-pestyle]');
+  const key = box?.dataset?.pestyle;
+  const val = opt.dataset.pestyleval;
+  if (!box || !['profileReviewStyle', 'profileShowcaseStyle'].includes(key)) return;
+  const msg = box.closest('.set-card')?.querySelector('[data-pestylemsg]');
+  if (state.boot.settings[key] === val) return;
+  const prev = state.boot.settings[key];
+  const mark = v => box.querySelectorAll('[data-pestyleval]').forEach(b => {
+    const on = b.dataset.pestyleval === v;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  state.boot.settings[key] = val;
+  mark(val);
+  if (msg) msg.textContent = '';
+  try {
+    const r = await api('/api/settings', { method: 'POST', body: { [key]: val } });
+    if (r?.settings) Object.assign(state.boot.settings, r.settings);
+  } catch (err) {
+    state.boot.settings[key] = prev;
+    mark(prev);
+    if (msg) msg.textContent = '保存失败：' + (err.message || '请求失败');
+  }
+});

@@ -4,14 +4,20 @@
  */
 'use strict';
 
-const {
-  pluginManager,
-  sendJson
-} = require('../api-shared');
+const pluginManager = require('../plugin-manager');
+const { sendJson } = require('../util');
 const disclaimer = require('../plugin-disclaimer');
 
 function decodeKey(raw) {
   try { return decodeURIComponent(raw); } catch (_) { return raw; }
+}
+
+/** 重复检视库随抓取插件自动启用：运行中启用抓取插件后，补做启动时该做的检视库目录登记与孤儿认领。 */
+function ensureAutoDuplicateReview() {
+  try {
+    const dupLink = require('../duplicate-review-link');
+    if (dupLink.active()) { dupLink.ensureFolder(); dupLink.adoptOrphans(); }
+  } catch (e) { console.error('[IceDay] 检视库自动初始化失败：', e && e.message); }
 }
 
 module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
@@ -50,7 +56,12 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
 
   const install = p.match(/^\/api\/plugins\/([^/]+)\/install$/);
   if (install && method === 'POST') {
-    try { return sendJson(res, 200, await pluginManager.install(decodeKey(install[1]))); }
+    try {
+      const dupBefore = pluginManager.isEnabled('duplicate-review');
+      const out = await pluginManager.install(decodeKey(install[1]));
+      if (!dupBefore) ensureAutoDuplicateReview();
+      return sendJson(res, 200, out);
+    }
     catch (e) {
       const status = e && e.status ? e.status : 502;
       return sendJson(res, status, { error: e.message || '插件安装失败', ...(e && e.code ? { code: e.code } : {}) });
@@ -60,6 +71,7 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
   const toggle = p.match(/^\/api\/plugins\/([^/]+)\/toggle$/);
   if (toggle && method === 'POST') {
     const key = decodeKey(toggle[1]);
+    const dupBefore = pluginManager.isEnabled('duplicate-review');
     const before = pluginManager.status(key);
     if (!before || !before.installed) return sendJson(res, 404, { error: '插件不存在或未安装' });
     const target = body.enabled === undefined ? !before.enabled : !!body.enabled;
@@ -70,6 +82,7 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
       return sendJson(res, status, { error: e.message || '切换插件失败', ...(e && e.code ? { code: e.code } : {}) });
     }
     if (!next) return sendJson(res, 404, { error: '插件不存在或未安装' });
+    if (!dupBefore && pluginManager.isEnabled('duplicate-review')) ensureAutoDuplicateReview();
     return sendJson(res, 200, {
       ...next,
       changed: next.enabled !== before.enabled,
@@ -93,7 +106,7 @@ module.exports = async function handlePlugins(req, res, u, body, rawBgUpload) {
   const del = p.match(/^\/api\/plugins\/([^/]+)$/);
   if (del && method === 'DELETE') {
     try { return sendJson(res, 200, pluginManager.uninstall(decodeKey(del[1]))); }
-    catch (e) { return sendJson(res, 404, { error: e.message || '插件不存在或未安装' }); }
+    catch (e) { return sendJson(res, (e && e.status) || 404, { error: e.message || '插件不存在或未安装', ...(e && e.code ? { code: e.code } : {}) }); }
   }
 
   // 单部抓取和批量/自动抓取已统一由 JMComic-Tag-Skill 插件后端接管；

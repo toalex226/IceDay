@@ -4,28 +4,12 @@
  */
 'use strict';
 
-const {
-  BG_AREAS,
-  BG_ID_RE,
-  BG_MIME_EXT,
-  MIME,
-  bgAreaName,
-  bgExtOk,
-  bgHistoryAdd,
-  bgHistoryFile,
-  bgHistoryFind,
-  bgHistoryPayload,
-  bgHistoryRead,
-  bgHistoryRemove,
-  bgImagePath,
-  fs,
-  path,
-  pickDialog,
-  publicSettings,
-  readRaw,
-  sendJson,
-  store
-} = require('../api-shared');
+const { BG_AREAS, BG_ID_RE, BG_MIME_EXT, bgAreaName, bgExtOk, bgHistoryAdd, bgHistoryFile, bgHistoryFind, bgHistoryPayload, bgHistoryRead, bgHistoryRemove, bgImagePath, publicSettings, readRaw } = require('../services/backgrounds');
+const { MIME, pickDialog } = require('../services/media');
+const fs = require('fs');
+const path = require('path');
+const { sendJson } = require('../util');
+const store = require('../store');
 
 module.exports = async function handleBackgrounds(req, res, u, body, rawBgUpload) {
   const p = u.pathname;

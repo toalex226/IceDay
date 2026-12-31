@@ -4,19 +4,11 @@
  */
 'use strict';
 
-const {
-  FAILED_LIST_FILE,
-  HISTORY_PAGE_SIZE,
-  clampHistoryPages,
-  failedStatus,
-  listFailed,
-  path,
-  publicComic,
-  restoreFailed,
-  sendJson,
-  store,
-  writeFailureList
-} = require('../api-shared');
+const { FAILED_LIST_FILE, failedStatus, listFailed, restoreFailed, writeFailureList } = require('../failed');
+const { HISTORY_PAGE_SIZE, clampHistoryPages, publicComic } = require('../services/read-models');
+const path = require('path');
+const { sendJson } = require('../util');
+const store = require('../store');
 
 module.exports = async function handleHistoryFailed(req, res, u, body, rawBgUpload) {
   const p = u.pathname;

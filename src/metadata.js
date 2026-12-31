@@ -4,6 +4,7 @@ const { uniq, nowISO } = require('./util');
 const { pickTitleFromName, pickTitlesFromName, parseFolderName, titleWorkNames, repairTitle, stripLeadingIndexNumber, hasResidualBrackets } = require('./scanner');
 const { fillAuthorsFromTitle, normalizeAuthorTagsForTitle, normalizeAuthorTags, leadingAuthorNames } = require('./author-tags');
 const { isCanceled, onCancel, cancelError } = require('./cancel');
+const { renameComicFolderForFetched } = require('./comic-rename');
 
 // Electron 下用 Chromium 网络栈（自动带系统代理与会话 Cookie），普通 Node 回退内置 fetch。
 // 站点被 Cloudflare 这类反爬挡在门口（403 / 验证页）时，再借用户已通过验证的浏览器抓一次。
@@ -1771,8 +1772,7 @@ async function enrich(comic, options = {}) {
       const wasManual = comic.metaSource === 'manual';
       applyMetadata(comic, remote, 'online');
       try {
-        // 延迟 require：api-shared 顶层已引入本模块，避免循环依赖。
-        const rename = require('./api-shared').renameComicFolderForFetched(comic, remote);
+        const rename = renameComicFolderForFetched(comic, remote);
         if (rename && rename.name && !wasManual) comic.title = rename.name;
       } catch (e) { console.error('抓取后重命名文件夹失败（元数据已保留）', comic.id, e && e.message); }
       return comic;

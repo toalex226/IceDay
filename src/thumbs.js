@@ -134,4 +134,46 @@ function clearCache() {
   return removed;
 }
 
-module.exports = { THUMBS_DIR, THUMB_WIDTH, thumbPath, hasThumb, thumbUrl, thumbFresh, writeThumbMeta, readThumbMeta, dropThumb, cacheStats, clearCache, flushIndex };
+/** 失效缩略图统计：works 列表里已不存在的作品 id 残留的 webp/jpg/meta（按 safeId 比对）。
+ *  bytes 含这些残留的 .meta 文件；index.json 单独由 clearOrphans 清理键。 */
+function orphanStats(validIds) {
+  const valid = new Set();
+  for (const id of (validIds || [])) valid.add(safeId(id));
+  let count = 0, webp = 0, bytes = 0;
+  let names = [];
+  try { names = fs.readdirSync(THUMBS_DIR); } catch (_) { return { count: 0, webp: 0, bytes: 0 }; }
+  for (const name of names) {
+    if (name === 'index.json') continue;
+    const m = name.match(/^(.+)\.(webp|jpg|meta)$/);
+    if (!m || valid.has(m[1])) continue;
+    if (m[2] === 'webp') webp++;
+    if (m[2] !== 'meta') count++;
+    try { bytes += fs.statSync(path.join(THUMBS_DIR, name)).size; } catch (_) {}
+  }
+  return { count, webp, bytes };
+}
+
+/** 清理失效缩略图文件并同步删除 index.json 中对应键；返回删掉的文件数。 */
+function clearOrphans(validIds) {
+  const valid = new Set();
+  for (const id of (validIds || [])) valid.add(safeId(id));
+  let removed = 0;
+  const idx = loadIndex();
+  let idxChanged = false;
+  try {
+    for (const name of fs.readdirSync(THUMBS_DIR)) {
+      if (name === 'index.json') continue;
+      const m = name.match(/^(.+)\.(webp|jpg|meta)$/);
+      if (!m || valid.has(m[1])) continue;
+      try { fs.unlinkSync(path.join(THUMBS_DIR, name)); removed++; } catch (_) {}
+      if (Object.hasOwn(idx, m[1])) { delete idx[m[1]]; idxChanged = true; }
+    }
+  } catch (_) {}
+  for (const k of Object.keys(idx)) {
+    if (!valid.has(k)) { delete idx[k]; idxChanged = true; }
+  }
+  if (idxChanged) { indexDirty = true; flushIndex(); }
+  return removed;
+}
+
+module.exports = { THUMBS_DIR, THUMB_WIDTH, thumbPath, hasThumb, thumbUrl, thumbFresh, writeThumbMeta, readThumbMeta, dropThumb, cacheStats, clearCache, orphanStats, clearOrphans, flushIndex };

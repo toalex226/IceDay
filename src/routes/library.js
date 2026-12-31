@@ -4,27 +4,17 @@
  */
 'use strict';
 
-const {
-  applyFetched,
-  archive,
-  browseFolders,
-  comicFromEntry,
-  enrich,
-  healDuplicates,
-  importArchive,
-  loadScanIndex,
-  normalizePath,
-  nowISO,
-  parseMetadataAny,
-  pickDialog,
-  previewEntry,
-  previewRoots,
-  sameWork,
-  scanRoot,
-  sendJson,
-  store,
-  pluginManager
-} = require('../api-shared');
+const { applyFetched, importArchive, parseMetadataAny } = require('../services/import-edit');
+const archive = require('../archive');
+const { browseFolders, loadScanIndex, scanRoot } = require('../scanner');
+const { comicFromEntry, enrich } = require('../metadata');
+const { sameWork } = require('../work-identity');
+const dupLink = require('../duplicate-review-link');
+const { normalizePath, nowISO, sendJson } = require('../util');
+const { pickDialog, previewEntry } = require('../services/media');
+const { previewRoots } = require('../media-roots');
+const store = require('../store');
+const pluginManager = require('../plugin-manager');
 const { applyWorksMeta } = require('../works-meta');
 const { syncAutoBundles, cleanupStaleAutoBundles } = require('../auto-bundles');
 const { markUnfetched } = require('../failed');
@@ -374,7 +364,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
 
     // 刷新时一并自愈检视库：修裂图封面、把失去正主的孤儿转正、清理已消失的失联记录。
     try {
-      const heal = await healDuplicates();
+      const heal = await dupLink.healDuplicates();
       result.healedCovers = heal.repairedCovers;
       result.promoted = heal.promoted;
       result.droppedLost = heal.droppedLost;
@@ -390,8 +380,15 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     if (result.unfetched) { try { require('../failed').writeFailureList(); } catch (_) {} }
     if (cancelId) releaseToken(cancelId);
     if (changed) store.save(); // 整批只写一次盘
-    // 刷新扫描出新作品（或首次放入作品数据包）后，再按 data/works-meta.json 补一次元数据与合集。
-    result.worksMeta = applyWorksMeta(store);
+    // 刷新扫描出新作品（或首次放入作品数据包）后，再按 data/works-meta.json 与书库里发现的作品数据文件补一次元数据与合集。
+    // 只读启用中的普通书库根（检视库/失败库/停用书库不参与）；作品数据文件可放书库根目录或「作品数据」子目录。
+    const metaRoots = store.folders
+      .filter(f => !f.isDuplicates && !f.isFailed && store.isFolderEnabled(f))
+      .map(f => f.path);
+    result.worksMeta = applyWorksMeta(store, { roots: metaRoots });
+    if (result.worksMeta && result.worksMeta.rescued) {
+      try { require('../failed').writeFailureList(); } catch (_) {}
+    }
     // 封面统一走 /thumb 按需生成（列表分页已对当前页优先生成），
     // 不再因刷新就把全库 2500+ 部排进高优队列，避免刷完仍持续吃磁盘 I/O 造成卡顿。
     return sendJson(res, 200, result);

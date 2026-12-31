@@ -91,6 +91,8 @@ function serveStatic(req, res, pathname) {
 }
 
 function start(port = PORT) {
+  // 启动前显式执行启动自愈与旧数据迁移（原先在 require api-shared 时隐式写盘）
+  require('./src/services/startup').initOnce();
   const server = http.createServer(async (req, res) => {
     try {
       if (!isLocalRequest(req)) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Forbidden'); }
@@ -110,7 +112,7 @@ function start(port = PORT) {
     server.listen(port, '127.0.0.1', () => {
       const actual = server.address().port;
       bridge.setPort(actual);
-      console.log(`IceDay v0.43 已启动: http://127.0.0.1:${actual}`);
+      console.log(`IceDay v0.45 已启动: http://127.0.0.1:${actual}`);
       resolve({ port: actual, server });
     });
   });

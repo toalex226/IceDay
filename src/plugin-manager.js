@@ -23,6 +23,7 @@ const SCREEN_LOCK_ID = 'screen-lock';
 const BLOOM_ID = 'breath-bloom';
 const EHENTAI_ID = 'Ehentai-Tag';
 const DLSITE_ID = 'dlsite-link';
+const DUPREVIEW_ID = 'duplicate-review';
 const PLUGIN_DIR = path.join(PLUGINS_DIR, PLUGIN_ID);
 // 插件商店数据放在专用分支 plugin-store：index.json + 每个插件一个平铺 zip。
 const STORE_BRANCH = 'plugin-store';
@@ -73,6 +74,12 @@ const KNOWN = {
     description: '按日文作品名搜索 DLsite，人工确认后为详情页提供正版商品页链接。',
     downloadUrl: STORE_RAW_BASE + DLSITE_ID + '.zip',
     fallbackUrl: STORE_CDN_BASE + DLSITE_ID + '.zip'
+  },
+  [DUPREVIEW_ID]: {
+    name: '重复检视库',
+    description: '重复作品检测与检视库：并排比对、编辑、移回、替换与删除。',
+    downloadUrl: STORE_RAW_BASE + DUPREVIEW_ID + '.zip',
+    fallbackUrl: STORE_CDN_BASE + DUPREVIEW_ID + '.zip'
   }
 };
 
@@ -169,8 +176,21 @@ function writeState(state) {
   stateCache = state;
 }
 
+/** 联网抓取插件（JM / Ehentai）是否有任一「已安装且已加载」。 */
+function fetchPluginLoaded() {
+  const state = readState();
+  if (state[PLUGIN_ID] !== true && state[EHENTAI_ID] !== true) return false;
+  const ids = new Set(scanInstalled().map(m => m.id));
+  return (state[PLUGIN_ID] === true && ids.has(PLUGIN_ID))
+    || (state[EHENTAI_ID] === true && ids.has(EHENTAI_ID));
+}
+
 function enabledFor(manifest) {
   const state = readState();
+  // 重复检视库是随抓取插件自动启停的内置插件（不在插件包列表/商店向用户展示，也不能单独开关）：
+  // JMComic-Tag-Skill 或 Ehentai-Tag 任一已安装且已加载时自动启用，两者都未加载/未安装时自动关闭。
+  // 它自己的状态不参与判定（plugin-state.json 里只保留默认 false 作为本地关闭标记）。
+  if (manifest && manifest.id === DUPREVIEW_ID) return fetchPluginLoaded();
   // 新用户默认不加载联网抓取插件（禁漫 / Ehentai）：没有显式 true 就视为关闭。
   // 迁移 user.json 不会自动开启它（插件状态只看 plugin-state.json）。
   if (manifest && (manifest.id === PLUGIN_ID || manifest.id === EHENTAI_ID)) return state[manifest.id] === true;
@@ -195,6 +215,7 @@ function entryStatus(manifest) {
     description: manifest.description,
     installed: true,
     enabled: enabledFor(manifest),
+    hidden: manifest.id === DUPREVIEW_ID,
     path: manifest._dir,
     folder: manifest.folder,
     backend: manifest.backend,
@@ -238,7 +259,7 @@ function list() {
 }
 
 function catalogFromKnown() {
-  return Object.keys(KNOWN).map(id => {
+  return Object.keys(KNOWN).filter(id => id !== DUPREVIEW_ID).map(id => {
     const k = KNOWN[id];
     return {
       id,
@@ -350,7 +371,7 @@ async function storeSnapshot(force = false) {
   const store = await getStore(force);
   const installedList = scanInstalled();
   const installedMap = new Map(installedList.map(m => [m.id, m]));
-  const items = store.items.map(item => {
+  const items = store.items.filter(item => item.id !== DUPREVIEW_ID).map(item => {
     const m = installedMap.get(item.id);
     return {
       ...item,
@@ -408,7 +429,17 @@ async function downloadEntry(entry) {
 
 function available() {
   const installed = new Set(scanInstalled().map(p => p.id));
-  return Object.keys(KNOWN).filter(id => !installed.has(id)).map(stubStatus).filter(Boolean);
+  return Object.keys(KNOWN).filter(id => id !== DUPREVIEW_ID && !installed.has(id)).map(stubStatus).filter(Boolean);
+}
+
+/** 重复检视库随抓取插件自动启停：拒绝任何单独开关/安装/删除请求（它也不在插件列表中展示）。 */
+function rejectAutoPlugin(id) {
+  const raw = String(id || '').trim();
+  if (raw.toLowerCase() !== DUPREVIEW_ID.toLowerCase() && knownId(raw) !== DUPREVIEW_ID) return;
+  const err = new Error('重复检视库随抓取插件自动启用/关闭，不能在插件包里单独开关、安装或删除');
+  err.status = 400;
+  err.code = 'AUTO_PLUGIN';
+  throw err;
 }
 
 function status(id = PLUGIN_ID) {
@@ -418,6 +449,7 @@ function status(id = PLUGIN_ID) {
 }
 
 function setEnabled(id, enabled) {
+  rejectAutoPlugin(id);
   const manifest = findInstalled(id);
   if (!manifest) return null;
   // 联网抓取插件从「未加载」切到「加载」前必须已确认免责声明；取消加载不需要确认。
@@ -575,6 +607,7 @@ async function extract(zip, dest) {
 
 /** 从插件商店下载安装；支持商店里的任意合法插件，安装后默认加载，可再手动取消加载。 */
 async function install(id = PLUGIN_ID) {
+  rejectAutoPlugin(id);
   const rawId = String(id || '').trim();
   // 联网抓取插件下载前必须先确认免责声明；已加载的旧用户（无记录）仍按已同意处理，不阻断。
   const rawInstalled = findInstalled(rawId);
@@ -611,6 +644,7 @@ async function install(id = PLUGIN_ID) {
 }
 
 function uninstall(key = PLUGIN_ID) {
+  rejectAutoPlugin(key);
   const manifest = findInstalled(key);
   if (!manifest) {
     const known = stubStatus(key || PLUGIN_ID);

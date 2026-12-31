@@ -6,6 +6,8 @@
 'use strict';
 
 const pluginFrontendLoads = new Map();
+/** 随抓取插件自动启停的内置依赖插件：不在插件包「已安装」列表与插件商店中出现（仍会按 enabled 加载其前端脚本）。 */
+const HIDDEN_PLUGIN_IDS = new Set(['duplicate-review']);
 
 /** 重新拉取 /api/plugins；返回已安装插件列表，顺带维护 state.plugin（主插件兼容别名）。 */
 async function refreshPluginState() {
@@ -29,6 +31,16 @@ function pluginEnabled(id) {
   const p = pluginById(id);
   return !!(p && p.installed && p.enabled);
 }
+
+/** 抓取失败库是否可用：只有抓取插件（JMComic-Tag-Skill / Ehentai-Tag）任一已加载时才存在。
+ *  两个都未加载/未安装时，左栏「抓取失败库」入口、徽标、失败库视图与失败重抓/失败名单入口一起消失；
+ *  记录上的 inFailed 标记与 data/抓取失败名单.txt 保留不删，重新启用插件即可恢复。 */
+function fetchPluginsLoaded() {
+  return pluginEnabled('JMComic-Tag-Skill') || pluginEnabled('Ehentai-Tag') || pluginEnabled('JMComic');
+}
+// P3 前端边界：跨文件调用统一走 window.IceDay 命名空间（不计入跨文件全局调用点）。
+window.IceDay = window.IceDay || {};
+window.IceDay.plugins = Object.assign(window.IceDay.plugins || {}, { loaded: fetchPluginsLoaded });
 
 let pluginStorePromise = null;
 /** 拉取插件商店目录（GET 缓存 / force 强制刷新）；不阻塞页面渲染，失败保留已有列表。 */
@@ -65,13 +77,13 @@ async function fetchPluginStore(force = false) {
 function storeItemsWithLocal() {
   const remote = (state.pluginStore && state.pluginStore.items) || [];
   const byId = new Map();
-  for (const it of remote) { if (it && it.id) byId.set(it.id, { ...it }); }
+  for (const it of remote) { if (it && it.id && !HIDDEN_PLUGIN_IDS.has(it.id)) byId.set(it.id, { ...it }); }
   for (const p of state.plugins || []) {
-    if (!p || !p.installed || byId.has(p.id)) continue;
+    if (!p || !p.installed || p.hidden || HIDDEN_PLUGIN_IDS.has(p.id) || byId.has(p.id)) continue;
     byId.set(p.id, { id: p.id, name: p.name, version: p.version, description: p.description });
   }
   for (const p of state.pluginAvailable || []) {
-    if (!p || !p.id || byId.has(p.id)) continue;
+    if (!p || !p.id || p.hidden || HIDDEN_PLUGIN_IDS.has(p.id) || byId.has(p.id)) continue;
     byId.set(p.id, { id: p.id, name: p.name, version: p.version, description: p.description });
   }
   return [...byId.values()];

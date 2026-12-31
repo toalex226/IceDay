@@ -18,3 +18,13 @@ Thumbs.db
 .tmp-test/
 .workbuddy/
 delete/
+
+# 浏览器扩展打包产物与私钥、归档中间清单不入库
+extension.pem
+extension.crx
+data/split-manifests/
+
+# 插件包不随仓库分发：从 GitHub 下载后默认一个插件都不装，按需从插件商店安装。
+# 仅保留内部隐藏组件 duplicate-review（不在插件列表/商店展示，随抓取插件自动启停）。
+plugins/*
+!plugins/duplicate-review/

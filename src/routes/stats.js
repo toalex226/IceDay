@@ -5,7 +5,9 @@
  */
 'use strict';
 
-const { sendJson, store, visibleComics } = require('../api-shared');
+const { sendJson } = require('../util');
+const store = require('../store');
+const { visibleComics } = require('../services/bundles-service');
 
 function topOf(map, limit) {
   return [...map.entries()]

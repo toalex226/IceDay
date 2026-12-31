@@ -4,26 +4,12 @@
  */
 'use strict';
 
-const {
-  BG_AREAS,
-  BG_EDGES,
-  BG_FITS,
-  BG_POSITIONS,
-  HABIT_IDS,
-  HISTORY_PAGE_SIZE,
-  WINDOW_PRESETS,
-  applyProxy,
-  clampHistoryLimit,
-  clampHistoryPages,
-  detectProxyAuto,
-  detectSystemProxy,
-  normalizeHarmonyPass,
-  normalizeProxy,
-  probeProxy,
-  publicSettings,
-  sendJson,
-  store
-} = require('../api-shared');
+const { BG_AREAS, BG_EDGES, BG_FITS, BG_POSITIONS, WINDOW_PRESETS, normalizeHarmonyPass, publicSettings } = require('../services/backgrounds');
+const { HABIT_IDS } = require('../habits');
+const { HISTORY_PAGE_SIZE, clampHistoryLimit, clampHistoryPages } = require('../services/read-models');
+const { applyProxy, detectProxyAuto, detectSystemProxy, normalizeProxy, probeProxy } = require('../proxy');
+const { sendJson } = require('../util');
+const store = require('../store');
 const readerPages = require('../reader-pages');
 
 module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
@@ -200,6 +186,17 @@ module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
     if ('bookmarkLayout' in body) {
       if (!['grid', 'list'].includes(body.bookmarkLayout)) return sendJson(res, 400, { error: '书签排布方式无效' });
       body.bookmarkLayout = String(body.bookmarkLayout);
+    }
+    // 个人中心编辑交互（个性化设置里切换）：两组白名单，只影响前端编辑态界面。
+    if ('profileReviewStyle' in body) {
+      const v = String(body.profileReviewStyle);
+      if (!['a', 'b', 'c'].includes(v)) return sendJson(res, 400, { error: '书评编辑方式无效' });
+      body.profileReviewStyle = v;
+    }
+    if ('profileShowcaseStyle' in body) {
+      const v = String(body.profileShowcaseStyle);
+      if (!['1', '2', '3'].includes(v)) return sendJson(res, 400, { error: '精选与收藏编辑方式无效' });
+      body.profileShowcaseStyle = v;
     }
     Object.assign(store.settings, body);
     store.save();

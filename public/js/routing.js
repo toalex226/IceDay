@@ -366,7 +366,9 @@ function renderNav() {
     // 收藏夹行：+（新建收藏夹）在展开 › 左侧，与本地库行末尾的 › 对齐。
     return `<div class="nav-row"><button class="nav-item" data-view="${v}">${icon}<span>${label}</span>${count ? `<span class="badge">${count}</span>` : ''}</button>` +
       extra +
-      (group ? `<button class="nav-expand ${state.expanded[group] ? 'open' : ''}" data-expand="${group}" title="展开/收起">›</button>` : '') + '</div>';
+      // 展开箭头用内联 SVG 折线（M9 6l6 6-6 6 以中心对称）而不是 '›' 字符：
+      // 字体字形的墨迹在行框里本就不居中，rotate(90deg) 后会偏到一侧（左窄右宽）。
+      (group ? `<button class="nav-expand ${state.expanded[group] ? 'open' : ''}" data-expand="${group}" title="展开/收起"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>` : '') + '</div>';
   };
   const subs = (group, html) => state.expanded[group] ? `<div class="nav-subs nav-subs-${group}">${html}</div>` : '';
   const folderRow = (f, top) => {
@@ -382,16 +384,18 @@ function renderNav() {
   const tops = activeFolders.filter(f => (f.level || 2) === 1);
   const folderItems = subs2.map(f => folderRow(f, false)).join('');
   const collItems = collections.map(c =>
-    `<button class="nav-item nav-sub ${state.view === 'collection' && state.collectionId === c.id ? 'active' : ''}" data-collection="${esc(c.id)}">${ic.fav}<span>${esc(c.name)}</span><span class="badge">${c.count}</span>` +
+    `<button class="nav-item nav-sub ${state.view === 'collection' && state.collectionId === c.id ? 'active' : ''}" data-collection="${esc(c.id)}" title="${esc(c.name)} · 右键重命名/删除 · 长按 0.1 秒拖动排序">${ic.fav}<span>${esc(c.name)}</span><span class="badge">${c.count}</span>` +
     (c.builtin ? '' : `<span class="nav-del" data-delcollection="${esc(c.id)}" title="删除收藏夹">×</span>`) + '</button>').join('');
   $('#navMain').innerHTML =
     big('home', '首页', ic.home, '') +
     big('library', '本地库', ic.lib, b.stats.comics || 0) + subs('library', folderItems) +
     tops.map(f => folderRow(f, true)).join('') +
-    big('favorites', '收藏夹', ic.fav, b.stats.favorites || 0, '<button class="nav-plus" data-addcollection title="新建收藏夹">+</button>') + subs('favorites', collItems) +
+    big('favorites', '收藏夹', ic.fav, b.stats.favorites || 0, '<button class="nav-plus" data-addcollection title="新建收藏夹" aria-label="新建收藏夹"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>') + subs('favorites', collItems) +
     big('bookmarks', '书签', ic.bookmark, b.stats.bookmarks || 0);
   const recycleCount = b.stats.recycleCount ?? b.stats.lost ?? 0;
-  const failedCount = b.stats.failedCount || 0;
+  // 抓取失败库只属于抓取插件能力：两个抓取插件都未加载时不显示入口与徽标（数据保留）。
+  const failedAvailable = typeof window.IceDay?.plugins?.loaded === 'function' && window.IceDay.plugins.loaded();
+  const failedCount = failedAvailable ? (b.stats.failedCount || 0) : 0;
   // 重复检视库原本是主导航里的一个书库文件夹，现固定到左下角，和抓取失败库挨在一起、放在阅读历史上面。
   const dupFolder = folders.find(f => f.isDuplicates);
   const dupCount = b.stats.dupCount ?? (dupFolder?.count ?? 0);
@@ -400,7 +404,7 @@ function renderNav() {
     : '';
   $('#recycleSlot').innerHTML =
     dupRow +
-    `<button class="nav-item" data-view="failed">${ic.folder}<span>抓取失败库</span>${failedCount ? `<span class="badge">${failedCount}</span>` : ''}</button>` +
+    (failedAvailable ? `<button class="nav-item" data-view="failed">${ic.folder}<span>抓取失败库</span>${failedCount ? `<span class="badge">${failedCount}</span>` : ''}</button>` : '') +
     `<button class="nav-item" data-view="history">${ic.clock}<span>阅读历史</span></button>` +
     `<button class="nav-item" data-view="forward">${ic.forward}<span>转发作品</span></button>` +
     `<button class="nav-item" data-view="recycle">${ic.trash}<span>回收站</span>${recycleCount ? `<span class="badge">${recycleCount}</span>` : ''}</button>`;

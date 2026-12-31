@@ -4,16 +4,11 @@
  */
 'use strict';
 
-const {
-  folderEntry,
-  fs,
-  isAppDir,
-  isUnder,
-  normalizePath,
-  path,
-  sendJson,
-  store
-} = require('../api-shared');
+const { folderEntry } = require('../services/read-models');
+const fs = require('fs');
+const { isAppDir, isUnder, normalizePath, sendJson } = require('../util');
+const path = require('path');
+const store = require('../store');
 const { uniqueDest, moveFolderSync } = require('../fsmove');
 
 module.exports = async function handleLibraryOps(req, res, u, body, rawBgUpload) {

@@ -1,6 +1,6 @@
 {
   "name": "iceday",
-  "version": "0.43.0",
+  "version": "0.45.0",
   "private": true,
   "description": "IceDay - a lightweight local comic reader and library manager",
   "main": "desktop/main.js",
@@ -11,7 +11,11 @@
     "dev": "node server.js",
     "guard:plan": "node tools/preflight-guard.js plan",
     "guard:check": "node tools/preflight-guard.js check",
-    "guard:prove": "node tools/preflight-guard.js prove"
+    "guard:prove": "node tools/preflight-guard.js prove",
+    "test": "node --test \"tests/api/*.test.js\" \"tests/unit/*.test.js\"",
+    "test:api": "node --test \"tests/api/*.test.js\"",
+    "test:unit": "node --test \"tests/unit/*.test.js\"",
+    "arch:check": "node tests/arch/check.js"
   },
   "engines": {
     "node": ">=18"

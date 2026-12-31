@@ -4,20 +4,15 @@
  */
 'use strict';
 
-const {
-  collectPages,
-  folderEntry,
-  folderStats,
-  fs,
-  inFolder,
-  isAppDir,
-  isUnder,
-  normalizePath,
-  path,
-  sendJson,
-  store
-} = require('../api-shared');
+const { collectPages } = require('../scanner');
+const { folderEntry, folderStats, inFolder } = require('../services/read-models');
+const fs = require('fs');
+const { isUnder, normalizePath, sendJson } = require('../util');
+const path = require('path');
+const store = require('../store');
 const { isCanceled, releaseToken } = require('../cancel');
+const { readableDirOf, localPathOf } = require('../recycle-path');
+const { isReservedAppPath } = require('../app-paths');
 
 module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -95,9 +90,10 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
   if (p === '/api/comics/reveal' && method === 'POST') {
     const c = store.comic(String(body.id || ''));
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
-    if (c.lost || !c.path) return sendJson(res, 400, { error: '该作品本地文件夹已失联' });
-    const target = normalizePath(c.path);
-    if (isAppDir(target)) return sendJson(res, 400, { error: '不能打开软件程序目录' });
+    // 回收站里文件夹仍在的条目定位到 delete/ 里的实际位置；只有真失联才报失联。
+    if (!readableDirOf(c)) return sendJson(res, 400, { error: '该作品本地文件夹已失联' });
+    const target = normalizePath(localPathOf(c));
+    if (isReservedAppPath(target)) return sendJson(res, 400, { error: '不能打开软件程序目录' });
     if (!fs.existsSync(target)) return sendJson(res, 404, { error: '本地文件夹不存在' });
     try {
       const el = require('electron');
@@ -111,9 +107,9 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
   if (p === '/api/comics/reveal-page' && method === 'POST') {
     const c = store.comic(String(body.id || ''));
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
-    if (c.lost || !c.path) return sendJson(res, 400, { error: '该作品本地文件夹已失联' });
-    const dir = normalizePath(c.path);
-    if (isAppDir(dir)) return sendJson(res, 400, { error: '不能打开软件程序目录' });
+    if (!readableDirOf(c)) return sendJson(res, 400, { error: '该作品本地文件夹已失联' });
+    const dir = normalizePath(readableDirOf(c));
+    if (isReservedAppPath(dir)) return sendJson(res, 400, { error: '不能打开软件程序目录' });
     const rawPage = String(body.page ?? '').trim();
     if (!/^\d+$/.test(rawPage)) return sendJson(res, 400, { error: '页码无效' });
     const page = Number(rawPage);

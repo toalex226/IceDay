@@ -40,7 +40,9 @@ document.addEventListener('wheel', e => {
 /** 刷新完成汇总弹窗：大字显示成功入库/失败数量，明细非零才列；等用户关掉后返回。 */
 async function showRefreshSummaryModal(r) {
   const a = r.archives || {};
-  const unfetched = r.unfetched || 0;
+  const wm = r.worksMeta || {};
+  const rescued = wm.rescued || 0;
+  const unfetched = Math.max(0, (r.unfetched || 0) - rescued);
   const scanOk = Math.max(0, (r.added || 0) - unfetched);
   const archOk = a.ok || 0, archFail = a.failed || 0;
   const okCount = scanOk + archOk;
@@ -61,6 +63,11 @@ async function showRefreshSummaryModal(r) {
   const bundleN = (ab.created || 0) + (ab.migrated || 0) + (ab.updated || 0);
   if (bundleN) details.push(`自动合集 ${bundleN} 个`);
   if (ab.dissolved) details.push(`解散失效自动合集 ${ab.dissolved} 个`);
+  // 书库根目录里的作品数据（如 作品数据/作品数据_*.json）只在真的补了元数据或重建了合集时才提示
+  if (wm.updated) details.push(`作品数据补充 ${wm.updated} 部`);
+  if (rescued) details.push(`作品数据恢复入库 ${rescued} 部`);
+  if (wm.bundlesCreated) details.push(`作品数据重建合集 ${wm.bundlesCreated} 个`);
+  if (wm.warnings?.length) details.push(`作品数据校验未通过 ${wm.warnings.length} 个（已跳过）`);
   if (r.errors?.length) details.push(`书库扫描失败 ${r.errors.length} 个`);
   const none = okCount === 0 && failCount === 0;
   const body = `<div class="refresh-summary">
@@ -80,6 +87,45 @@ async function showRefreshSummaryModal(r) {
     const b = $('#refreshDoneBtn'); if (b) b.onclick = finish;
   });
 }
+/** 新建收藏夹：侧栏「＋」、收藏夹标题行右键、收藏夹项右键菜单共用同一流程。 */
+function newCollectionFlow() {
+  return promptModal('新建收藏夹', '收藏夹名称', '', async v => {
+    try {
+      const r = await api('/api/collections', { method: 'POST', body: { name: v } });
+      state.boot.collections = r.collections; state.expanded.favorites = true;
+      renderNav(); await render(); toast('已创建收藏夹「' + v + '」');
+    } catch (e) { toast(e.message); }
+  });
+}
+/** 重命名收藏夹（仅自建；默认收藏夹内置不可改名）。 */
+function renameCollectionFlow(id) {
+  const c = (state.boot?.collections || []).find(x => x.id === id);
+  if (!c) return toast('收藏夹不存在，请刷新后重试');
+  if (c.builtin) return toast('默认收藏夹不能重命名');
+  return promptModal('重命名收藏夹', '收藏夹名称', c.name || '', async v => {
+    try {
+      const r = await api('/api/collections/rename', { method: 'POST', body: { id, name: v } });
+      state.boot.collections = r.collections;
+      renderNav();
+      if (state.view === 'collection' && state.collectionId === id) await render();
+      toast('收藏夹已重命名为「' + v + '」');
+    } catch (e) { toast(e.message); }
+  });
+}
+/** 删除收藏夹（仅自建；其中收藏的作品移回默认收藏夹，作品与书评保留）。 */
+function deleteCollectionFlow(id) {
+  const c = (state.boot?.collections || []).find(x => x.id === id);
+  if (!c) return toast('收藏夹不存在，请刷新后重试');
+  if (c.builtin) return toast('默认收藏夹不能删除');
+  return askConfirm('删除收藏夹', `<div style="font-size:13px;color:#666;line-height:1.9">删除收藏夹「${esc(c.name || '')}」后，其中的 ${c.count || 0} 部作品会移回默认收藏夹，作品与书评都会保留。</div>`, '删除收藏夹').then(async yes => {
+    if (!yes) return;
+    try { const r = await api('/api/collections?id=' + encodeURIComponent(id), { method: 'DELETE' }); state.boot.collections = r.collections; await bootstrap(); if (state.view === 'collection' && state.collectionId === id) return go('favorites'); await render(); toast('收藏夹已删除'); }
+    catch (e) { toast(e.message); }
+  });
+}
+// P3 前端边界：侧栏「＋」与收藏夹右键菜单共用的三条收藏夹流程，对外经命名空间暴露，避免新增跨文件全局调用点。
+window.IceDay = window.IceDay || {};
+window.IceDay.actionsCollection = { newCollectionFlow, renameCollectionFlow, deleteCollectionFlow };
 document.addEventListener('click', async e => {
   const t = e.target;
   // 点按钮/标签时清掉可能残留的文字选区，避免按钮文字留下灰底“被选中”的样子
@@ -136,21 +182,8 @@ document.addEventListener('click', async e => {
       ? navSidebar('view:' + v, state.view === v, () => go(v)) : go(v);
   }
   if (d.expand) { state.expanded[d.expand] = !state.expanded[d.expand]; return renderNav(); }
-  if ('addcollection' in d) return promptModal('新建收藏夹', '收藏夹名称', '', async v => {
-    try {
-      const r = await api('/api/collections', { method: 'POST', body: { name: v } });
-      state.boot.collections = r.collections; state.expanded.favorites = true;
-      renderNav(); await render(); toast('已创建收藏夹「' + v + '」');
-    } catch (e) { toast(e.message); }
-  });
-  if (d.delcollection) {
-    const c = state.boot.collections.find(x => x.id === d.delcollection);
-    return askConfirm('删除收藏夹', `<div style="font-size:13px;color:#666;line-height:1.9">删除收藏夹「${esc(c?.name || '')}」后，其中的 ${c?.count || 0} 部作品会移回默认收藏夹，作品与书评都会保留。</div>`, '删除收藏夹').then(async yes => {
-      if (!yes) return;
-      try { const r = await api('/api/collections?id=' + encodeURIComponent(d.delcollection), { method: 'DELETE' }); state.boot.collections = r.collections; await bootstrap(); if (state.view === 'collection' && state.collectionId === d.delcollection) return go('favorites'); await render(); toast('收藏夹已删除'); }
-      catch (e) { toast(e.message); }
-    });
-  }
+  if ('addcollection' in d) return newCollectionFlow();
+  if (d.delcollection) return deleteCollectionFlow(d.delcollection);
   if (d.folder) {
     state.expanded.library = true;
     const key = 'folder:' + d.folder, same = state.view === 'folder' && state.folderPath === d.folder;
@@ -164,10 +197,10 @@ document.addEventListener('click', async e => {
       ? navSidebar(key, same, () => go('collection', { collectionId: d.collection })) : go('collection', { collectionId: d.collection });
   }
   if ('back' in d) return goBack();
-  if (d.dupcompare) return showDupCompare(d.dupcompare);
-  if (d.dupbundle) return dupToBundle(d.dupbundle);
-  if (d.dupdelete) return deleteDupItem(d.dupdelete);
-  if (d.duprestore) return restoreDupItem(d.duprestore);
+  if (d.dupcompare) return window.IceDayDuplicates?.showCompare?.(d.dupcompare);
+  if (d.dupbundle) return window.IceDayDuplicates?.toBundle?.(d.dupbundle);
+  if (d.dupdelete) return window.IceDayDuplicates?.deleteItem?.(d.dupdelete);
+  if (d.duprestore) return window.IceDayDuplicates?.restoreItem?.(d.duprestore);
   if (d.failedrestore) return restoreFailedItems([d.failedrestore]);
   if (d.basepreset) {
     const inp = $('#setBase'); if (inp) { inp.value = d.basepreset; inp.focus(); }
@@ -179,9 +212,9 @@ document.addEventListener('click', async e => {
   if (btn.id === 'failedRetryAll') return retryFailedItems();
   if (btn.id === 'failedRestoreSel') return restoreFailedItems([...state.selected]);
   if (btn.id === 'failedRetrySel') return retryFailedItems([...state.selected]);
-  if (btn.id === 'dupRestoreSel') return restoreSelectedDuplicates();
+  if (btn.id === 'dupRestoreSel') return window.IceDayDuplicates?.restoreSelected?.();
   if (btn.id === 'failedListBtn') return openFailedList();
-  if (btn.id === 'dupScanBtn') return offerDuplicateCleanup(true);
+  if (btn.id === 'dupScanBtn') return window.IceDayDuplicates?.offerCleanup?.(true);
   if (btn.id === 'failedOpenBtn') return openFailedLocation();
   if (d.recread) { markRecNav(d.recread); return openRecommended(d.recread); }
   // 合集是虚拟作品、没有可阅读的页面：点卡片主体应进合集详情选分册，而不是尝试阅读。
@@ -262,7 +295,7 @@ document.addEventListener('click', async e => {
   if (btn.id === 'selectBtn') {
     if (state.selectMode) return exitSelectMode();
     // 右上角「选择」按当前页面决定选择模式：失败库带「重抓/移出」，检视库带「移出重复检视库/删除」，其余走通用模式
-    return enterSelectMode(isFailedFolder() ? 'failed' : isDupFolder() ? 'dup' : 'delete');
+    return enterSelectMode(isFailedFolder() ? 'failed' : window.IceDayDuplicates?.isOpen?.() ? 'dup' : 'delete');
   }
   if (btn.id === 'exitSelect') return exitSelectMode();
   if (btn.id === 'selAll') {
@@ -638,7 +671,7 @@ document.addEventListener('click', async e => {
       await showRefreshSummaryModal(r);
       const missing = (state.boot?.folders || []).filter(f => !f.exists);
       if (missing.length) return askRemoveMissingFolders(missing);
-      await offerDuplicateCleanup();
+      await window.IceDayDuplicates?.offerCleanup?.();
     } catch (e) {
       toast('刷新失败：' + e.message);
     } finally {

@@ -2,21 +2,15 @@
 
 /* 添加书库的独立阶段（管道-过滤器）。
  * 每个阶段只接收 ctx、只写 ctx；失败由管道捕获到 stageErrors，不中断后续阶段。 */
-const {
-  applyFetched,
-  archive,
-  comicFromEntry,
-  enrich,
-  importArchive,
-  loadScanIndex,
-  normalizePath,
-  parseMetadataAny,
-  previewEntry,
-  sameWork,
-  scanRoot,
-  store,
-  writeFailureList
-} = require('./api-shared');
+const { applyFetched, importArchive, parseMetadataAny } = require('./services/import-edit');
+const archive = require('./archive');
+const { comicFromEntry, enrich } = require('./metadata');
+const { loadScanIndex, scanRoot } = require('./scanner');
+const { normalizePath } = require('./util');
+const { previewEntry } = require('./services/media');
+const { sameWork } = require('./work-identity');
+const store = require('./store');
+const { writeFailureList } = require('./failed');
 const { applyWorksMeta } = require('./works-meta');
 const { syncAutoBundles } = require('./auto-bundles');
 const { markUnfetched } = require('./failed');
@@ -188,10 +182,16 @@ async function persistStage(ctx) {
 async function finalizeStage(ctx) {
   const purged = store.purgeIgnoredAll();
   const autoBundles = syncAutoBundles(store, ctx.bundles || []);
-  const worksMeta = applyWorksMeta(store, { deferred: true });
+  // 作品数据：固定 data/works-meta.json + 启用中的书库根（含本次新添加的根）里发现的作品数据文件。
+  // persist 阶段已把 ctx.root 加入 store.folders；这里再兜底并入一次，防止取消/断点导致根未登记。
+  const metaRoots = store.folders
+    .filter(f => !f.isDuplicates && !f.isFailed && store.isFolderEnabled(f))
+    .map(f => f.path);
+  if (ctx.root && !metaRoots.some(r => String(r || '').toLowerCase() === String(ctx.root).toLowerCase())) metaRoots.push(ctx.root);
+  const worksMeta = applyWorksMeta(store, { deferred: true, roots: metaRoots });
   const saved = store.save();
   if (!saved) ctx.warnings.push('书库写入失败，最新数据保留在临时文件，下次启动会恢复');
-  if (ctx.failedItems.length) writeFailureList();
+  if (ctx.failedItems.length || worksMeta.rescued) writeFailureList();
   for (const archivePath of ctx.pendingArchiveDeletes) {
     try { require('fs').unlinkSync(archivePath); } catch (e) { if (e.code !== 'ENOENT') ctx.warnings.push('删除原压缩包失败：' + e.message); }
   }

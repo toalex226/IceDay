@@ -4,12 +4,10 @@
  */
 'use strict';
 
-const {
-  fs,
-  path,
-  sendJson,
-  store
-} = require('../api-shared');
+const fs = require('fs');
+const path = require('path');
+const { sendJson } = require('../util');
+const store = require('../store');
 const wp = require('../works-package');
 
 module.exports = async function handleExports(req, res, u, body, rawBgUpload) {
