@@ -28,3 +28,4 @@ data/split-manifests/
 # 仅保留内部隐藏组件 duplicate-review（不在插件列表/商店展示，随抓取插件自动启停）。
 plugins/*
 !plugins/duplicate-review/
+!plugins/screen-lock/

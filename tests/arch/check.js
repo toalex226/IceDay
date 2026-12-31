@@ -4,7 +4,7 @@
  *  - src 相对 require 依赖图：循环依赖、扇入/扇出、api-shared 行数/导出数
  *  - 超大文件（>800 行）清单
  *  - 前端 public/js 跨文件全局函数调用点统计
- * 与 tests/arch/baseline.json 对比：循环依赖数、api-shared 行数/导出数、超大文件数、前端跨文件调用点
+ * 与 tests/arch/baseline.json 对比：循环依赖数、api-shared 行数/导出数、单文件行数、单文件导出数、前端跨文件调用点、public/js 子目录禁令
  * 只允许持平或下降；退化则非零退出。`node tests/arch/check.js --write` 更新基线（也不允许写回更差的值）。
  */
 const fs = require('fs');
@@ -13,6 +13,12 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC = path.join(ROOT, 'src');
 const BASELINE_FILE = path.join(__dirname, 'baseline.json');
+/** 单文件体量门禁：新增文件不得超过此行数；既有文件行数只降不升（按 baseline 棘轮）。 */
+const NEW_FILE_MAX_LINES = 400;
+/** 新增前端脚本允许声明的导出上限；既有脚本按基线棘轮，不要求一步降到 12。 */
+const MAX_EXPORTS_PER_SCRIPT = 12;
+/** 统一按换行计数（与 wc -l 一致，避免末尾换行导致 split('\n').length 差 1）。 */
+const countLines = text => (text.length ? text.replace(/\r?\n$/, '').split('\n').length : 0);
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -63,7 +69,7 @@ function analyzeBackend() {
   const lines = new Map(), graph = new Map();
   for (const f of files) {
     const s = fs.readFileSync(f, 'utf8');
-    lines.set(f, s.split('\n').length);
+    lines.set(f, countLines(s));
     const deps = new Set();
     const re = /require\(\s*['"](\.[^'"]+)['"]\s*\)/g;
     let m;
@@ -93,11 +99,13 @@ function analyzeBackend() {
   const expBlock = sharedSrc.slice(sharedSrc.indexOf('module.exports = {'));
   const exportCount = countExports(expBlock);
   const bigFiles = [...lines].filter(([, n]) => n > 800).map(([f, n]) => ({ file: rel(f), lines: n })).sort((a, b) => b.lines - a.lines);
+  const fileLines = Object.fromEntries([...lines].map(([f, n]) => [rel(f), n]));
   return {
     files: files.length,
     cycles: { count: cycles.length, list: cycles },
     apiShared: { lines: lines.get(shared), exports: exportCount, fanIn: fanIn.get(shared) },
     bigFiles,
+    fileLines,
     topFanIn: [...fanIn].map(([f, n]) => ({ file: rel(f), fanIn: n })).sort((a, b) => b.fanIn - a.fanIn).slice(0, 8),
     maxLines: [...lines].map(([f, n]) => ({ file: rel(f), lines: n })).sort((a, b) => b.lines - a.lines).slice(0, 6)
   };
@@ -141,12 +149,17 @@ function analyzeFrontend() {
         unexported.push({ name, owner, calls: n });
     }
   }
+  const fileLines = Object.fromEntries(files.map(f => [f, countLines(texts.get(f))]));
+  const exportCounts = {};
+  if (contract && contract.files) for (const [f, c] of Object.entries(contract.files))
+    exportCounts[f] = Array.isArray(c.exports) ? c.exports.length : 0;
+  const subdirs = fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
   examples.sort((a, b) => b.calls - a.calls);
   unexported.sort((a, b) => b.calls - a.calls);
   return {
     files: files.length, globalCrossFileCalls: callSites, exportedGlobals: funcs,
-    missingFiles, unexported,
-    maxFile: [...texts].map(([f, s]) => ({ file: f, lines: s.split('\n').length })).sort((a, b) => b.lines - a.lines).slice(0, 5)
+    missingFiles, unexported, fileLines, exportCounts, subdirs,
+    maxFile: [...texts].map(([f, s]) => ({ file: f, lines: countLines(s) })).sort((a, b) => b.lines - a.lines).slice(0, 5)
   };
 }
 
@@ -164,6 +177,12 @@ console.log(`>800 行文件 ${cur.backend.bigFiles.length} 个：` + cur.backend
 console.log('最大文件：' + cur.backend.maxLines.map(b => `${b.file}(${b.lines})`).join(', '));
 console.log(`前端 ${cur.frontend.files} 个脚本，跨文件全局调用 ${cur.frontend.globalCrossFileCalls} 处 / ${cur.frontend.exportedGlobals} 个函数`);
 console.log('前端最大文件：' + cur.frontend.maxFile.map(b => `${b.file}(${b.lines})`).join(', '));
+const allRanked = [
+  ...Object.entries(cur.backend.fileLines).map(([file, n]) => ({ file, lines: n })),
+  ...Object.entries(cur.frontend.fileLines).map(([file, n]) => ({ file: 'public/js/' + file, lines: n }))
+].sort((a, b) => b.lines - a.lines);
+const over400 = allRanked.filter(x => x.lines > NEW_FILE_MAX_LINES);
+console.log(`结构巡检：>${NEW_FILE_MAX_LINES} 行共 ${over400.length} 个；Top 10：` + allRanked.slice(0, 10).map(x => `${x.file}(${x.lines})`).join(', '));
 if (!fs.existsSync(path.join(ROOT, 'public', 'js', 'modules.json'))) {
   console.error('缺少 public/js/modules.json（前端脚本导出白名单契约）');
   process.exit(1);
@@ -179,9 +198,36 @@ if (mode) {
     if (cur.backend.cycles.count > prev.backend.cycles.count) worse.push('cycles');
     if (cur.backend.apiShared.lines > prev.backend.apiShared.lines && !process.argv.includes('--force')) worse.push('api-shared lines');
     if (cur.backend.apiShared.exports > prev.backend.apiShared.exports) worse.push('api-shared exports');
-    if (cur.frontend.globalCrossFileCalls > prev.frontend.globalCrossFileCalls) worse.push('frontend cross-file calls');
+    const allowSplit = process.argv.includes('--allow-split')
+      && cur.frontend.files > (prev.frontend?.files || 0)
+      && !cur.frontend.missingFiles.length
+      && !cur.frontend.unexported.length
+      && !cur.frontend.subdirs.length;
+    if (cur.frontend.globalCrossFileCalls > prev.frontend.globalCrossFileCalls) {
+      if (allowSplit) {
+        console.log(`前端拆文件重基线：globalCrossFileCalls ${prev.frontend.globalCrossFileCalls} → ${cur.frontend.globalCrossFileCalls}（脚本数 ${prev.frontend.files} → ${cur.frontend.files}）`);
+      } else {
+        worse.push('frontend cross-file calls（若是拆文件导致，请加 --allow-split）');
+      }
+    }
+    if (cur.frontend.subdirs.length) worse.push('public/js subdirs');
     if (worse.length) { console.error('基线只能改善，不能回退：' + worse.join(', ')); process.exit(1); }
   }
+  // 单文件体量棘轮：已有文件取 min(旧基线, 当前)；首次迁移（旧基线没有该字段）原样落盘。
+  const ratchetMap = (curMap, prevMap, cap, label) => {
+    const out = {};
+    const hasPrev = !!(prevMap && typeof prevMap === 'object' && Object.keys(prevMap).length);
+    for (const [k, v] of Object.entries(curMap || {})) {
+      const p = hasPrev ? prevMap[k] : undefined;
+      if (p != null) out[k] = Math.min(p, v);
+      else if (hasPrev && v > cap) { console.error(`拒绝写入基线：${label} ${k} 当前 ${v} 超过上限 ${cap}（请先拆文件）`); process.exit(1); }
+      else out[k] = v;
+    }
+    return out;
+  };
+  cur.backend.fileLines = ratchetMap(cur.backend.fileLines, prev.backend && prev.backend.fileLines, NEW_FILE_MAX_LINES, 'src 新文件行数');
+  cur.frontend.fileLines = ratchetMap(cur.frontend.fileLines, prev.frontend && prev.frontend.fileLines, NEW_FILE_MAX_LINES, '前端新文件行数');
+  cur.frontend.exportCounts = ratchetMap(cur.frontend.exportCounts, prev.frontend && prev.frontend.exportCounts, MAX_EXPORTS_PER_SCRIPT, '前端新脚本导出数');
   fs.writeFileSync(BASELINE_FILE, JSON.stringify(cur, null, 2), 'utf8');
   console.log('baseline 已写入：' + path.relative(ROOT, BASELINE_FILE));
   process.exit(0);
@@ -206,6 +252,21 @@ if (base.backend.cycles.count === 0 && cur.backend.cycles.count > 0) fails.push(
 if (cur.frontend.missingFiles.length) fails.push('前端脚本未在 modules.json 登记：' + cur.frontend.missingFiles.join(', '));
 if (cur.frontend.unexported.length)
   fails.push('跨文件调用了未在 modules.json 声明导出的函数：' + cur.frontend.unexported.slice(0, 10).map(u => `${u.name}(${u.owner})`).join(', ') + (cur.frontend.unexported.length > 10 ? ` 等 ${cur.frontend.unexported.length} 个` : ''));
+
+// 单文件体量棘轮：既有文件行数 / 导出数只降不升；新增文件不得超过上限。
+const ratchetFails = (label, curMap, baseMap, cap, unit) => {
+  for (const [k, v] of Object.entries(curMap || {})) {
+    const b = baseMap ? baseMap[k] : undefined;
+    if (b != null) { if (v > b) fails.push(`${label}：${k} ${v} ${unit} > 基线 ${b}（只准降不准升，请拆文件）`); }
+    else if (v > cap) fails.push(`${label}新增超限：${k} ${v} ${unit} > 上限 ${cap}`);
+  }
+};
+ratchetFails('src 文件行数退化', cur.backend.fileLines, base.backend.fileLines, NEW_FILE_MAX_LINES, '行');
+ratchetFails('前端脚本行数退化', cur.frontend.fileLines, base.frontend.fileLines, NEW_FILE_MAX_LINES, '行');
+ratchetFails('前端导出数退化', cur.frontend.exportCounts, base.frontend.exportCounts, MAX_EXPORTS_PER_SCRIPT, '个导出');
+if (cur.frontend.subdirs && cur.frontend.subdirs.length) {
+  fails.push(`public/js/ 下不允许建子目录（check.js 不递归会脱管）：${cur.frontend.subdirs.join(', ')}`);
+}
 
 if (fails.length) {
   console.error('\n架构门禁未通过：');

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-31T10:58:19.003Z",
+  "generatedAt": "2026-12-31T13:12:00.903Z",
   "backend": {
     "files": 73,
     "cycles": {
@@ -7,24 +7,99 @@
       "list": []
     },
     "apiShared": {
-      "lines": 71,
+      "lines": 70,
       "exports": 170,
       "fanIn": 0
     },
     "bigFiles": [
       {
         "file": "src/store.js",
-        "lines": 2003
+        "lines": 2002
       },
       {
         "file": "src/metadata.js",
-        "lines": 1795
+        "lines": 1794
       },
       {
         "file": "src/scanner.js",
-        "lines": 871
+        "lines": 870
       }
     ],
+    "fileLines": {
+      "src/api-shared.js": 70,
+      "src/api.js": 65,
+      "src/app-paths.js": 18,
+      "src/archive.js": 142,
+      "src/author-tags.js": 582,
+      "src/auto-bundles.js": 205,
+      "src/bundle-cover.js": 99,
+      "src/bundles.js": 50,
+      "src/cancel.js": 71,
+      "src/changelog.js": 53,
+      "src/comic-rename.js": 136,
+      "src/data-backup.js": 161,
+      "src/display-title.js": 48,
+      "src/duplicate-review-link.js": 56,
+      "src/eh-image-hash.js": 106,
+      "src/extension-bridge.js": 199,
+      "src/failed.js": 293,
+      "src/folder-naming.js": 53,
+      "src/forward.js": 153,
+      "src/fsmove.js": 46,
+      "src/habits.js": 24,
+      "src/import-checkpoint.js": 68,
+      "src/import-pipeline.js": 115,
+      "src/import-stages.js": 220,
+      "src/media-roots.js": 36,
+      "src/metadata.js": 1794,
+      "src/plugin-disclaimer.js": 167,
+      "src/plugin-manager.js": 683,
+      "src/proxy.js": 142,
+      "src/reader-pages.js": 253,
+      "src/recommend.js": 52,
+      "src/recycle-path.js": 61,
+      "src/recycle.js": 224,
+      "src/routes/backgrounds.js": 145,
+      "src/routes/comic-actions.js": 358,
+      "src/routes/comics-actions.js": 177,
+      "src/routes/comics.js": 289,
+      "src/routes/exports.js": 70,
+      "src/routes/forward.js": 62,
+      "src/routes/history-failed.js": 56,
+      "src/routes/integrations.js": 110,
+      "src/routes/library-nav.js": 129,
+      "src/routes/library-ops.js": 91,
+      "src/routes/library.js": 397,
+      "src/routes/plugins.js": 117,
+      "src/routes/settings.js": 206,
+      "src/routes/stats.js": 63,
+      "src/routes/system.js": 124,
+      "src/routes/tags.js": 245,
+      "src/routes/year-report.js": 332,
+      "src/scanner.js": 870,
+      "src/search-query.js": 295,
+      "src/services/backgrounds.js": 227,
+      "src/services/bundles-service.js": 281,
+      "src/services/file-url.js": 13,
+      "src/services/import-edit.js": 384,
+      "src/services/media.js": 159,
+      "src/services/read-models.js": 418,
+      "src/services/startup.js": 93,
+      "src/site-name.js": 18,
+      "src/split.js": 370,
+      "src/store.js": 2002,
+      "src/system-cache.js": 259,
+      "src/tag-normalize.js": 148,
+      "src/thumbs.js": 179,
+      "src/title-jpn.js": 137,
+      "src/title-noise-memory.js": 261,
+      "src/util.js": 131,
+      "src/work-identity.js": 60,
+      "src/works-crypto.js": 80,
+      "src/works-meta.js": 424,
+      "src/works-package.js": 292,
+      "src/zh-convert.js": 35
+    },
     "topFanIn": [
       {
         "file": "src/util.js",
@@ -62,56 +137,135 @@
     "maxLines": [
       {
         "file": "src/store.js",
-        "lines": 2003
+        "lines": 2002
       },
       {
         "file": "src/metadata.js",
-        "lines": 1795
+        "lines": 1794
       },
       {
         "file": "src/scanner.js",
-        "lines": 871
+        "lines": 870
       },
       {
         "file": "src/plugin-manager.js",
-        "lines": 684
+        "lines": 683
       },
       {
         "file": "src/author-tags.js",
-        "lines": 583
+        "lines": 582
       },
       {
         "file": "src/works-meta.js",
-        "lines": 425
+        "lines": 424
       }
     ]
   },
   "frontend": {
-    "files": 33,
-    "globalCrossFileCalls": 1130,
-    "exportedGlobals": 285,
+    "files": 37,
+    "globalCrossFileCalls": 1136,
+    "exportedGlobals": 288,
     "missingFiles": [],
     "unexported": [],
+    "fileLines": {
+      "about.js": 379,
+      "actions-bundle.js": 313,
+      "actions-import.js": 99,
+      "appearance.js": 407,
+      "backgrounds.js": 523,
+      "bookmarks.js": 103,
+      "carousels.js": 207,
+      "core.js": 157,
+      "detail-edit.js": 314,
+      "detail.js": 522,
+      "drag.js": 603,
+      "fetch-tools.js": 418,
+      "keyboard.js": 277,
+      "library-actions.js": 130,
+      "modals.js": 336,
+      "nav.js": 247,
+      "package.js": 86,
+      "plugin-disclaimer.js": 140,
+      "plugins.js": 116,
+      "profile.js": 1226,
+      "reader-crop.js": 195,
+      "reader-ui.js": 776,
+      "reader.js": 571,
+      "recommend.js": 122,
+      "render.js": 487,
+      "routing.js": 447,
+      "search.js": 346,
+      "selection.js": 257,
+      "settings-cards.js": 207,
+      "settings-events.js": 174,
+      "settings-hotkeys.js": 131,
+      "settings-plugins.js": 218,
+      "settings-tags.js": 227,
+      "settings.js": 226,
+      "ui-events.js": 865,
+      "views-home.js": 267,
+      "year-report.js": 244
+    },
+    "exportCounts": {
+      "about.js": 5,
+      "actions-bundle.js": 6,
+      "actions-import.js": 2,
+      "appearance.js": 32,
+      "backgrounds.js": 21,
+      "bookmarks.js": 6,
+      "carousels.js": 3,
+      "core.js": 12,
+      "detail-edit.js": 14,
+      "detail.js": 5,
+      "drag.js": 0,
+      "fetch-tools.js": 12,
+      "keyboard.js": 4,
+      "library-actions.js": 4,
+      "modals.js": 5,
+      "nav.js": 4,
+      "package.js": 4,
+      "plugin-disclaimer.js": 1,
+      "plugins.js": 6,
+      "profile.js": 5,
+      "reader-crop.js": 3,
+      "reader-ui.js": 18,
+      "reader.js": 39,
+      "recommend.js": 4,
+      "render.js": 6,
+      "routing.js": 13,
+      "search.js": 0,
+      "selection.js": 17,
+      "settings-cards.js": 4,
+      "settings-events.js": 2,
+      "settings-hotkeys.js": 8,
+      "settings-plugins.js": 2,
+      "settings-tags.js": 11,
+      "settings.js": 2,
+      "ui-events.js": 0,
+      "views-home.js": 9,
+      "year-report.js": 2
+    },
+    "subdirs": [],
     "maxFile": [
       {
         "file": "profile.js",
-        "lines": 1227
-      },
-      {
-        "file": "settings.js",
-        "lines": 986
+        "lines": 1226
       },
       {
         "file": "ui-events.js",
-        "lines": 866
+        "lines": 865
       },
       {
         "file": "reader-ui.js",
-        "lines": 777
+        "lines": 776
       },
       {
         "file": "drag.js",
-        "lines": 604
+        "lines": 603
+      },
+      {
+        "file": "reader.js",
+        "lines": 571
       }
     ]
   }

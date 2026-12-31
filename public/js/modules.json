@@ -1,5 +1,5 @@
 {
-  "note": "前端脚本边界契约（P3）：exports 为本文件允许被其它文件直接调用的全局函数白名单。新增脚本必须在此登记；跨文件调用未声明的导出会被 npm run arch:check 拒绝。新代码优先走 window.IceDay.<域> 命名空间。",
+  "note": "前端脚本边界契约（P3）：exports 为本文件允许被其它文件直接调用的全局函数白名单。新增脚本必须在此登记；跨文件调用未声明的导出会被 npm run arch:check 拒绝。新代码优先走 window.IceDay.<域> 命名空间。新增脚本必须登记；单文件 ≤ 400 行；单脚本导出 ≤ 12 个；超限文件只能拆，不得追加。",
   "files": {
     "about.js": {
       "lines": 380,
@@ -390,6 +390,15 @@
         "updateSelectionUI"
       ]
     },
+    "settings-cards.js": {
+      "lines": 207,
+      "exports": [
+        "applySetCards",
+        "applySettingsCategory",
+        "gotoSettingsCard",
+        "playViewEnter"
+      ]
+    },
     "settings-events.js": {
       "lines": 147,
       "exports": [
@@ -397,30 +406,46 @@
         "refreshReaderCache"
       ]
     },
-    "settings.js": {
-      "lines": 966,
+    "settings-hotkeys.js": {
+      "lines": 131,
       "exports": [
+        "HOTKEY_ACTIONS",
         "actionKey",
-        "applySetCards",
-        "applySettingsCategory",
         "currentHotkey",
-        "gotoSettingsCard",
         "hotkeyLabel",
-        "ignFieldLabel",
+        "hotkeyRowsHtml",
         "isHotkeyEvent",
-        "loadMergeCandidates",
+        "renderHotkeyPanel",
+        "saveHotkey"
+      ]
+    },
+    "settings-plugins.js": {
+      "lines": 218,
+      "exports": [
         "mountExtraPlugin",
-        "openSortMenu",
+        "paintPluginCard"
+      ]
+    },
+    "settings-tags.js": {
+      "lines": 227,
+      "exports": [
+        "IGN_FIELDS",
+        "ignFieldLabel",
+        "ignFieldPlaceholder",
+        "ignScopeHintText",
+        "loadMergeCandidates",
         "paintIgnoredCard",
         "paintMergeBoard",
-        "paintPluginCard",
         "paintSimilarCard",
         "paintSimilarList",
-        "playViewEnter",
         "refreshTagCards",
-        "renderHotkeyPanel",
-        "saveHotkey",
-        "tagUi",
+        "tagUi"
+      ]
+    },
+    "settings.js": {
+      "lines": 226,
+      "exports": [
+        "openSortMenu",
         "viewSettings"
       ]
     },
