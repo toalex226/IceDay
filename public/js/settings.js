@@ -492,14 +492,15 @@ async function loadEhentaiPlugin() {
   await loadPluginFrontend(p);
   return typeof window.IceDayEhentaiTag?.batchHtml === 'function';
 }
-/** 设置页里「自动抓取 / 批量抓取元数据 JMComic」两块内容由 JMComic-Tag-Skill 插件提供；未安装/未加载就显示停用提示。 */
+/** 设置页里「自动抓取 / 批量抓取元数据 JMComic」两块内容由 JMComic-Tag-Skill 插件提供；
+ *  只有下载（安装）了该插件包才在设置里出现，未安装时两个插槽保持空白，不留占位卡片。 */
 async function mountJmExtraCards() {
   const a = $('#setFetchSlot'), b = $('#setBatchSlot');
   if (!a || !b) return;
   const p = pluginById('JMComic-Tag-Skill');
   if (!p || !p.installed) {
-    a.innerHTML = '<div class="set-card" data-setcat="extra"><h2>自动抓取</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 未安装。</div></div>';
-    b.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据 JMComic</h2><div class="hint" style="margin:0">JMComic-Tag-Skill 未安装。</div></div>';
+    a.innerHTML = '';
+    b.innerHTML = '';
     return;
   }
   if (!p.enabled) {
@@ -519,13 +520,14 @@ async function mountJmExtraCards() {
     const m = $('#extraPluginMsg'); if (m) m.textContent = e.message;
   }
 }
-/** 设置页里「批量抓取元数据 Ehentai」由 Ehentai-Tag 插件提供，紧跟在 JMComic 批量抓取卡片下方。 */
+/** 设置页里「批量抓取元数据 Ehentai」由 Ehentai-Tag 插件提供，紧跟在 JMComic 批量抓取卡片下方；
+ *  只有下载（安装）了该插件包才出现，未安装时插槽保持空白。 */
 async function mountEhentaiBatchCard() {
   const slot = $('#setEhBatchSlot');
   if (!slot) return;
   const p = pluginById('Ehentai-Tag');
   if (!p || !p.installed) {
-    slot.innerHTML = '<div class="set-card" data-setcat="extra"><h2>批量抓取元数据 Ehentai</h2><div class="hint" style="margin:0">Ehentai-Tag 未安装。</div></div>';
+    slot.innerHTML = '';
     return;
   }
   if (!p.enabled) {
@@ -580,6 +582,7 @@ const SET_CARD_META = {
   setNavSection: ['<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>', '导航栏常驻、收纳还是悬停展开'],
   setHarmony: ['<path d="M17.9 17.9A10.4 10.4 0 0112 20c-6 0-10-8-10-8a18.5 18.5 0 015.1-5.9"/><path d="M9.9 4.2A9.3 9.3 0 0112 4c6 0 10 8 10 8a18.5 18.5 0 01-2.2 3.2"/><path d="M14.1 14.1a3 3 0 01-4.2-4.2"/><path d="M2 2l20 20"/>', '启动默认、模糊强度与退出密码'],
   setScreenLock: ['<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>', '全屏遮罩与锁屏密码'],
+  setScreenLockStyle: ['<circle cx="12" cy="12" r="7"/><path d="M12 5a7 7 0 017 7" stroke-width="2.2"/><circle cx="12" cy="12" r="1.6"/>', '锁屏圆环的四套外观，默认暖纸'],
   setFolders: ['<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>', '管理已添加的书库目录'],
   setGeneral: ['<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', '阅读历史保留多少页'],
   setExports: ['<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>', '查看并打开打包生成的文件'],
@@ -776,7 +779,7 @@ function viewSettings() {
   <div class="settings-layout">
     <nav class="settings-cats" aria-label="设置分类">
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>${['压缩设置', window.IceDayHarmony ? '和谐模式' : '', window.IceDayScreenLock ? '锁屏' : ''].filter(Boolean).join(' · ')}</small></button>
-      <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>阅读习惯 · 背景主题 · 白边裁剪</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>${['阅读习惯', '背景主题', '白边裁剪', window.IceDayScreenLock ? '锁屏外观' : ''].filter(Boolean).join(' · ')}</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'tags' ? 'active' : ''}" data-settingscat="tags"><svg viewBox="0 0 24 24"><path d="M12.6 3.4l8 8a1.5 1.5 0 010 2.1l-7.1 7.1a1.5 1.5 0 01-2.1 0l-8-8V3.4h9.2z"/><circle cx="7.6" cy="7.6" r="1.3"/></svg><span>标签库设置</span><small>无效标签 · 合并标签 · 相似标签</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>书库 · 常规 · 快捷键</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'extra' ? 'active' : ''}" data-settingscat="extra"><svg viewBox="0 0 24 24"><path d="M12 2l3 3-3 3-3-3zM5 9l3 3-3 3-3-3zM19 9l3 3-3 3-3-3zM12 16l3 3-3 3-3-3z"/><path d="M9 5h6M5 12h6M13 12h6M9 19h6"/></svg><span>额外设置</span><small>批量抓取 · 自动抓取 · 插件包</small></button>
@@ -846,6 +849,7 @@ function viewSettings() {
       <input type="color" id="setNavTextColor" value="${esc(navTextColorVal() || '#1f2937')}" title="自定义颜色">
       <span class="hint" style="margin:0">选完即生效</span></div>
   </section>
+  <div id="setScreenLockStyleSlot"></div>
   <section class="set-card" id="setNavSection" data-setcat="general"><h2>左侧导航栏</h2>
     <div class="form-row"><label>显示方式</label>
       <select id="setNavModeSel" style="width:260px">
