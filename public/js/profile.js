@@ -367,7 +367,7 @@ function profileFeaturedGridCols(n) {
 }
 /** 精选展柜内容（展示态用）。 */
 function featuredGridHtml(featured, emptyHint) {
-  if (!featured.length) return `<div class="hint" style="margin:0 14px">${esc(emptyHint)}</div>`;
+  if (!featured.length) return `<div class="profile-empty">${esc(emptyHint)}</div>`;
   const fpCols = profileFeaturedGridCols(featured.length);
   return `<div class="profile-featured-grid" style="--fp-cols:${fpCols}">${featured.map(c => `
     <button type="button" class="profile-featured ${c.harmonyExempt ? 'harmony-exempt' : ''}" data-detail="${esc(c.id)}" title="${esc(c.title)}">
@@ -469,7 +469,7 @@ function profileReviewDrawerCandHtml(ed, reviews) {
 /** 「我的书评」编辑区（#reviewsBody 内容），按风格分流 A/B/C。 */
 function profileReviewBodyHtml(ed, reviews) {
   const style = profileReviewStyle();
-  if (!reviews.length) return '<div class="empty" style="padding:26px">还没有写过书评</div>';
+  if (!reviews.length) return '<div class="profile-empty">还没有写过书评</div>';
   const shown = profileEditShownReviews(ed, reviews);
   const shownIds = shown.map(r => String(r.id));
   const full = shown.length >= PROFILE_REVIEW_SHOW_MAX;
@@ -477,7 +477,7 @@ function profileReviewBodyHtml(ed, reviews) {
     const rest = reviews.filter(r => !shownIds.includes(String(r.id)));
     const cards = shown.length
       ? `<div class="pe-review-grid">${shown.map((r, i) => profileReviewCardHtml(r, i, `<button type="button" class="pe-corner on" data-pe="pr-rm" data-id="${esc(String(r.id))}" title="点击取消展示">✓ 展示中</button>`, true)).join('')}</div>`
-      : '<div class="empty" style="padding:22px">未选择展示的书评，从下方添加</div>';
+      : '<div class="profile-empty">未选择展示的书评，从下方添加</div>';
     const rows = rest.length
       ? rest.map(r => profileReviewRowHtml(r, full ? 'pr-add-full' : 'pr-add', String(r.id), full ? '已满' : '＋ 展示', full ? 'dis' : '')).join('')
       : '<div class="pe-empty pe-empty-pad">全部书评都在展示中了</div>';
@@ -619,7 +619,7 @@ function profileFeaturedBodyHtml(ed) {
 /** 我的收藏展柜编辑区（#favoritesBody 内容），按风格分流 1/2/3。 */
 function profileFavoritesBodyHtml(ed, favorites) {
   const style = profileShowcaseStyle();
-  if (!favorites.length) return '<div class="hint" style="margin:0 14px">还没有收藏作品</div>';
+  if (!favorites.length) return '<div class="profile-empty">还没有收藏作品</div>';
   const list = profileEditShownFavorites(ed, favorites), n = list.length;
   const colsOf = cells => Math.max(4, profileFavGridCols(cells));
   if (style === '3') {
@@ -1134,8 +1134,8 @@ function viewProfile() {
   const reviewsHtml = `<section class="profile-section showcase">
     ${showcaseHead('我的书评', editing ? profileReviewToolsHtml(ed, reviews) : '')}
     <div id="reviewsBody">${editing ? profileReviewBodyHtml(ed, reviews) : (reviews.length
-      ? (shownReviews.length ? reviewListHtml(shownReviews) : '<div class="empty" style="padding:26px">未选择展示的书评</div>')
-      : '<div class="empty" style="padding:26px">还没有写过书评</div>')}</div>
+      ? (shownReviews.length ? reviewListHtml(shownReviews) : '<div class="profile-empty">未选择展示的书评</div>')
+      : '<div class="profile-empty">还没有写过书评</div>')}</div>
     ${editing ? `<div id="prOverlayHost">${profileReviewOverlayHtml(ed, reviews)}</div>` : ''}
   </section>`;
   const asideHtml = `<aside class="profile-aside">
@@ -1213,8 +1213,8 @@ function viewProfile() {
         <section class="profile-section profile-favorites-section showcase">
           ${showcaseHead('我的收藏', editing ? profileShowcaseToolsHtml('fav', ed, favorites) : '')}
           <div id="favoritesBody">${editing ? profileFavoritesBodyHtml(ed, favorites) : (favorites.length
-            ? (shownFavorites.length ? favoriteGridHtml(shownFavorites) : '<div class="empty" style="padding:26px">未选择展示的收藏</div>')
-            : '<div class="hint" style="margin:0">还没有收藏作品</div>')}</div>
+            ? (shownFavorites.length ? favoriteGridHtml(shownFavorites) : '<div class="profile-empty">未选择展示的收藏</div>')
+            : '<div class="profile-empty">还没有收藏作品</div>')}</div>
           ${editing && editShowStyle === '3' ? `<div id="peWallFav">${profileWallHtml('fav', ed, favorites, favorites)}</div>` : ''}
         </section>
         ${editing ? `<div id="peOverlayHost">${profileShowcaseOverlayHtml(ed, favorites)}</div>` : ''}
