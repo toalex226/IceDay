@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-31T13:12:00.903Z",
+  "generatedAt": "2026-12-31T13:26:52.905Z",
   "backend": {
     "files": 73,
     "cycles": {
@@ -162,7 +162,7 @@
     ]
   },
   "frontend": {
-    "files": 37,
+    "files": 41,
     "globalCrossFileCalls": 1136,
     "exportedGlobals": 288,
     "missingFiles": [],
@@ -175,6 +175,10 @@
       "backgrounds.js": 523,
       "bookmarks.js": 103,
       "carousels.js": 207,
+      "clicks-library-detail.js": 171,
+      "clicks-nav-reader.js": 164,
+      "clicks-settings-misc.js": 291,
+      "clicks-settings-tags.js": 227,
       "core.js": 157,
       "detail-edit.js": 314,
       "detail.js": 522,
@@ -202,7 +206,7 @@
       "settings-plugins.js": 218,
       "settings-tags.js": 227,
       "settings.js": 226,
-      "ui-events.js": 865,
+      "ui-events.js": 98,
       "views-home.js": 267,
       "year-report.js": 244
     },
@@ -214,6 +218,10 @@
       "backgrounds.js": 21,
       "bookmarks.js": 6,
       "carousels.js": 3,
+      "clicks-library-detail.js": 0,
+      "clicks-nav-reader.js": 0,
+      "clicks-settings-misc.js": 0,
+      "clicks-settings-tags.js": 0,
       "core.js": 12,
       "detail-edit.js": 14,
       "detail.js": 5,
@@ -252,10 +260,6 @@
         "lines": 1226
       },
       {
-        "file": "ui-events.js",
-        "lines": 865
-      },
-      {
         "file": "reader-ui.js",
         "lines": 776
       },
@@ -266,6 +270,10 @@
       {
         "file": "reader.js",
         "lines": 571
+      },
+      {
+        "file": "backgrounds.js",
+        "lines": 523
       }
     ]
   }

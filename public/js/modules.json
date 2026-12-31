@@ -111,6 +111,22 @@
         "setupRecommendCarousel"
       ]
     },
+    "clicks-library-detail.js": {
+      "lines": 171,
+      "exports": []
+    },
+    "clicks-nav-reader.js": {
+      "lines": 164,
+      "exports": []
+    },
+    "clicks-settings-misc.js": {
+      "lines": 291,
+      "exports": []
+    },
+    "clicks-settings-tags.js": {
+      "lines": 227,
+      "exports": []
+    },
     "core.js": {
       "lines": 158,
       "exports": [
@@ -450,7 +466,7 @@
       ]
     },
     "ui-events.js": {
-      "lines": 833,
+      "lines": 98,
       "exports": []
     },
     "views-home.js": {
