@@ -1,0 +1,208 @@
+/* IceDay 锁屏插件样式：全屏遮罩高于阅读器、通用弹窗和忙碌遮罩。
+ * 锁定时只显示一枚转动的圆环（不含「锁屏」文字与锁图标），点按圆环才浮出密码面板。
+ * 四套外观：paper 暖纸（默认） / hush 静默 / aurora 流光 / dial 夜航仪表。
+ * 所有选择器都收在 .screen-lock-layer 之下，不影响页面其它部分。 */
+.screen-lock-layer{position:fixed;inset:0;z-index:20000;overflow:hidden;color:#2c261d;
+  font-family:"Inter","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;user-select:none}
+.screen-lock-layer[hidden]{display:none}
+.screen-lock-layer *{box-sizing:border-box}
+body.screen-locked{overflow:hidden}
+
+/* ---------- 舞台与圆环 ---------- */
+.sl-stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.sl-orb{position:relative;z-index:1;display:grid;place-items:center;border:0;background:none;padding:0;cursor:pointer;outline:none;
+  -webkit-tap-highlight-color:transparent;transition:transform .35s ease,opacity .35s ease,filter .3s ease}
+.sl-orb:focus-visible{outline:2px solid rgba(74,63,49,.45);outline-offset:10px;border-radius:50%}
+.sl-orb > span{display:none}
+.sl-dial{display:none}
+.sl-content{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+
+/* ---------- 密码面板（各主题共用结构，按主题用 order 排版） ---------- */
+.sl-auth{position:absolute;z-index:2;display:flex;flex-direction:column;opacity:0;transform:scale(.94) translateY(8px);pointer-events:none;
+  transition:opacity .28s ease,transform .36s cubic-bezier(.2,.85,.25,1)}
+.screen-lock-layer.sl-authing .sl-auth{opacity:1;transform:none;pointer-events:auto}
+.screen-lock-layer.sl-authing .sl-orb{opacity:.22;transform:scale(.94)}
+.sl-hud{display:none}
+.sl-title{text-align:center}
+.sl-sub{text-align:center;font-size:10.5px;letter-spacing:.08em}
+.sl-pin-wrap{position:relative;display:flex;justify-content:center;align-items:center;cursor:text}
+.sl-dots{display:flex;justify-content:center;align-items:center}
+.sl-dots .sl-dot{transition:background .15s,box-shadow .15s,transform .15s}
+.sl-pin{position:absolute;inset:0;width:100%;height:100%;opacity:0;border:0;background:transparent;font-size:16px;cursor:text;outline:none;padding:0}
+.sl-err{min-height:16px;font-size:11.5px;line-height:1.5;letter-spacing:.02em;opacity:0;transition:opacity .2s}
+.sl-auth.sl-err-on .sl-err{opacity:1}
+.sl-auth.sl-err-on .sl-dots{animation:slShake .34s cubic-bezier(.36,.07,.19,.97)}
+.sl-pad{display:none}
+
+@keyframes slSpin{to{transform:rotate(360deg)}}
+@keyframes slBreath{0%,100%{opacity:.45;transform:scale(.92)}50%{opacity:1;transform:scale(1.06)}}
+@keyframes slShake{10%,90%{transform:translateX(-1px)}20%,80%{transform:translateX(2px)}30%,50%,70%{transform:translateX(-4px)}40%,60%{transform:translateX(4px)}}
+
+/* =====================================================================
+   暖纸 CALM PAPER（默认）
+   ===================================================================== */
+.screen-lock-layer.sl-theme-paper{color:#2c261d;background-color:#f3efe6;box-shadow:inset 0 0 130px rgba(120,98,62,.12);
+  background-image:radial-gradient(130% 110% at 50% 0%,rgba(255,255,255,.78),transparent 55%),
+    repeating-linear-gradient(0deg,rgba(105,88,60,.035) 0 1px,transparent 1px 3px),
+    repeating-linear-gradient(90deg,rgba(105,88,60,.022) 0 1px,transparent 1px 4px)}
+.sl-theme-paper .sl-orb{width:124px;height:124px}
+.sl-theme-paper .sl-orb::before{content:"";position:absolute;width:118px;height:118px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,rgba(120,98,62,.08),transparent 68%);animation:slBreath 4.6s ease-in-out infinite}
+.sl-theme-paper .sl-ring{display:block;width:58px;height:58px;border-radius:50%;border:1.7px solid rgba(58,47,34,.13);
+  border-top-color:#4a3f31;border-right-color:rgba(74,63,49,.34);animation:slSpin 1.15s linear infinite}
+.sl-theme-paper .sl-orb:hover{transform:scale(1.04)}
+.sl-theme-paper .sl-orb:hover .sl-ring{border-top-color:#241d14;border-right-color:rgba(36,29,20,.45)}
+.sl-theme-paper .sl-orb:focus-visible{outline:2px solid rgba(74,63,49,.45);outline-offset:10px}
+.sl-theme-paper .sl-auth{order:0;width:min(330px,80%);padding:30px 30px 22px;border-radius:14px;background:#fbf8f1;border:1px solid rgba(70,55,35,.1);
+  box-shadow:0 32px 70px -18px rgba(70,55,35,.30),inset 0 1px 0 rgba(255,255,255,.9)}
+.sl-theme-paper .sl-title{order:1;font-family:"Songti SC","Noto Serif SC","STSong",serif;font-size:18px;letter-spacing:.22em;color:#3a3125;font-weight:600;text-indent:.22em}
+.sl-theme-paper .sl-title::after{content:"";display:block;width:26px;height:1px;background:rgba(58,49,37,.3);margin:13px auto 0}
+.sl-theme-paper .sl-pin-wrap{order:2;margin-top:16px;padding:2px 0 12px;border-bottom:1px solid rgba(60,50,38,.22);transition:border-color .25s}
+.sl-theme-paper .sl-pin-wrap:focus-within{border-color:rgba(58,49,37,.72)}
+.sl-theme-paper .sl-dots{gap:15px;min-height:20px}
+.sl-theme-paper .sl-dot{width:8px;height:8px;border-radius:50%;background:rgba(60,50,38,.15)}
+.sl-theme-paper .sl-dot.on{background:#3a3226;transform:scale(1.08)}
+.sl-theme-paper .sl-err{order:3;color:#a8502d}
+.sl-theme-paper .sl-sub{order:4;color:rgba(70,60,45,.42)}
+
+/* =====================================================================
+   静默 HUSH
+   ===================================================================== */
+.screen-lock-layer.sl-theme-hush{color:#e9edf4;background:radial-gradient(120% 130% at 50% 38%,#11151c 0%,#0a0c11 46%,#050608 100%)}
+.sl-theme-hush .sl-stage::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(42% 42% at 50% 50%,rgba(130,160,210,.06),transparent 72%)}
+.sl-theme-hush .sl-orb{width:132px;height:132px}
+.sl-theme-hush .sl-orb::before{content:"";position:absolute;width:112px;height:112px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,rgba(165,195,240,.10),transparent 66%);animation:slBreath 3.8s ease-in-out infinite}
+.sl-theme-hush .sl-ring{display:block;width:62px;height:62px;border-radius:50%;border:2px solid rgba(240,245,255,.07);
+  border-top-color:#eef3fc;border-right-color:rgba(238,243,252,.42);animation:slSpin 1.05s linear infinite;filter:drop-shadow(0 0 6px rgba(200,220,255,.22))}
+.sl-theme-hush .sl-orb:hover{transform:scale(1.04)}
+.sl-theme-hush .sl-orb:hover .sl-ring{border-top-color:#fff;filter:drop-shadow(0 0 9px rgba(210,228,255,.38))}
+.sl-theme-hush .sl-orb:focus-visible{outline:2px solid rgba(130,150,180,.55);outline-offset:10px}
+.sl-theme-hush .sl-auth{width:min(330px,78%);padding:26px 26px 20px;border-radius:24px;background:rgba(20,23,30,.72);border:1px solid rgba(255,255,255,.09);
+  box-shadow:0 30px 80px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.06);
+  -webkit-backdrop-filter:blur(26px) saturate(130%);backdrop-filter:blur(26px) saturate(130%)}
+.sl-theme-hush .sl-title{order:1;margin-bottom:20px;font-size:10.5px;letter-spacing:.22em;color:rgba(225,233,246,.5);font-weight:600}
+.sl-theme-hush .sl-pin-wrap{order:2;padding:4px 0 12px}
+.sl-theme-hush .sl-dots{gap:14px;min-height:22px}
+.sl-theme-hush .sl-dot{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.15)}
+.sl-theme-hush .sl-dot.on{background:#f0f4fb;transform:scale(1.1);box-shadow:0 0 10px rgba(240,244,251,.35)}
+.sl-theme-hush .sl-err{order:3;color:#ff9d9d}
+.sl-theme-hush .sl-sub{display:none}
+
+/* =====================================================================
+   流光 AURORA
+   ===================================================================== */
+.screen-lock-layer.sl-theme-aurora{color:#e6edff;background:#060813}
+.sl-theme-aurora .sl-aurora{position:absolute;inset:-22%;z-index:0;filter:blur(46px);opacity:.62;pointer-events:none}
+.sl-theme-aurora .sl-aurora::before,.sl-theme-aurora .sl-aurora::after{content:"";position:absolute;border-radius:50%;mix-blend-mode:screen}
+.sl-theme-aurora .sl-aurora::before{width:58%;height:70%;left:6%;top:10%;
+  background:radial-gradient(closest-side,rgba(59,130,246,.55),rgba(59,130,246,0) 70%);animation:slDrift1 17s ease-in-out infinite alternate}
+.sl-theme-aurora .sl-aurora::after{width:56%;height:66%;right:4%;bottom:2%;
+  background:radial-gradient(closest-side,rgba(45,212,191,.32),rgba(45,212,191,0) 70%);animation:slDrift2 21s ease-in-out infinite alternate}
+.sl-theme-aurora .sl-stage::before{content:"";position:absolute;left:50%;top:50%;width:70%;height:92%;transform:translate(-50%,-50%);pointer-events:none;
+  background:radial-gradient(closest-side,rgba(139,92,246,.20),transparent 70%);filter:blur(30px);animation:slDrift3 15s ease-in-out infinite alternate}
+.sl-theme-aurora .sl-stage::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(100% 100% at 50% 50%,transparent 38%,rgba(3,5,10,.74) 100%)}
+@keyframes slDrift1{from{transform:translate(-8%,-6%) scale(1)}to{transform:translate(14%,10%) scale(1.16)}}
+@keyframes slDrift2{from{transform:translate(6%,8%) scale(1.05)}to{transform:translate(-12%,-8%) scale(.94)}}
+@keyframes slDrift3{from{opacity:.55}to{opacity:1}}
+.sl-theme-aurora .sl-orb{width:120px;height:120px}
+.sl-theme-aurora .sl-orb::before{content:"";position:absolute;width:122px;height:122px;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,rgba(125,180,255,.16),rgba(167,139,250,.08) 46%,transparent 72%);filter:blur(2px);animation:slBreath 4.2s ease-in-out infinite}
+.sl-theme-aurora .sl-ring-a,.sl-theme-aurora .sl-ring-b{display:block;position:absolute;border-radius:50%;
+  -webkit-mask:radial-gradient(farthest-side,#0000 calc(100% - 2.5px),#000 0);mask:radial-gradient(farthest-side,#0000 calc(100% - 2.5px),#000 0)}
+.sl-theme-aurora .sl-ring-a{width:80px;height:80px;animation:slSpin 2.3s linear infinite;
+  background:conic-gradient(from 0deg,transparent 0 16%,rgba(147,197,253,.14) 34%,#93c5fd 66%,#c4b5fd 86%,transparent 97%)}
+.sl-theme-aurora .sl-ring-b{width:58px;height:58px;opacity:.85;animation:slSpin 1.5s linear infinite reverse;
+  background:conic-gradient(from 180deg,transparent 0 52%,rgba(94,234,212,.95) 90%,transparent 100%)}
+.sl-theme-aurora .sl-orb:hover{transform:scale(1.05)}
+.sl-theme-aurora .sl-orb:hover .sl-ring-a{filter:drop-shadow(0 0 6px rgba(147,197,253,.55))}
+.sl-theme-aurora .sl-orb:focus-visible{outline:2px solid rgba(147,197,253,.55);outline-offset:10px}
+.sl-theme-aurora .sl-auth{width:min(340px,80%);padding:26px 26px 20px;border-radius:26px;border:1px solid transparent;
+  background:linear-gradient(rgba(9,14,27,.74),rgba(9,14,27,.74)) padding-box,linear-gradient(140deg,rgba(147,197,253,.65),rgba(167,139,250,.26) 42%,rgba(94,234,212,.55)) border-box;
+  -webkit-backdrop-filter:blur(26px) saturate(135%);backdrop-filter:blur(26px) saturate(135%);
+  box-shadow:0 34px 90px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.07);transition:opacity .3s ease,transform .44s cubic-bezier(.2,1.12,.3,1)}
+.sl-theme-aurora .sl-title{order:1;font-size:15px;letter-spacing:.1em;color:#eaf1ff;font-weight:600}
+.sl-theme-aurora .sl-sub{order:2;margin-top:6px;font-size:10.5px;letter-spacing:.16em;color:rgba(190,205,235,.45)}
+.sl-theme-aurora .sl-pin-wrap{order:3;margin-top:18px;padding:2px 0 13px;border-bottom:1px solid rgba(160,185,235,.16);transition:border-color .25s}
+.sl-theme-aurora .sl-pin-wrap:focus-within{border-color:rgba(147,197,253,.55)}
+.sl-theme-aurora .sl-dots{gap:16px;min-height:20px}
+.sl-theme-aurora .sl-dot{width:8px;height:8px;border-radius:50%;background:rgba(170,190,235,.22)}
+.sl-theme-aurora .sl-dot.on{background:linear-gradient(135deg,#93c5fd,#a78bfa 55%,#5eead4);box-shadow:0 0 12px rgba(147,197,253,.6);transform:scale(1.22)}
+.sl-theme-aurora .sl-err{order:4;color:#fda4af}
+
+/* =====================================================================
+   夜航仪表 NOCTURNE DIAL
+   ===================================================================== */
+.screen-lock-layer.sl-theme-dial{color:#dbeafe;background:#050a12;background-image:radial-gradient(rgba(125,190,255,.11) 1px,transparent 1.3px);background-size:24px 24px;background-position:center}
+.sl-theme-dial .sl-stage::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(92% 92% at 50% 46%,transparent 34%,rgba(2,6,12,.82) 100%)}
+.sl-theme-dial .sl-orb{width:128px;height:128px}
+.sl-theme-dial .sl-dial{display:block;overflow:visible}
+.sl-theme-dial .sl-ticks{fill:none;stroke:rgba(148,197,255,.30);stroke-width:3.4;stroke-linecap:round;stroke-dasharray:.6 6.468}
+.sl-theme-dial .sl-thin{fill:none;stroke:rgba(148,197,255,.12);stroke-width:1}
+.sl-theme-dial .sl-arc{fill:none;stroke:#67e8f9;stroke-width:1.8;stroke-linecap:round;stroke-dasharray:86 253.3;transform-origin:60px 60px;
+  animation:slSpin 2.6s linear infinite;filter:drop-shadow(0 0 5px rgba(103,232,249,.55))}
+.sl-theme-dial .sl-core{fill:#67e8f9;opacity:.85;transform-origin:60px 60px;animation:slPulse 3s ease-in-out infinite}
+@keyframes slPulse{0%,100%{opacity:.45}50%{opacity:1}}
+.sl-theme-dial .sl-orb:hover{transform:scale(1.04)}
+.sl-theme-dial .sl-orb:hover .sl-arc{stroke:#a5f3fc;filter:drop-shadow(0 0 8px rgba(103,232,249,.8))}
+.sl-theme-dial .sl-orb:hover .sl-ticks{stroke:rgba(148,197,255,.5)}
+.sl-theme-dial .sl-orb:focus-visible{outline:2px solid rgba(103,232,249,.55);outline-offset:10px}
+.screen-lock-layer.sl-theme-dial.sl-authing .sl-orb{opacity:0;transform:scale(.86);pointer-events:none}
+.sl-theme-dial .sl-auth{width:min(272px,74%);padding:17px 20px 15px;border-radius:6px;background:rgba(5,11,20,.9);border:1px solid rgba(103,232,249,.22);
+  box-shadow:0 26px 70px rgba(0,0,0,.6),0 0 34px rgba(103,232,249,.06);
+  font-family:ui-monospace,"Cascadia Mono",Consolas,"SFMono-Regular",monospace;transform:translateY(8px) scale(.98)}
+.sl-theme-dial .sl-auth::before,.sl-theme-dial .sl-auth::after{content:"";position:absolute;width:10px;height:10px;border:1px solid rgba(103,232,249,.55);pointer-events:none}
+.sl-theme-dial .sl-auth::before{top:-1px;left:-1px;border-right:0;border-bottom:0}
+.sl-theme-dial .sl-auth::after{bottom:-1px;right:-1px;border-left:0;border-top:0}
+.sl-theme-dial .sl-hud{display:flex;justify-content:space-between;align-items:center;font-size:9px;letter-spacing:.24em;color:rgba(148,197,255,.55);margin-bottom:8px}
+.sl-theme-dial .sl-hud em{font-style:normal;color:#67e8f9}
+.sl-theme-dial .sl-title,.sl-theme-dial .sl-sub{display:none}
+.sl-theme-dial .sl-pin-wrap{justify-content:flex-start;min-height:30px;padding:4px 2px 8px;border-bottom:1px solid rgba(103,232,249,.25);transition:border-color .25s,box-shadow .25s}
+.sl-theme-dial .sl-pin-wrap:focus-within{border-color:rgba(103,232,249,.78);box-shadow:0 1px 0 rgba(103,232,249,.35)}
+.sl-theme-dial .sl-dots{justify-content:flex-start;gap:11px;min-height:18px}
+.sl-theme-dial .sl-dot{width:7px;height:7px;border-radius:1px;background:rgba(103,232,249,.2);transform:rotate(45deg)}
+.sl-theme-dial .sl-dot.on{background:#67e8f9;box-shadow:0 0 8px rgba(103,232,249,.65);transform:rotate(45deg) scale(1.15)}
+.sl-theme-dial .sl-err{order:3;text-align:left;font-size:10px;letter-spacing:.08em;color:#fb7185;margin-top:6px}
+.sl-theme-dial .sl-pad{order:4;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+.sl-theme-dial .sl-pad button{appearance:none;border:1px solid rgba(148,197,255,.14);background:rgba(148,197,255,.03);color:#cfe4ff;height:30px;border-radius:4px;
+  font-family:inherit;font-size:12.5px;cursor:pointer;transition:background .15s,border-color .15s,color .15s;letter-spacing:.04em}
+.sl-theme-dial .sl-pad button:hover{background:rgba(103,232,249,.1);border-color:rgba(103,232,249,.45);color:#e0fbff}
+.sl-theme-dial .sl-pad button:active{transform:translateY(1px)}
+
+/* 尊重系统「减少动态效果」：停掉背景漂移，圆环保留但放慢。 */
+@media (prefers-reduced-motion:reduce){
+  .sl-theme-aurora .sl-aurora::before,.sl-theme-aurora .sl-aurora::after,.sl-theme-aurora .sl-stage::before,
+  .sl-theme-paper .sl-orb::before,.sl-theme-hush .sl-orb::before,.sl-theme-aurora .sl-orb::before,.sl-theme-dial .sl-core{animation:none}
+  .sl-theme-paper .sl-ring,.sl-theme-hush .sl-ring{animation-duration:2.2s}
+}
+
+/* ---------- 设置页「锁屏外观」卡片（个性化设置） ---------- */
+.sl-theme-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media(max-width:900px){.sl-theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.sl-theme-opt{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--line,#e2e8f0);border-radius:12px;background:#fff;text-align:left;cursor:pointer;
+  font:inherit;color:inherit;transition:border-color .15s,background .15s,box-shadow .15s}
+.sl-theme-opt:hover{border-color:var(--accent,#3b82f6);background:var(--accent-soft,#eff6ff)}
+.sl-theme-opt.on{border-color:var(--accent,#3b82f6);background:var(--accent-soft,#eff6ff);box-shadow:inset 0 0 0 1px var(--accent,#3b82f6)}
+.sl-theme-opt b{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--text,#1f2937)}
+.sl-theme-opt b em{font-style:normal;font-size:10px;font-weight:600;padding:1px 6px;border-radius:99px;background:rgba(74,63,49,.1);color:#5b4c36;letter-spacing:.04em}
+.sl-theme-opt small{font-size:11.5px;line-height:1.5;color:var(--muted,#64748b)}
+.sl-thumb{position:relative;display:grid;place-items:center;height:72px;border-radius:8px;overflow:hidden}
+.sl-thumb i{display:block;width:26px;height:26px;border-radius:50%;border:2px solid}
+.sl-theme-opt:hover .sl-thumb i{animation:slSpin 1.2s linear infinite}
+.sl-thumb-paper{background:#f3efe6;box-shadow:inset 0 0 24px rgba(120,98,62,.14)}
+.sl-thumb-paper i{border-color:rgba(58,47,34,.16);border-top-color:#4a3f31;border-right-color:rgba(74,63,49,.36)}
+.sl-thumb-hush{background:radial-gradient(120% 130% at 50% 38%,#161b24 0%,#0a0c11 55%,#050608 100%)}
+.sl-thumb-hush i{border-color:rgba(240,245,255,.08);border-top-color:#eef3fc;border-right-color:rgba(238,243,252,.42)}
+.sl-thumb-aurora{background:radial-gradient(70% 90% at 24% 22%,rgba(59,130,246,.5),transparent 70%),radial-gradient(70% 90% at 78% 80%,rgba(45,212,191,.32),transparent 70%),#070b16}
+.sl-thumb-aurora i{border-color:rgba(147,197,253,.16);border-top-color:#93c5fd;border-right-color:#c4b5fd}
+.sl-thumb-dial{background:#050a12;background-image:radial-gradient(rgba(125,190,255,.14) 1px,transparent 1.3px);background-size:10px 10px}
+.sl-thumb-dial i{border-style:dashed;border-color:rgba(148,197,255,.28);border-top-color:#67e8f9;border-right-color:#67e8f9}
+
+@media(max-width:480px){
+  .sl-theme-paper .sl-auth{width:min(330px,86%);padding:26px 22px 20px}
+  .sl-theme-hush .sl-auth{width:min(330px,84%)}
+}
