@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-31T13:26:52.905Z",
+  "generatedAt": "2026-12-31T13:30:18.604Z",
   "backend": {
-    "files": 73,
+    "files": 81,
     "cycles": {
       "count": 0,
       "list": []
@@ -12,10 +12,6 @@
       "fanIn": 0
     },
     "bigFiles": [
-      {
-        "file": "src/store.js",
-        "lines": 2002
-      },
       {
         "file": "src/metadata.js",
         "lines": 1794
@@ -87,7 +83,15 @@
       "src/services/startup.js": 93,
       "src/site-name.js": 18,
       "src/split.js": 370,
-      "src/store.js": 2002,
+      "src/store/class.js": 58,
+      "src/store/ignored.js": 311,
+      "src/store/library.js": 357,
+      "src/store/normalize.js": 269,
+      "src/store/persist.js": 251,
+      "src/store/save.js": 291,
+      "src/store/shared.js": 162,
+      "src/store/tags.js": 383,
+      "src/store.js": 21,
       "src/system-cache.js": 259,
       "src/tag-normalize.js": 148,
       "src/thumbs.js": 179,
@@ -103,15 +107,11 @@
     "topFanIn": [
       {
         "file": "src/util.js",
-        "fanIn": 43
-      },
-      {
-        "file": "src/store.js",
-        "fanIn": 30
+        "fanIn": 49
       },
       {
         "file": "src/scanner.js",
-        "fanIn": 16
+        "fanIn": 18
       },
       {
         "file": "src/services/read-models.js",
@@ -120,6 +120,10 @@
       {
         "file": "src/failed.js",
         "fanIn": 10
+      },
+      {
+        "file": "src/tag-normalize.js",
+        "fanIn": 9
       },
       {
         "file": "src/media-roots.js",
@@ -135,10 +139,6 @@
       }
     ],
     "maxLines": [
-      {
-        "file": "src/store.js",
-        "lines": 2002
-      },
       {
         "file": "src/metadata.js",
         "lines": 1794
@@ -158,6 +158,10 @@
       {
         "file": "src/works-meta.js",
         "lines": 424
+      },
+      {
+        "file": "src/services/read-models.js",
+        "lines": 418
       }
     ]
   },
