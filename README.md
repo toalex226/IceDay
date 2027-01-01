@@ -7,19 +7,19 @@
 
 
 一个轻量的本地漫画书库管理与阅读**桌面客户端**。界面参考简洁的桌面书库风格，作品详情页参考常见漫画站的信息布局。
-**v0.48**，纯本地运行，不上传任何文件，也不内置任何漫画内容。项目原名 ChasteStorage，自 v0.31 起更名为 IceDay。各版本的完整改动见 [更新日志 CHANGELOG.md](CHANGELOG.md)。
+**v0.49**，纯本地运行，不上传任何文件，也不内置任何漫画内容。项目原名 ChasteStorage，自 v0.31 起更名为 IceDay。各版本的完整改动见 [更新日志 CHANGELOG.md](CHANGELOG.md)。
 
-> **绿色便携版（不用安装 Node.js）**：到 [GitHub Releases](https://github.com/toalex226/IceDay/releases) 最新版本页面，在 **Assets** 里下载 `IceDay-v<版本>-win-x64-portable.zip`（v0.48 约 128 MB），解压后双击 `IceDay.exe` 即可使用。下载与首次运行步骤见下方 [运行（绿色便携版，无需安装 Node.js）](#运行绿色便携版无需安装-nodejs)；开发者本地构建用 `npm run build:portable`。
+> **绿色便携版（不用安装 Node.js）**：到 [GitHub Releases](https://github.com/toalex226/IceDay/releases) 最新版本页面，在 **Assets** 里下载 `IceDay-v<版本>-win-x64-portable.zip`（v0.49 约 128 MB），解压后双击 `IceDay.exe` 即可使用。下载与首次运行步骤见下方 [运行（绿色便携版，无需安装 Node.js）](#运行绿色便携版无需安装-nodejs)；开发者本地构建用 `npm run build:portable`。
 
 ## 运行（绿色便携版，无需安装 Node.js）
 
 适合只想直接使用软件、不想安装 Node.js 的情况（Windows x64）。便携版与源码版**功能一致**（同一份 `src/`、`public/`、`desktop/` 与内置插件），只是不带 `.git`、`tests/`、`tools/`、`node_modules/`，并裁剪了 Electron 除中英文外的语言包。
 
-1. **下载**：打开 [GitHub Releases](https://github.com/toalex226/IceDay/releases)，选择版本（例如 v0.48），展开 **Assets**，下载 `IceDay-v<版本>-win-x64-portable.zip`（v0.48 的文件名为 `IceDay-v0.48.0-win-x64-portable.zip`，约 128 MB）。
+1. **下载**：打开 [GitHub Releases](https://github.com/toalex226/IceDay/releases)，选择版本（例如 v0.49），展开 **Assets**，下载 `IceDay-v<版本>-win-x64-portable.zip`（v0.49 的文件名为 `IceDay-v0.49.0-win-x64-portable.zip`，约 128 MB）。
    - 如果 Assets 里只有 `Source code (zip)` / `Source code (tar.gz)`，说明那个版本还没附便携包，可以用下面的「运行（桌面客户端）」源码方式启动，或换一个有便携包的版本。
-   - 直接下载链接格式：`https://github.com/toalex226/IceDay/releases/download/v<版本>/IceDay-v<完整版本>-win-x64-portable.zip`（如 `.../download/v0.48/IceDay-v0.48.0-win-x64-portable.zip`）。
+   - 直接下载链接格式：`https://github.com/toalex226/IceDay/releases/download/v<版本>/IceDay-v<完整版本>-win-x64-portable.zip`（如 `.../download/v0.49/IceDay-v0.49.0-win-x64-portable.zip`）。
 
-2. **解除锁定（建议先做）**：右键下载好的 zip →「属性」→ 勾选 **「解除锁定」**→ 确定；或在 PowerShell 执行 `Unblock-File "路径\IceDay-v0.48.0-win-x64-portable.zip"`。从网络下载的压缩包带「来自其他计算机」标记，解除后解压出的程序被 Windows 拦截的概率会低一些。
+2. **解除锁定（建议先做）**：右键下载好的 zip →「属性」→ 勾选 **「解除锁定」**→ 确定；或在 PowerShell 执行 `Unblock-File "路径\IceDay-v0.49.0-win-x64-portable.zip"`。从网络下载的压缩包带「来自其他计算机」标记，解除后解压出的程序被 Windows 拦截的概率会低一些。
 
 3. **解压到可写目录**：例如 `D:\IceDay` 或 U 盘，**不要**放在 `C:\Program Files` 这类需要管理员权限或只读的位置——便携版的书库、设置和缓存都写在软件自己的目录里。
 

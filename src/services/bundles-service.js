@@ -199,11 +199,11 @@ function dissolveBundle(bundle) {
 }
 
 /** 长按拖动合并：把 source 拖到 target 上松手（一次请求完成，只改归属与合集记录，不动作品/文件）。
- *  合集名只在「普通→普通」新建时由位置最靠前那部（锚点）确定，之后任何拖拽都不改名。
- *  普通→普通：新建合集以位置最靠前那部为首位与位置锚点，合集占它原来的位置；
- *  普通→合集：追加到目标合集最后，目标合集标题与原有顺序不变；
- *  合集→普通：新建合集 [目标, ...被拖合集全部成员]（合集排在目标后面），标题沿用被拖合集原名；
- *  合集→合集：被拖合集成员整体追加到目标合集最后，目标标题不变，源合集壳解散。 */
+ *  顺序统一遵循「被拖动的那块叠在上面，排在前面」：
+ *  普通→普通：新建合集 [被拖作品, 目标作品]，位置/默认标题/副标题/封面仍锚定书库最靠前那部；
+ *  普通→合集：[被拖作品, ...目标合集成员]，目标合集标题与 addedAt 不变；
+ *  合集→普通：新建合集 [...被拖合集成员, 目标作品]，标题沿用被拖合集原名；
+ *  合集→合集：[...被拖合集成员, ...目标合集成员]，目标标题不变，源合集壳解散。 */
 function mergeByDrop(sourceId, targetId) {
   const sid = String(sourceId || '').trim();
   const tid = String(targetId || '').trim();
@@ -231,23 +231,22 @@ function mergeByDrop(sourceId, targetId) {
   let altTitleFrom = null;
   let anchorForCreate = '';
   if (srcIsBundle && dstIsBundle) {
-    // 合集→合集：被拖合集成员整体追加到目标合集最后，目标标题不变。
-    ids = validateBundleIds([...(dst.bundleIds || []), ...(src.bundleIds || [])], dst.id, src.id);
+    // 合集→合集：被拖合集成员整体排在目标合集前面，目标标题不变。
+    ids = validateBundleIds([...(src.bundleIds || []), ...(dst.bundleIds || [])], dst.id, src.id);
     title = String(dst.title || '').trim() || dstShown || '未命名合集';
   } else if (srcIsBundle) {
-    // 合集→普通：目标作品在前、被拖合集成员依次排在后面；沿用被拖合集原标题（含双语副标题），不因落点改名。
-    ids = validateBundleIds([tid, ...(src.bundleIds || [])], '', src.id);
+    // 合集→普通：被拖合集成员在前、目标作品排在后面；沿用被拖合集原标题（含双语副标题），不因落点改名。
+    ids = validateBundleIds([...(src.bundleIds || []), tid], '', src.id);
     title = String(src.title || '').trim() || srcShown || '未命名合集';
     altTitleFrom = src;
   } else if (dstIsBundle) {
-    // 普通→合集：排到目标合集最后一部，目标合集标题与原有顺序不变。
-    ids = validateBundleIds([...(dst.bundleIds || []), sid], dst.id);
+    // 普通→合集：被拖作品叠到目标合集最前，目标合集标题与 addedAt 不变。
+    ids = validateBundleIds([sid, ...(dst.bundleIds || [])], dst.id);
     title = String(dst.title || '').trim() || dstShown || '未命名合集';
   } else {
-    // 普通→普通：以在书库位置最靠前的一部为锚点（addedAt 最大，平手取先出现者），合集占它原位置并沿用它做标题/副标题/封面/成员首位。
+    // 普通→普通：被拖作品在首位、被压住的目标排第二；位置/标题/副标题/封面仍锚定书库最靠前（addedAt 最大）那部。
     ids = validateBundleIds([sid, tid]);
     anchorForCreate = bundleAnchorId(ids);
-    ids = [anchorForCreate, ...ids.filter(id => id !== anchorForCreate)];
     const anchor = store.comic(anchorForCreate);
     title = String(anchor?.title || '').trim() || '未命名合集';
     altTitleFrom = anchor;
@@ -270,10 +269,10 @@ function mergeByDrop(sourceId, targetId) {
     if (altTitleFrom && altTitleFrom.altTitle && !bundle.altTitle) { bundle.altTitle = altTitleFrom.altTitle; store.save(); }
   }
   let message;
-  if (srcIsBundle && dstIsBundle) message = `已把合集「${srcShown}」的 ${srcMemberCount} 部作品追加到「${dstShown}」最后`;
-  else if (srcIsBundle) message = `已把合集「${srcShown}」的 ${srcMemberCount} 部作品排到「${dstShown}」后面，并组成新合集`;
-  else if (dstIsBundle) message = `已把「${srcShown}」排到合集「${dstShown}」最后`;
-  else message = `已把「${srcShown}」与「${dstShown}」合并为合集`;
+  if (srcIsBundle && dstIsBundle) message = `已把合集「${srcShown}」的 ${srcMemberCount} 部作品叠到「${dstShown}」前面`;
+  else if (srcIsBundle) message = `已把合集「${srcShown}」的 ${srcMemberCount} 部作品叠到「${dstShown}」上面，并组成新合集`;
+  else if (dstIsBundle) message = `已把「${srcShown}」叠到合集「${dstShown}」最前`;
+  else message = `已把「${srcShown}」叠到「${dstShown}」上面，合并为合集`;
   if (released) message += `，其中 ${released} 部已移出抓取失败库`;
   return { bundle, message };
 }
