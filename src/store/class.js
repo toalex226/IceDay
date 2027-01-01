@@ -1,13 +1,13 @@
 'use strict';
 /** Store 类构造：初始化目录、恢复临时文件、加载数据、执行启动归一化与作品数据包自动应用。 */
 const fs = require('fs');
-const { DATA_DIR } = require('./shared');
-
+const { DATA_DIR } = require('./shared'); const upgradeBackup = require('../upgrade-backup');
 class Store {
   constructor() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     // 上次保存若卡在 rename（Windows 文件占用 / 进程被强关），tmp 里是比正式文件更新的数据，先恢复。
     this.recoverTmp();
+    try { upgradeBackup.checkUpgradeBackup(); } catch (e) { console.warn('[IceDay] 升级备份检查失败：' + e.message); }
     this.data = this.load();
     // 每天首次启动（或跨天首次写盘）时把当前磁盘数据留一份轮转快照，供异常/误操作回滚。
     this._snapshotDay = '';

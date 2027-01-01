@@ -85,18 +85,18 @@ function hasSnapshotOn(day, root = backupRoot()) {
 }
 
 function pruneSnapshots(root, keep = DEFAULT_KEEP) {
-  const all = listSnapshots(root);
+  const isProtected = dir => { const m = readJson(path.join(dir, 'meta.json')); return !!(m.ok && m.value && m.value.reason === 'upgrade'); };
+  const all = listSnapshots(root).filter(s => !isProtected(s.dir));
   for (const s of all.slice(Math.max(1, keep))) {
     try { fs.rmSync(s.dir, { recursive: true, force: true }); }
     catch (e) { console.warn(`[IceDay] 清理旧自动备份失败（${s.name}）：${e.message}`); }
   }
 }
-
 /**
  * 创建一份快照。library 必须存在且有效（有作品）；user 存在时才带。
  * 返回快照目录，失败或不满足条件返回 null（仅告警，绝不抛错影响主流程）。
  */
-function createSnapshot({ libraryFile, userFile, root = backupRoot(), keep = DEFAULT_KEEP, now = new Date() } = {}) {
+function createSnapshot({ libraryFile, userFile, root = backupRoot(), keep = DEFAULT_KEEP, now = new Date(), extra = null } = {}) {
   if (!libraryFile || !isValidLibrary(libraryFile)) return null;
   try {
     fs.mkdirSync(root, { recursive: true });
@@ -117,7 +117,7 @@ function createSnapshot({ libraryFile, userFile, root = backupRoot(), keep = DEF
         files[USER_NAME] = true;
       }
       fs.writeFileSync(path.join(tmp, 'meta.json'), JSON.stringify({
-        createdAt: now.toISOString(), app: 'IceDay', files
+        createdAt: now.toISOString(), app: 'IceDay', files, ...(extra && typeof extra === 'object' ? extra : {})
       }, null, 2), 'utf8');
       fs.renameSync(tmp, finalDir);
       pruneSnapshots(root, keep);

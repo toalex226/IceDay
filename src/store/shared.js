@@ -151,7 +151,7 @@ const DEFAULT = () => ({
     autoCrop: false, cropTolerance: 28, cropSmartBg: true,
     // 阅读画质：超大页面在阅读器里按需降采样成 JPEG 缓存（data/page-cache/），不改原图。
     // auto=长边 3000px / high=4000px / original=不处理。只影响阅读器请求（read=1）。
-    readerPageQuality: 'auto' },
+    readerPageQuality: 'auto', autoBackup: true },
   createdAt: nowISO()
 });
 

@@ -9,7 +9,31 @@
 一个轻量的本地漫画书库管理与阅读**桌面客户端**。界面参考简洁的桌面书库风格，作品详情页参考常见漫画站的信息布局。
 **v0.46**，纯本地运行，不上传任何文件，也不内置任何漫画内容。项目原名 ChasteStorage，自 v0.31 起更名为 IceDay。各版本的完整改动见 [更新日志 CHANGELOG.md](CHANGELOG.md)。
 
-> **绿色便携版**：运行 `npm run build:portable` 可在 `output/` 下生成无需安装 Node.js 的绿色瘦身目录与 zip 分发包（裁剪冗余语言包后约 312 MB / zip 约 140 MB），双击 `IceDay.exe` 即可使用；运行 `npm run verify:portable` 可一键验收体积、语法与启动冒烟。
+> **绿色便携版（不用安装 Node.js）**：到 [GitHub Releases](https://github.com/toalex226/IceDay/releases) 最新版本页面，在 **Assets** 里下载 `IceDay-v<版本>-win-x64-portable.zip`（v0.46 约 128 MB），解压后双击 `IceDay.exe` 即可使用。下载与首次运行步骤见下方 [运行（绿色便携版，无需安装 Node.js）](#运行绿色便携版无需安装-nodejs)；开发者本地构建用 `npm run build:portable`。
+
+## 运行（绿色便携版，无需安装 Node.js）
+
+适合只想直接使用软件、不想安装 Node.js 的情况（Windows x64）。便携版与源码版**功能一致**（同一份 `src/`、`public/`、`desktop/` 与内置插件），只是不带 `.git`、`tests/`、`tools/`、`node_modules/`，并裁剪了 Electron 除中英文外的语言包。
+
+1. **下载**：打开 [GitHub Releases](https://github.com/toalex226/IceDay/releases)，选择版本（例如 v0.46），展开 **Assets**，下载 `IceDay-v<版本>-win-x64-portable.zip`（v0.46 的文件名为 `IceDay-v0.46.0-win-x64-portable.zip`，约 128 MB）。
+   - 如果 Assets 里只有 `Source code (zip)` / `Source code (tar.gz)`，说明那个版本还没附便携包，可以用下面的「运行（桌面客户端）」源码方式启动，或换一个有便携包的版本。
+   - 直接下载链接格式：`https://github.com/toalex226/IceDay/releases/download/v<版本>/IceDay-v<完整版本>-win-x64-portable.zip`（如 `.../download/v0.46/IceDay-v0.46.0-win-x64-portable.zip`）。
+
+2. **解除锁定（建议先做）**：右键下载好的 zip →「属性」→ 勾选 **「解除锁定」**→ 确定；或在 PowerShell 执行 `Unblock-File "路径\IceDay-v0.46.0-win-x64-portable.zip"`。从网络下载的压缩包带「来自其他计算机」标记，解除后解压出的程序被 Windows 拦截的概率会低一些。
+
+3. **解压到可写目录**：例如 `D:\IceDay` 或 U 盘，**不要**放在 `C:\Program Files` 这类需要管理员权限或只读的位置——便携版的书库、设置和缓存都写在软件自己的目录里。
+
+4. **启动**：双击 `IceDay.exe`。若 Windows 弹出「Windows 已保护你的电脑」或「此应用可能对电脑有害」：点 **「更多信息」→「仍要运行」**。这是因为 `IceDay.exe` 是改名的 Electron 主程序、没有代码签名，未签名的新 exe 会被 SmartScreen 默认提示；只要压缩包来自本仓库的 Releases 即可放行。（如果提示的是具体病毒名而不是上面的保护页，请不要运行，并把提示原文反馈出来。）
+
+5. **首次打开**：书库为空。需要抓取标签、和谐模式、呼吸背景色等功能时，到「设置 → 插件包管理 → 插件商店」下载安装（抓取插件首次启用前需阅读并确认免责声明）；锁屏 `screen-lock` 与重复检视库 `duplicate-review` 已内置在便携包里，不用再装。
+
+6. **数据在哪**：便携版的数据全部保存在自己的 `resources\app\data\` 里（`library.json`、`user.json`、封面缓存、`delete\` 回收站、插件与插件状态等），整个文件夹拷走即可带走书库与设置。自动备份默认写到「文档\IceDayBackups」（可用环境变量 `ICEDAY_BACKUP_DIR` 改到便携版目录内）：每天首次启动备份一份、轮转保留最近 5 份；可在「设置 → 通用设置 → 数据备份」查看备份目录、手动点「立即备份」或关闭每日自动备份。
+
+7. **升级（只替换程序文件，保留 `data`）**：**升级只替换程序文件，保留 `resources\app\data`**。推荐把新版本 zip 解压到一个新目录，再把旧目录的 `resources\app\data\` 整个复制到新目录相同位置；如果直接解压覆盖旧目录，也**绝对不要删除、清空或覆盖 `resources\app\data\`**，不要让解压工具用新的空 `data` 替换旧 `data`。新版本首次启动如果检测到版本变化且已有书库，会自动强制创建一份「升级备份」（独立标记、不会被每日轮转清理，即使关闭了每日自动备份也会执行）；不同版本一般可直接沿用数据。
+
+8. **关于体积**：便携版目录约 282 MB（zip 约 128 MB），其中约 280 MB 是 Electron 运行时（Chromium 内核 + Node），应用代码只有约 2.5 MB；这是自带内核换取「不装 Node、不依赖系统浏览器的 WebView」的代价，不是压缩能明显解决的。
+
+9. **开发者本地构建**：`npm run build:portable` 会在 `output/` 生成 `IceDay-v<版本>-portable/` 目录与 `IceDay-v<版本>-win-x64-portable.zip`；`npm run verify:portable` 可一键验收体积、语法与启动冒烟。构建需要先 `npm install`。
 
 ## 运行（桌面客户端）
 
@@ -25,7 +49,7 @@ npm start        # 等价于 electron .
 
 可选：`start-browser.bat` 或 `npm run server` 以浏览器模式启动（<http://127.0.0.1:17820>），一般仅用于调试。
 端口可用 `PORT=xxxx node server.js` 修改。
-数据保存在 `data/library.json`（作品库）与 `data/user.json`（用户数据与设置），图片始终从本地磁盘按路径读取。每天首次启动/跨天首次保存时自动在 `Documents\IceDayBackups` 留一份轮转快照（`library.json` + `user.json`，每天一份、保留最近 5 份，约 22.7MB）；数据文件损坏会自动从最近一份有效快照恢复，损坏件另存 `data/*.corrupt-*.bak`。
+数据保存在 `data/library.json`（作品库）与 `data/user.json`（用户数据与设置），图片始终从本地磁盘按路径读取。每天首次启动/跨天首次保存时自动在 `Documents\IceDayBackups` 留一份轮转快照（`library.json` + `user.json`，每天一份、保留最近 5 份，约 22.7MB）；版本升级后首次启动会额外强制备份一份升级快照（不参与轮转清理，不受每日自动备份开关影响）；可在「设置 → 通用设置 → 数据备份」关闭每日自动备份或手动立即备份。数据文件损坏会自动从最近一份有效快照恢复，损坏件另存 `data/*.corrupt-*.bak`。
 
 ## 添加书库
 

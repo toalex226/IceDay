@@ -16,7 +16,7 @@ class StorePersistMixin {
    */
   _snapshotDaily() {
     const day = dataBackup.dayStamp(new Date());
-    if (this._snapshotDay === day) return;
+    if (this.settings.autoBackup === false || this._snapshotDay === day) return;
     try {
       const root = dataBackup.backupRoot();
       if (dataBackup.hasSnapshotOn(day, root)) { this._snapshotDay = day; return; }

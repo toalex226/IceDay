@@ -16,7 +16,6 @@ module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
 
-
   // 网络代理：查看/应用设置。应用后立刻对 Chromium 网络栈生效，无需重启。
   if (p === '/api/proxy/status' && method === 'GET') {
     return sendJson(res, 200, { proxy: store.settings.proxy || '', system: await detectProxyAuto() });
@@ -198,6 +197,7 @@ module.exports = async function handleSettings(req, res, u, body, rawBgUpload) {
       if (!['1', '2', '3'].includes(v)) return sendJson(res, 400, { error: '精选与收藏编辑方式无效' });
       body.profileShowcaseStyle = v;
     }
+    if ('autoBackup' in body) body.autoBackup = !!body.autoBackup;
     Object.assign(store.settings, body);
     store.save();
     return sendJson(res, 200, { settings: publicSettings() });

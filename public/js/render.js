@@ -147,7 +147,7 @@ async function render(opts = {}) {
       // 先等批量抓取状态取回再挂插件卡片：否则它的异步回包会晚到，把重抓失败写进
       // #batchStatus 的提示盖回旧状态（如「待抓取 N 部」）。
       paintColorPicker(); refreshLostStatus(); refreshProxyStatus(); refreshBrowserStatus();
-      refreshExportsCard(); refreshReaderCache(); await refreshTagCards();
+      refreshExportsCard(); refreshReaderCache(); await refreshTagCards(); window.IceDay?.backup?.refresh?.();
       await refreshBatchStatus();
       paintPluginCard(); await mountExtraPlugin();
       // 禁漫账号密码框由抓取插件 mountExtraPlugin() 插入 DOM，必须在它之后回填，

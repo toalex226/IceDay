@@ -18,7 +18,7 @@ function viewSettings() {
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'security' ? 'active' : ''}" data-settingscat="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.4-8 9-4.6-.6-8-4-8-9V6z"/></svg><span>安全设置</span><small>${['压缩设置', window.IceDayHarmony ? '和谐模式' : '', window.IceDayScreenLock ? '锁屏' : ''].filter(Boolean).join(' · ')}</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'personal' ? 'active' : ''}" data-settingscat="personal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg><span>个性化设置</span><small>${['阅读习惯', '背景主题', '白边裁剪', window.IceDayScreenLock ? '锁屏外观' : ''].filter(Boolean).join(' · ')}</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'tags' ? 'active' : ''}" data-settingscat="tags"><svg viewBox="0 0 24 24"><path d="M12.6 3.4l8 8a1.5 1.5 0 010 2.1l-7.1 7.1a1.5 1.5 0 01-2.1 0l-8-8V3.4h9.2z"/><circle cx="7.6" cy="7.6" r="1.3"/></svg><span>标签库设置</span><small>无效标签 · 合并标签 · 相似标签</small></button>
-      <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>书库 · 常规 · 快捷键</small></button>
+      <button type="button" class="settings-cat ${state.harmonySettingCat === 'general' ? 'active' : ''}" data-settingscat="general"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>通用设置</span><small>书库 · 常规 · 备份 · 快捷键</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'extra' ? 'active' : ''}" data-settingscat="extra"><svg viewBox="0 0 24 24"><path d="M12 2l3 3-3 3-3-3zM5 9l3 3-3 3-3-3zM19 9l3 3-3 3-3-3zM12 16l3 3-3 3-3-3z"/><path d="M9 5h6M5 12h6M13 12h6M9 19h6"/></svg><span>额外设置</span><small>批量抓取 · 自动抓取 · 插件包</small></button>
       <button type="button" class="settings-cat ${state.harmonySettingCat === 'about' ? 'active' : ''}" data-settingscat="about"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>关于 IceDay</span><small>版本信息</small></button>
     </nav>
@@ -199,7 +199,7 @@ function viewSettings() {
       <div class="hint" id="extraPluginMsg" style="margin:0"></div>
     </div>
   </section>
-  <div id="setFetchSlot"></div>
+  <div id="setFetchSlot"></div>${window.IceDay?.backup?.cardHtml?.() || ''}
   <div id="setBatchSlot"></div>
   <div id="setEhBatchSlot"></div>
   <section class="set-card" id="setLost" data-setcat="general"><h2>失联作品</h2>

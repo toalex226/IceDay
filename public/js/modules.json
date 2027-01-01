@@ -66,6 +66,10 @@
         "uploadBgImage"
       ]
     },
+    "backup.js": {
+      "lines": 86,
+      "exports": []
+    },
     "backgrounds.js": {
       "lines": 523,
       "exports": [
