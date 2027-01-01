@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const ABOUT_APP_VERSION = '0.46'; // 与 package.json / CHANGELOG.md 当前版本保持一致
+const ABOUT_APP_VERSION = '0.48'; // 与 package.json / CHANGELOG.md 当前版本保持一致
 const ABOUT_REPO = 'toalex226/IceDay';
 const ABOUT_API = `https://api.github.com/repos/${ABOUT_REPO}`;
 const ABOUT_RELEASES_PAGE = `https://github.com/${ABOUT_REPO}/releases`;
@@ -200,7 +200,7 @@ function openAboutSub(kind) {
   else if (kind === 'report') loadYearReport(body, aboutState.reportYear);
   else if (kind === 'stats') loadStats(body);
   else if (kind === 'cache') loadAboutCache(body);
-  else loadAboutUpdate(body, false);
+  else { body.innerHTML = '<div id="verUpdateMain"></div><div id="verIntegrity" class="ver-integrity"></div>'; loadAboutUpdate($('#verUpdateMain') || body, false); }
 }
 
 /* ---------------- GitHub 请求与版本号比较 ---------------- */
@@ -303,6 +303,8 @@ function aboutMdToHtml(md) {
 
 /* ---------------- 版本更新：查询 GitHub 最新 Release ---------------- */
 async function loadAboutUpdate(body, force) {
+  const ibox = $('#verIntegrity'), ai = window.IceDay && window.IceDay.aboutIntegrity;
+  if (ibox && ai && ai.run) ai.run(ibox); // 检查更新/重新检查/重试时同步自动校验本地程序文件
   const now = Date.now();
   if (!force && aboutState.latest && now - aboutState.latestAt < ABOUT_UPDATE_TTL) {
     renderAboutUpdate(body, aboutState.latest);
@@ -344,15 +346,10 @@ function renderAboutUpdate(body, info) {
     if (recheck) recheck.onclick = () => loadAboutUpdate(body, true);
     return;
   }
-  body.innerHTML = `<div class="ver-state">
-    <div class="ver-state-icon new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
-    <h3>发现新版本 ${esc(info.tag)}</h3>
-    <p>当前版本 Version ${esc(ABOUT_APP_VERSION)}${info.date ? ` · 新版发布于 ${esc(info.date)}` : ''}</p>
-    <a class="ver-btn primary" href="${esc(info.htmlUrl)}" target="_blank" rel="noopener">前往 GitHub 更新</a>
-    <div class="ver-hint">将打开 GitHub Release 页面，按页面说明获取最新版本。</div>
-    <div class="ver-md ver-release-notes">${aboutMdToHtml(info.body || '（该版本暂无附加说明）')}</div>
-    <button type="button" class="ver-btn ghost" id="verRecheck">重新检查</button>
-  </div>`;
+  // 新版本界面与「下载便携版并自动校验」交互交给 about-update.js（避免本文件体量增长）。
+  const av = window.IceDay && window.IceDay.aboutUpdate;
+  if (av && av.renderNewVersion) { av.renderNewVersion(body, info, () => loadAboutUpdate(body, true)); return; }
+  body.innerHTML = aboutErrorHtml('发现新版本 ' + info.tag, '当前版本 Version ' + ABOUT_APP_VERSION + '，请前往 GitHub 获取新版本。', 'verRecheck', true);
   const recheck = $('#verRecheck');
   if (recheck) recheck.onclick = () => loadAboutUpdate(body, true);
 }

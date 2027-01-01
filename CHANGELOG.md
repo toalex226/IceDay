@@ -1,7 +1,25 @@
 # 更新日志
 
-IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.47**；v0.31 及以后各版发布于 2026-12-08 至 2027-01-01。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
+IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.48**；v0.31 及以后各版发布于 2026-12-08 至 2027-01-01。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
 本地 git tag 与 GitHub 上的 tag / Release 一一对应，详细功能说明见 [README.md](README.md)。
+
+## v0.48 — 版本更新一键下载便携版并自动校验 · 检查更新时自动校验本地程序文件
+
+> 收拢 v0.47 之后的更新流程增强（2027-01-01）：版本更新页内直接下载官方 Windows 便携版并在下载完成后自动比对 SHA-256；每次检查更新自动核对本地程序文件与官方同版本是否一致，被修改或缺失的文件直接列出。
+
+**版本更新：下载便携版并自动校验**
+- **一键下载便携版**：发现新版本后点「下载便携版并自动校验」，由软件从 GitHub Release 下载该版本的 Windows 便携版（只认 `IceDay-vX.Y.Z-win-x64-portable.zip`，不认源码包、安装版或其它平台），流式写入 `data/updates/` 并显示进度；离开页面不中断，回到本页接着显示进度或结果。
+- **下载完成自动比对 SHA-256**：先读取同一 Release 的 `SHA256SUMS.txt` 取期望值，下载时边写边算哈希，一致才保留正式文件并显示大小、哈希、保存位置与「打开所在文件夹」；不一致、不完整或清单缺失一律删除临时文件并说明原因，本机已有且哈希一致的安装包直接复用不重复下载。
+- **新增实现**：`src/update-download.js`（下载与校验唯一实现）、`src/routes/update.js`（`POST /api/update/download`、`GET /api/update/download/status`、`POST /api/update/open`）、`public/js/about-update.js`（下载/进度/结果 UI）。
+
+**检查更新时自动校验本地程序文件**
+- **本地文件校验**：进入「关于 → 版本更新」检查更新（含重新检查、失败重试）时，自动把本地程序文件与 GitHub 官方同版本 tag（如 `v0.48`）逐个文件比对哈希，结果卡片显示在更新状态下方：全部一致显示绿色通过；有文件被修改或缺失显示黄色警告并可展开查看差异清单；网络异常或找不到对应 tag 只提示无法校验，不误报篡改。
+- **校验口径**：范围限定程序文件（`server.js`、`package.json`、`desktop/`、`src/`、`public/`、`extension/`、`extension-firefox/`、`plugins/`，v0.48 共 182 个文件）；按 git blob SHA-1 比对，Windows 换行（CRLF）按 LF 归一避免误报；本地多出的文件、文档、测试与 `data/` 用户数据完全不参与，也不读写。
+- **新增实现**：`src/local-integrity.js`（比对与 tag 候选）、`GET /api/update/integrity`、`public/js/about-integrity.js`（四态展示）。
+
+**界面与测试**
+- 移除未发布的「安装包校验」手动选 zip 入口与 `POST /api/verify/package`，校验能力整合进版本更新。
+- 新增 `tests/unit/update-download.test.js`（13 项）与 `tests/unit/local-integrity.test.js`（9 项），自动化测试由 80 项扩充至 **102 项全通过**。
 
 ## v0.47 — 升级强制备份与数据备份卡片 · 解压写回与重复解压修复 · 合集显示在本地书库 · 全站层级变量化
 

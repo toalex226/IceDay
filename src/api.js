@@ -25,7 +25,7 @@ const sections = [
   require('./routes/forward'),
   require('./routes/library-ops'),
   require('./routes/tags'),
-  require('./routes/settings'), require('./routes/backup'),
+  require('./routes/settings'), require('./routes/backup'), require('./routes/update'),
   require('./routes/backgrounds'),
   require('./routes/year-report'),
   require('./routes/stats'),
