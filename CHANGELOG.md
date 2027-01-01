@@ -1,7 +1,19 @@
 # 更新日志
 
-IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.49**；v0.31 及以后各版发布于 2026-12-08 至 2027-01-01。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
+IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.50**；v0.31 及以后各版发布于 2026-12-08 至 2027-01-01。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
 本地 git tag 与 GitHub 上的 tag / Release 一一对应，详细功能说明见 [README.md](README.md)。
+
+## v0.50 — 刷新自动抓取修复 · 3–10 位禁漫号 · 重复/失败防误报 · 文件夹搬运安全回滚 · 断链门禁
+
+> 收拢 v0.49 之后的稳定性与便携版修复（2027-01-01）：修复刷新自动抓取的回退断链与误导提示、合回便携版 4 组热修并拆分独立模块、架构门禁新增断链相对 require 检查。
+
+- **刷新自动抓取修复**：
+  - 修复 `src/metadata/online.js` 相对路径断链（`./plugin-manager` → `../plugin-manager`），恢复刷新/导入时的 E-Hentai 自动回退能力；
+  - `src/failed.js` 与 `src/services/import-edit.js` 区分「未开启默认启用在线元数据」与「联网熔断」，未开开关时明确提示 `未开启自动抓取（请在设置→额外设置→自动抓取中开启）`，不再误报网络错误或需要登录。
+- **3–10 位禁漫号识别**：新增 `src/code-extract.js`（`scanner.js` 瘦身至 842 行），支持 3–4 位老禁漫号（如 `_8118`、末尾 `675`）与 10 位新号，同时排除 `(2015)` / `(C104)` 括号年份与中间数字误判；同步更新 `archive.js`、`metadata/apply.js`、`routes/library.js`、`search-query.js`、`store/normalize.js`、`title-jpn.js`。
+- **重复库与失败库防误报**：新增 `src/failed-counterpart.js`，库内已有已处理正主时本地空壳副本不再进失败库；`plugins/duplicate-review/` 新增 `dupConflict`（双边异号不误判重复）与 `dupChecked`/`failChecked` 隐形检测标记并随作品数据流转（`works-meta.js` / `works-package.js` / `services/import-edit.js`）。
+- **文件夹搬运安全回滚**：新增 `src/fsmove-rollback.js`，跨盘或权限受限搬运在删源失败时自动判断撤销目标或补回源目录，绝不留下双份或两头空。
+- **便携版扩展引导与门禁测试**：更新 `public/extension-guide.html` 与 `extension*/使用说明.txt` 明确便携版扩展路径；`tests/arch/check.js` 新增 `src/**` 断链相对 `require` 拦截；新增 `tests/unit/portable-hotfixes.test.js`（5 项），全量自动化测试达 **114 / 114 全通过**。
 
 ## v0.49 — 长按拖动合并合集：被拖动的那块叠在上面、排在前面
 
