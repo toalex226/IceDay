@@ -17,9 +17,12 @@ IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.4
 - **校验口径**：范围限定程序文件（`server.js`、`package.json`、`desktop/`、`src/`、`public/`、`extension/`、`extension-firefox/`、`plugins/`，v0.48 共 182 个文件）；按 git blob SHA-1 比对，Windows 换行（CRLF）按 LF 归一避免误报；本地多出的文件、文档、测试与 `data/` 用户数据完全不参与，也不读写。
 - **新增实现**：`src/local-integrity.js`（比对与 tag 候选）、`GET /api/update/integrity`、`public/js/about-integrity.js`（四态展示）。
 
+**合集顺序修复**
+- 修复手动创建合集时成员顺序被书库位置锚点覆盖的问题（在合集编辑器里把顺序调成 1、2、3、4，保存后却仍以选集/书库里最靠前那部排在第一位）：现在严格按编辑器里的顺序保存成员；锚点仍只决定合集在书库的位置与默认标题、副标题、封面；长按拖动合并「普通→普通」保持原有的锚点首位规则。
+
 **界面与测试**
 - 移除未发布的「安装包校验」手动选 zip 入口与 `POST /api/verify/package`，校验能力整合进版本更新。
-- 新增 `tests/unit/update-download.test.js`（13 项）与 `tests/unit/local-integrity.test.js`（9 项），自动化测试由 80 项扩充至 **102 项全通过**。
+- 新增 `tests/unit/update-download.test.js`（13 项）、`tests/unit/local-integrity.test.js`（9 项）与 `tests/unit/bundle-order.test.js`（4 项），自动化测试由 80 项扩充至 **106 项全通过**。
 
 ## v0.47 — 升级强制备份与数据备份卡片 · 解压写回与重复解压修复 · 合集显示在本地书库 · 全站层级变量化
 
