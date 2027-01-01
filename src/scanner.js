@@ -211,13 +211,13 @@ function splitNameSegments(raw) {
   return segs;
 }
 
-/** 整段是否只是噪音（汉化组 / 批次号 / R18 / 版本 / 纯数字）。 */
-function isNoiseSegment(s) {
+/** 整段是否只是噪音（汉化组 / 批次号 / R18 / 版本 / 纯数字）；括号外正文不按翻译子串误杀真标题。 */
+function isNoiseSegment(s, inBracket = true) {
   const t = String(s || '').replace(/\s+/g, ' ').trim().replace(TITLE_TRIM_RE, '');
   if (!t) return true;
   if (NAME_NOISE_RE.test(t) || META_NOISE_RE.test(t)) return true;
   if (BATCH_NOISE_RE.test(t)) return true;
-  if (TRANSLATION_NOISE_RE.test(t)) return true;
+  if (inBracket && TRANSLATION_NOISE_RE.test(t)) return true;
   // 分集规范显示名「原标题（第N話）」里的（第N話）是话序标记，不是原作/标签。
   if (/^第\s*\d+\s*[話话章回卷]$/.test(t)) return true;
   // 独立的长数字（5~10 位，等同禁漫号形态）才是噪音；标题里的「2」「2015」要保留。
@@ -291,7 +291,7 @@ function cleanPlainPart(text, code) {
   if (code) t = t.replace(new RegExp(escapeRe(code), 'gi'), ' ');
   const toks = t.split(' ').filter(tok => {
     const k = tok.replace(TITLE_TRIM_RE, '');
-    return k && !isNoiseSegment(k);
+    return k && !isNoiseSegment(k, false);
   });
   // 开头单独的 1~4 位数字多半是期数/序号（如「41 母さんは…」），不算标题词元。
   if (toks.length > 1 && /^\d{1,4}$/.test(toks[0])) toks.shift();
@@ -377,7 +377,7 @@ function pickTitlesFromName(raw, code, opts = {}) {
         continue;
       }
       // 整段只剩数字（如括号后紧贴的「9519」编号）不算标题；标题里的「2」「2015」是词元，不受影响。
-      if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t)) plain.push({ text: t, idx });
+      if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t, false)) plain.push({ text: t, idx });
       continue;
     }
     const content = String(seg.text || '').replace(/\s+/g, ' ').trim();

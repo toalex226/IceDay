@@ -223,7 +223,7 @@
 .profile-review-head{min-width:0}
 .profile-review-title{display:block;max-width:100%;padding:0;border:0;background:none;font-size:16px;font-weight:700;line-height:1.3;color:#1e3a8a;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .profile-review-title:hover{text-decoration:underline}
-.profile-review-meta{margin-top:3px;font-size:11px;color:#7b8aa1}
+.profile-review-meta{margin-top:3px;font-size:11px;color:#7b8aa1;white-space:nowrap}
 .profile-review-comment{position:relative;margin-top:8px;padding:7px 10px 7px 11px;border-left:3px solid #2563eb;border-radius:0 8px 8px 0;background:#f5f8ff}
 .profile-review-quote{display:none}
 .profile-review-text{margin:0;font-size:14px;line-height:1.7;color:#111827;white-space:pre-wrap;word-break:break-word}
@@ -238,7 +238,8 @@
 .profile-fav-cover i{display:flex;height:100%;align-items:center;justify-content:center;font-style:normal;font-size:10px;color:var(--faint)}
 .profile-fav b{display:block;margin-top:6px;font-size:11.5px;font-weight:500;color:#334155;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:640px){.profile-fav-row{grid-template-columns:repeat(2,minmax(0,1fr));max-width:none}}
-@media(max-width:960px){.profile-columns{grid-template-columns:minmax(0,1fr)}.profile-aside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:1200px){.profile-review-list{grid-template-columns:minmax(0,1fr);gap:14px}.profile-review-col{display:contents}.profile-review-col--offset{margin-top:0}.profile-review-card{order:var(--i,0)}}
+@media(max-width:1100px){.profile-columns{grid-template-columns:minmax(0,1fr)}.profile-aside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.profile-stat-strip{gap:6px;margin-top:12px}.profile-stat-strip>div{min-width:0;padding:8px 6px}.profile-stat-strip b{font-size:18px}.profile-review-list{grid-template-columns:minmax(0,1fr);gap:14px}.profile-review-col{display:contents}.profile-review-col--offset{margin-top:0}.profile-review-card{order:var(--i,0)}.profile-review-media{width:92px}.profile-review-cover{width:92px;height:130px}.profile-review-comment{min-height:0}.profile-review-text{font-size:13.5px}.profile-fav-cover{aspect-ratio:3/4}
   .profile-hero{flex-wrap:wrap;padding:14px;gap:14px}.profile-hero-avatar{width:140px;height:140px;flex-basis:140px;font-size:54px}.profile-avatar-wrap{width:140px;height:140px;flex-basis:140px}.profile-hero-name h1,.profile-edit-name{font-size:24px;width:100%}.profile-hero-name .profile-signature,.profile-edit-sig{font-size:18px;width:100%}.profile-hero-side{margin-left:0;width:100%;flex-direction:row;align-items:center;justify-content:space-between}
   .profile-aside{grid-template-columns:minmax(0,1fr)}}

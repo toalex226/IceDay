@@ -47,3 +47,9 @@ test('FG-03: 前端调用 /api/metadata/batch-status 前必须先判断 JMComic-
   assert.ok(appJs.includes("pluginEnabled('JMComic-Tag-Skill')"), 'public/app.js 应检查 JMComic-Tag-Skill');
   assert.ok(fetchToolsJs.includes("'JMComic-Tag-Skill'"), 'public/js/fetch-tools.js 应检查 JMComic-Tag-Skill');
 });
+
+test('FG-04: 括号外正文含「中文/汉化」等字样不被当噪声误删，括号内汉化组仍正常过滤', () => {
+  const { parseFolderName } = require('../../src/scanner');
+  assert.equal(parseFolderName('[社团B] 中文单本作品').title, '中文单本作品');
+  assert.equal(parseFolderName('[XX汉化组] 星夜物语 [中文]').title, '星夜物语');
+});

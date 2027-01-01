@@ -10,7 +10,7 @@
 /* 收纳式侧栏收起时汉堡按钮浮在左上角（约占 x=10~44）；顶栏左侧多留白，避免它压住搜索框挤成一团。
    展开态（nav-open）汉堡已移进侧栏右缘、不与搜索框重叠，故不额外留白。 */
 body.nav-collapsible:not(.nav-open) .topbar{padding-left:54px}
-.search-wrap{position:relative;z-index:130;flex:0 1 452px;min-width:260px}
+.search-wrap{position:relative;z-index:130;flex:0 1 452px;min-width:180px}
 .search-row{display:flex;align-items:center;gap:6px}
 .search-input-wrap{position:relative;flex:1;min-width:0}
 /* 搜索字段选择（方案 A）：按钮嵌在搜索框左端，选中具体字段时高亮 */
@@ -55,7 +55,7 @@ body.nav-collapsible:not(.nav-open) .topbar{padding-left:54px}
 .sh-tag-item .sh-tag-meta{flex:none;margin-left:auto;font-size:11px;color:var(--faint);white-space:nowrap}
 .sh-tag-item .sh-tag-meta.hot{color:var(--accent);font-weight:600}
 .top-actions{display:flex;align-items:center;gap:10px;margin-left:auto;color:var(--top-ink)}
-.tool{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--top-muted);padding:6px 9px;border-radius:8px;transition:background .15s,color .15s}
+.tool{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--top-muted);padding:6px 9px;border-radius:8px;white-space:nowrap;flex-shrink:0;transition:background .15s,color .15s}
 .tool:hover{color:var(--accent);background:var(--accent-soft)}
 .tool svg{width:15px;height:15px}
 .sep-chevron{color:#c3cddb;font-size:17px;margin-left:-8px}

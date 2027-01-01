@@ -229,10 +229,10 @@ async function render(opts = {}) {
       document.querySelector('.resume-hint')?.remove();
     };
   }
-  // 通用「返回上一页」：除详情页（已有自己的返回按钮）外，只要历史里还有上一页就给入口；
-  // 标签搜索等空结果页也能靠它回到刚才的作品详情。
+  // 通用「返回上一页」：除详情页外，只要历史里有上一页就给入口；无标签时不画空胶囊。
   if (state.view !== 'detail' && state.backStack.length) {
-    content.insertAdjacentHTML('afterbegin', `<div class="nav-back"><button class="nav-back-btn" data-back title="快捷键 Alt + ←">‹ 返回上一页</button><span class="nav-back-prev">${esc(backLabel(state.backStack.at(-1)))}</span></div>`);
+    const prev = backLabel(state.backStack.at(-1));
+    content.insertAdjacentHTML('afterbegin', `<div class="nav-back"><button class="nav-back-btn" data-back title="快捷键 Alt + ←">‹ 返回上一页</button>${prev ? `<span class="nav-back-prev">${esc(prev)}</span>` : ''}</div>`);
   }
   // 跳去其他书库后的一次性提示：可返回刚才阅读的那本推荐漫画详情
   const rr = state.recReturn;

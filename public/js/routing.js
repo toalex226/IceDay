@@ -163,7 +163,7 @@ function backLabel(b) {
     const name = state.boot?.collections?.find(c => c.id === b.collectionId)?.name || '收藏夹';
     return name + (b.q ? ' · 搜索「' + b.q + '」' : '');
   }
-  const m = { home: '首页', library: '本地库', favorites: '收藏夹', search: '搜索结果', history: '阅读历史', profile: '个人', settings: '设置', recycle: '回收站', bookmarks: '书签', failed: '抓取失败库' };
+  const m = { home: '首页', library: '本地库', favorites: '收藏夹', search: '搜索结果', history: '阅读历史', profile: '个人中心', settings: '设置', recycle: '回收站', bookmarks: '书签', failed: '抓取失败库', forward: '转发作品', bundles: '合集', duplicates: '重复检视库' };
   const base = m[b.view] || '';
   return b.q ? base + ' · 搜索「' + b.q + '」' : base;
 }

@@ -59,12 +59,12 @@
 .cover-resize-handle:hover,.detail.resizing .cover-resize-handle{background:var(--accent);color:#fff}
 /* 拖宽度时禁掉整页文字选中：选区蓝底会随每帧重排闪动，也让手柄看起来在抖。 */
 body.cover-resizing,body.cover-resizing *{user-select:none!important;cursor:ew-resize!important}
-.detail.editing{outline:1px dashed var(--line2);outline-offset:18px;border-radius:6px}
+.detail.editing{outline:1px dashed var(--line2);outline-offset:8px;border-radius:6px;margin-bottom:14px}
 .detail.editing .detail-cover{position:relative}
 /* 编辑模式：直接点顶部作品名原地编辑，宽度随输入内容伸缩，外观与标题一致 */
-.detail-title-input{display:inline-block;vertical-align:baseline;max-width:100%;min-width:120px;width:auto;
+.detail-title-input{display:inline-block;vertical-align:baseline;box-sizing:content-box;max-width:calc(100% - 20px);min-width:140px;width:auto;
   font:inherit;color:inherit;letter-spacing:inherit;line-height:inherit;font-weight:inherit;
-  padding:1px 8px;margin:-1px -8px;border:1px dashed transparent;border-radius:8px;background:transparent;outline:none;
+  padding:2px 10px;margin:-2px -10px;border:1px dashed transparent;border-radius:8px;background:transparent;outline:none;
   field-sizing:content;transition:border-color .12s,background .12s}
 .detail-title-input:hover{border-color:var(--line);background:rgba(37,99,235,.04)}
 .detail-title-input:focus{border:1px solid var(--accent);background:#fff;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
