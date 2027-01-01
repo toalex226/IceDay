@@ -99,7 +99,7 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
     // 抓取元数据：失败不阻断，走「解压 + 归入失败库」分支。
     let remote = null, fetchErr = '';
     if (opts.onlineDisabled) {
-      fetchErr = '本次导入已熔断联网，跳过抓取';
+      fetchErr = opts.onlineNotEnabled ? '未开启「默认启用在线元数据」，跳过自动抓取' : '本次导入已熔断联网，跳过抓取';
     } else {
       try {
         remote = await fetchOnline(a.code, settings, { strict: true, force: true, onBlocked: opts.onBlocked });
@@ -164,7 +164,7 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
       comic.title = fetchedDisplayTitle || initialTitle || folderName;
       if (remote.publishDate) comic.publishDate = remote.publishDate;
       if (remote.code) comic.code = remote.code;
-      comic.metaFetchedAt = nowISO();
+      comic.metaFetchedAt = nowISO(); comic.dupChecked = true; comic.failChecked = true;
       result.title = comic.title;
     }
     comic.path = dest; comic.folderPath = dest; comic.folderName = path.basename(dest);
@@ -301,7 +301,7 @@ function importFromClipboard(body) {
   if (clearedFailed) restoreFailed([comic.id]);
   applyFetched(comic, meta, 'html', { replaceLists: true });
   if (meta.publishDate) comic.publishDate = meta.publishDate;
-  comic.metaFetchedAt = nowISO(); // 之后批量抓取会跳过这部，不再重复联网
+  comic.metaFetchedAt = nowISO(); comic.dupChecked = true; comic.failChecked = true; // 抓取成功即视为已检测，批量抓取不再重复联网
   store.upsertComic(comic);
   store.save();
 
@@ -356,7 +356,7 @@ function editComicInfo(c, body) {
       if (Array.isArray(body.meta[k]) && body.meta[k].length) meta[k] = body.meta[k].map(String);
     }
     applyFetched(c, meta, 'online', { replaceLists: true });
-    c.metaFetchedAt = nowISO();
+    c.metaFetchedAt = nowISO(); c.dupChecked = true; c.failChecked = true;
     if (body.meta.publishDate) c.publishDate = String(body.meta.publishDate);
   }
 

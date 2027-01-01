@@ -1,11 +1,12 @@
 {
-  "generatedAt": "2026-12-31T13:40:52.129Z",
+  "generatedAt": "2027-01-01T14:11:44.382Z",
   "backend": {
-    "files": 89,
+    "files": 99,
     "cycles": {
       "count": 0,
       "list": []
     },
+    "brokenRequires": [],
     "apiShared": {
       "lines": 70,
       "exports": 170,
@@ -14,34 +15,40 @@
     "bigFiles": [
       {
         "file": "src/scanner.js",
-        "lines": 870
+        "lines": 842
       }
     ],
     "fileLines": {
       "src/api-shared.js": 70,
       "src/api.js": 65,
       "src/app-paths.js": 18,
+      "src/archive-existing.js": 36,
       "src/archive.js": 142,
       "src/author-tags.js": 582,
       "src/auto-bundles.js": 205,
       "src/bundle-cover.js": 99,
+      "src/bundle-library.js": 51,
       "src/bundles.js": 50,
       "src/cancel.js": 71,
       "src/changelog.js": 53,
+      "src/code-extract.js": 36,
       "src/comic-rename.js": 136,
       "src/data-backup.js": 161,
       "src/display-title.js": 48,
       "src/duplicate-review-link.js": 56,
       "src/eh-image-hash.js": 106,
       "src/extension-bridge.js": 199,
-      "src/failed.js": 293,
+      "src/failed-counterpart.js": 64,
+      "src/failed.js": 290,
       "src/folder-naming.js": 53,
       "src/forward.js": 153,
-      "src/fsmove.js": 46,
+      "src/fsmove-rollback.js": 83,
+      "src/fsmove.js": 44,
       "src/habits.js": 24,
       "src/import-checkpoint.js": 68,
       "src/import-pipeline.js": 115,
       "src/import-stages.js": 220,
+      "src/local-integrity.js": 139,
       "src/media-roots.js": 36,
       "src/metadata/apply.js": 196,
       "src/metadata/chapters.js": 270,
@@ -60,6 +67,7 @@
       "src/recycle-path.js": 61,
       "src/recycle.js": 224,
       "src/routes/backgrounds.js": 145,
+      "src/routes/backup.js": 89,
       "src/routes/comic-actions.js": 358,
       "src/routes/comics-actions.js": 177,
       "src/routes/comics.js": 289,
@@ -69,17 +77,18 @@
       "src/routes/integrations.js": 110,
       "src/routes/library-nav.js": 129,
       "src/routes/library-ops.js": 91,
-      "src/routes/library.js": 397,
+      "src/routes/library.js": 396,
       "src/routes/plugins.js": 117,
       "src/routes/settings.js": 206,
       "src/routes/stats.js": 63,
       "src/routes/system.js": 124,
       "src/routes/tags.js": 245,
+      "src/routes/update.js": 94,
       "src/routes/year-report.js": 332,
-      "src/scanner.js": 870,
+      "src/scanner.js": 842,
       "src/search-query.js": 295,
       "src/services/backgrounds.js": 227,
-      "src/services/bundles-service.js": 281,
+      "src/services/bundles-service.js": 280,
       "src/services/file-url.js": 13,
       "src/services/import-edit.js": 384,
       "src/services/media.js": 159,
@@ -89,8 +98,8 @@
       "src/split.js": 370,
       "src/store/class.js": 58,
       "src/store/ignored.js": 311,
-      "src/store/library.js": 357,
-      "src/store/normalize.js": 269,
+      "src/store/library.js": 351,
+      "src/store/normalize.js": 268,
       "src/store/persist.js": 251,
       "src/store/save.js": 291,
       "src/store/shared.js": 162,
@@ -101,6 +110,8 @@
       "src/thumbs.js": 179,
       "src/title-jpn.js": 137,
       "src/title-noise-memory.js": 261,
+      "src/update-download.js": 224,
+      "src/upgrade-backup.js": 53,
       "src/util.js": 131,
       "src/work-identity.js": 60,
       "src/works-crypto.js": 80,
@@ -111,11 +122,15 @@
     "topFanIn": [
       {
         "file": "src/util.js",
-        "fanIn": 53
+        "fanIn": 55
+      },
+      {
+        "file": "src/store.js",
+        "fanIn": 31
       },
       {
         "file": "src/scanner.js",
-        "fanIn": 19
+        "fanIn": 20
       },
       {
         "file": "src/services/read-models.js",
@@ -126,26 +141,22 @@
         "fanIn": 10
       },
       {
-        "file": "src/tag-normalize.js",
+        "file": "src/services/bundles-service.js",
         "fanIn": 9
       },
       {
-        "file": "src/cancel.js",
-        "fanIn": 8
+        "file": "src/store/shared.js",
+        "fanIn": 9
       },
       {
-        "file": "src/media-roots.js",
-        "fanIn": 8
-      },
-      {
-        "file": "src/services/bundles-service.js",
-        "fanIn": 8
+        "file": "src/tag-normalize.js",
+        "fanIn": 9
       }
     ],
     "maxLines": [
       {
         "file": "src/scanner.js",
-        "lines": 870
+        "lines": 842
       },
       {
         "file": "src/plugin-manager.js",
@@ -165,22 +176,25 @@
       },
       {
         "file": "src/routes/library.js",
-        "lines": 397
+        "lines": 396
       }
     ]
   },
   "frontend": {
-    "files": 49,
+    "files": 52,
     "globalCrossFileCalls": 1234,
     "exportedGlobals": 318,
     "missingFiles": [],
     "unexported": [],
     "fileLines": {
-      "about.js": 374,
+      "about-integrity.js": 57,
+      "about-update.js": 137,
+      "about.js": 371,
       "actions-bundle.js": 313,
       "actions-import.js": 99,
       "appearance.js": 403,
       "backgrounds.js": 523,
+      "backup.js": 86,
       "bookmarks.js": 103,
       "carousels.js": 207,
       "clicks-library-detail.js": 171,
@@ -231,6 +245,7 @@
       "actions-bundle.js": 6,
       "actions-import.js": 2,
       "appearance.js": 32,
+      "backup.js": 0,
       "backgrounds.js": 21,
       "bookmarks.js": 6,
       "carousels.js": 3,
@@ -275,7 +290,9 @@
       "settings.js": 2,
       "ui-events.js": 0,
       "views-home.js": 9,
-      "year-report.js": 2
+      "year-report.js": 2,
+      "about-update.js": 0,
+      "about-integrity.js": 0
     },
     "subdirs": [],
     "maxFile": [

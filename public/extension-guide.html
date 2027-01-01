@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>IceDay · 选择抓取桥接扩展</title>
+<title>IceDay · 抓取桥接扩展安装引导</title>
 <style>
 :root{--bg:#f6f8fb;--card:#fff;--line:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--ok:#16a34a}
 *{box-sizing:border-box}
@@ -25,6 +25,7 @@ li{margin:6px 0}
 code{background:#f1f5f9;border-radius:4px;padding:1px 5px;font:12.5px Consolas,monospace;color:#334155}
 .warn{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:8px;padding:8px 10px;font-size:12.5px;margin:10px 0 14px}
 .path{font:12px Consolas,monospace;color:var(--muted);word-break:break-all;background:#f8fafc;border:1px solid var(--line);border-radius:6px;padding:7px 9px;margin-bottom:10px}
+.path.bad{background:#fff7ed;border-color:#fed7aa;color:#9a3412}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
 button{border:1px solid var(--line);background:#fff;color:var(--text);border-radius:7px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
 button:hover{border-color:var(--accent);color:var(--accent)}
@@ -32,24 +33,39 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 button.primary:hover{background:#1d4ed8;color:#fff}
 .msg{color:var(--muted);font-size:12px;margin-top:8px;min-height:18px}
 .foot{margin-top:20px;color:var(--muted);font-size:12.5px}
+.foot b{color:var(--text)}
+.steps{margin-top:18px;padding:14px 18px;background:var(--card);border:1px solid var(--line);border-radius:10px;font-size:13px}
+.steps h3{margin:0 0 6px;font-size:14px}
+.steps ol{margin:0}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>IceDay 抓取桥接扩展 · 选择你的浏览器</h1>
-  <p class="sub">软件不启动浏览器、不读取 Cookie；安装扩展后在你平时登录禁漫的浏览器里完成抓取。</p>
+  <p class="sub">软件本身不打开网页、不读取 Cookie；需要把 IceDay 自带的扩展目录载入你平时登录禁漫的 Chrome / Edge 或 Firefox，元数据抓取才会经那个浏览器完成。</p>
   <div class="status" id="status"><span class="dot"></span><b id="statusText">正在检测扩展连接…</b><span class="port" id="port"></span></div>
-  <div class="cards">
+
+  <div class="steps">
+    <h3>扩展在哪里</h3>
+    <p style="margin:0 0 6px">两个扩展目录都随软件自带，不用另下载；下面两张卡片显示的路径就是<b>本机实际位置</b>（点「打开扩展文件夹」可直接定位）：</p>
+    <ol>
+      <li><b>绿色便携版</b>：在解压出来的 <code>IceDay-v&lt;版本&gt;-portable</code> 目录里，即 <code>resources\app\extension</code>（Chrome / Edge）与 <code>resources\app\extension-firefox</code>（Firefox）。</li>
+      <li><b>源码版</b>：在仓库根目录下的 <code>extension</code> 与 <code>extension-firefox</code>。</li>
+      <li>以后升级 IceDay 时新版本会一并替换这两个目录，浏览器里已装好的扩展无需重新配置。</li>
+    </ol>
+  </div>
+
+  <div class="cards" style="margin-top:16px">
     <section class="card">
       <h2>Chrome / Edge 扩展</h2>
-      <div class="tag">永久安装，重启浏览器仍有效</div>
+      <div class="tag">安装一次即可，重启浏览器后仍有效</div>
       <ol>
-        <li>打开平时用的 Chrome / Edge，地址栏输入 <code>chrome://extensions</code>（Edge 为 <code>edge://extensions</code>）</li>
+        <li>打开你平时登录禁漫的 Chrome（或 Edge），地址栏输入 <code>chrome://extensions</code>（Edge 为 <code>edge://extensions</code>）</li>
         <li>打开右上角「开发者模式」</li>
-        <li>点「加载已解压的扩展程序」，选择下面这个文件夹</li>
+        <li>点「加载已解压的扩展程序」，选中下面显示的文件夹（里面应有 <code>manifest.json</code>、<code>bridge.html</code>、<code>bridge.js</code>、<code>sw.js</code>）</li>
         <li>装好后会自动打开「IceDay 抓取桥接」标签页，保持它开启</li>
       </ol>
-      <div class="path" id="dirChrome">加载中…</div>
+      <div class="path" id="dirChrome">正在读取扩展目录…</div>
       <div class="btns">
         <button class="primary" data-open="chrome">打开扩展文件夹</button>
         <button data-copy="chrome://extensions">复制扩展管理地址</button>
@@ -57,17 +73,18 @@ button.primary:hover{background:#1d4ed8;color:#fff}
       </div>
       <div class="msg" id="msgChrome"></div>
     </section>
+
     <section class="card">
       <h2>Firefox 扩展</h2>
       <div class="tag">临时载入，适合 Firefox 正式版</div>
       <ol>
-        <li>打开平时用的 Firefox，地址栏输入 <code>about:debugging#/runtime/this-firefox</code></li>
+        <li>打开你平时登录禁漫的 Firefox，地址栏输入 <code>about:debugging#/runtime/this-firefox</code></li>
         <li>点「临时载入附加组件…」</li>
-        <li>选择下面文件夹里的 <code>manifest.json</code></li>
+        <li>选中下面显示的文件夹里的 <code>manifest.json</code></li>
         <li>载入后会自动打开「IceDay 抓取桥接」标签页，保持它开启</li>
       </ol>
-      <div class="warn">Firefox 正式版不能永久安装未签名扩展：<b>每次完全退出并重新打开 Firefox 后，都需要重新载入一次</b>，否则扩展不会出现在附加组件列表、也不会连接 IceDay。若只是改过扩展文件，到 about:debugging 点「重新加载」并刷新桥接标签页即可。</div>
-      <div class="path" id="dirFirefox">加载中…</div>
+      <div class="warn">Firefox 正式版不允许永久安装未签名扩展：<b>每次完全退出并重新打开 Firefox 后，都要按上面 4 步重新临时载入一次</b>，否则扩展不会出现在附加组件列表，也不会连上 IceDay。只是改过扩展文件时，到 <code>about:debugging</code> 点本扩展的「重新加载」并刷新桥接标签页即可。</div>
+      <div class="path" id="dirFirefox">正在读取扩展目录…</div>
       <div class="btns">
         <button class="primary" data-open="firefox">打开扩展文件夹</button>
         <button data-copy="about:debugging#/runtime/this-firefox">复制扩展管理地址</button>
@@ -76,7 +93,10 @@ button.primary:hover{background:#1d4ed8;color:#fff}
       <div class="msg" id="msgFirefox"></div>
     </section>
   </div>
-  <p class="foot">装好扩展并保持桥接标签页开启后，回到 IceDay → 设置 → 自动抓取设置 → 点「检测扩展连接」即可。若桥接页提示端口不一致，请把桥接页里的「软件端口」改成下面显示的端口。</p>
+
+  <p class="foot">装好扩展并让桥接标签页保持开启后，回到 IceDay：<b>设置 → 额外设置 → 自动抓取设置 → 点「检测连接」</b>，应显示「扩展已连接 · 禁漫已登录」。<br>
+  若设置里找不到「自动抓取设置」，说明还没装 <b>JMComic-Tag-Skill</b> 插件，先在插件管理里安装。在同一个浏览器里正常登录禁漫后，扩展会自动识别登录态。<br>
+  桥接页里的「软件端口」一般留默认 <b>17820</b>；若 IceDay 端口被占用而换成其它端口，把桥接页里的端口改成上方显示的端口再点「保存并重连」。本页每 2 秒刷新一次连接状态，可保持打开对照。</p>
 </div>
 <script>
 const $ = s => document.querySelector(s);
@@ -91,20 +111,29 @@ async function poll() {
     const on = !!r.available;
     $('#status').classList.toggle('on', on);
     $('#statusText').textContent = on
-      ? (r.loggedIn ? '扩展已连接 · 禁漫已登录，可以回到 IceDay 继续' : '扩展已连接 · 禁漫未登录，请在同一浏览器登录禁漫')
-      : '扩展未连接，请按下面步骤选择并安装扩展';
+      ? (r.loggedIn ? '扩展已连接 · 禁漫已登录，可以回到 IceDay 继续' : '扩展已连接 · 禁漫未登录，请在同一浏览器里登录禁漫')
+      : '扩展未连接：请按下面步骤把对应浏览器的扩展载入';
   } catch (e) {
-    $('#statusText').textContent = '无法连接 IceDay 服务：' + (e.message || '请确认软件正在运行');
+    $('#statusText').textContent = '无法连接 IceDay 服务：' + (e.message || '请确认 IceDay 正在运行且本页端口正确');
   }
+}
+function paintDir(id, path, exists) {
+  const el = $(id);
+  if (!el) return;
+  if (!path) { el.textContent = '未获取到扩展目录'; el.classList.add('bad'); return; }
+  el.textContent = path + (exists === false ? '（目录不存在，请确认 IceDay 安装完整）' : '');
+  el.classList.toggle('bad', exists === false);
 }
 async function init() {
   try {
     guide = await api('/api/extension/guide');
-    $('#dirChrome').textContent = guide.dirs.chrome;
-    $('#dirFirefox').textContent = guide.dirs.firefox;
+    paintDir('#dirChrome', guide.dirs && guide.dirs.chrome, guide.exists && guide.exists.chrome);
+    paintDir('#dirFirefox', guide.dirs && guide.dirs.firefox, guide.exists && guide.exists.firefox);
     $('#port').textContent = 'IceDay 端口：' + guide.port;
   } catch (e) {
-    $('#dirChrome').textContent = $('#dirFirefox').textContent = '读取目录失败：' + (e.message || '');
+    paintDir('#dirChrome', '', false);
+    paintDir('#dirFirefox', '', false);
+    $('#dirChrome').textContent = $('#dirFirefox').textContent = '读取扩展目录失败：' + (e.message || '');
   }
   await poll();
   setInterval(poll, 2000);
@@ -112,19 +141,20 @@ async function init() {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (!b) return;
-  const msgId = b.dataset.open === 'chrome' ? '#msgChrome' : b.dataset.open === 'firefox' ? '#msgFirefox'
-    : b.dataset.copyPath === 'chrome' ? '#msgChrome' : b.dataset.copyPath === 'firefox' ? '#msgFirefox' : null;
+  const msgId = (b.dataset.open === 'chrome' || b.dataset.copyPath === 'chrome') ? '#msgChrome'
+    : (b.dataset.open === 'firefox' || b.dataset.copyPath === 'firefox') ? '#msgFirefox' : null;
   const say = (t) => { if (msgId && $(msgId)) $(msgId).textContent = t; };
   if (b.dataset.open) {
     const kind = b.dataset.open;
     try {
       const r = await api('/api/extension/open-dir', { method: 'POST', body: JSON.stringify({ kind }) });
-      say(r.ok ? '已打开文件夹，在文件选择框里选中它即可' : (r.error || '打开失败，请手动复制路径'));
-    } catch (err) { say('打开失败：' + (err.message || '')); }
+      say(r.ok ? '已打开文件夹，在浏览器的文件选择框里选中它即可' : (r.error || '打开失败，请复制上方路径手动打开'));
+    } catch (err) { say('打开失败：' + (err.message || '请复制上方路径手动打开')); }
     return;
   }
-  if (b.dataset.copyPath && guide) {
-    const p = guide.dirs[b.dataset.copyPath];
+  if (b.dataset.copyPath) {
+    const p = guide && guide.dirs ? guide.dirs[b.dataset.copyPath] : '';
+    if (!p) { say('路径尚未读取到，请稍后再试'); return; }
     try { await navigator.clipboard.writeText(p); say('文件夹路径已复制'); }
     catch (_) { say('复制失败，请手动选中上方路径复制'); }
     return;

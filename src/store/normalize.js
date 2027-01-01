@@ -67,10 +67,9 @@ class StoreNormalizeMixin {
       const meta = parseFolderName(c.folderName);
       const fixed = repairTitle(c.title, c.folderName);
       if (fixed && fixed !== c.title) { c.title = fixed; changed = true; }
-      // 旧版把标题末尾的英文误当编号（Belfast1241322 → FAST1241322），一并纠正。
-      if (meta.code && oldCode !== meta.code && /^[A-Za-z]{1,4}[-_]?\d{4,9}$/.test(oldCode) && /^\d+$/.test(meta.code)) {
-        c.code = meta.code; changed = true;
-      }
+      // 旧版把英文尾巴误当编号，或漏记 3~4 位老编号（如 _8118、675）：按命名规则一并纠正/补全。
+      const badOld = oldCode !== meta.code && /^[A-Za-z]{1,4}[-_]?\d{3,10}$/.test(oldCode);
+      if (meta.code && /^\d+$/.test(meta.code) && (!oldCode || badOld)) { c.code = meta.code; changed = true; }
       if (c.title !== oldTitle) rows.push(`${oldTitle} → ${c.title}`);
       else if (c.code !== oldCode) rows.push(`[禁漫号] ${oldCode} → ${c.code}（${c.title}）`);
     }

@@ -120,10 +120,10 @@ function buildWorksPackage(store) {
       if (TEXT_FIELDS.has(k)) { o[k] = c[k] == null ? '' : String(c[k]); continue; }
       if (c[k] !== undefined && c[k] !== null) o[k] = c[k];
     }
+    if (c.dupChecked || c.dupExempt) o.dupChecked = true; if (c.failChecked || c.failedDismissed) o.failChecked = true;
     items.push(o);
   }
-  // 合集属于作品数据：记录合集名与成员顺序。成员用 folderName 引用（与 items 同一匹配键），
-  // 不写 id —— id 是本地路径哈希，换台机器必然不同。成员元数据本身已在 items 里。
+  // 合集属于作品数据：成员用 folderName 引用（不写本地路径哈希 id），元数据已在 items 里。
   const bundles = [];
   for (const c of store.comics || []) {
     if (!c.isBundle || !Array.isArray(c.bundleIds)) continue;

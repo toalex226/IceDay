@@ -66,17 +66,21 @@ function countExports(block) {
 function analyzeBackend() {
   const files = walk(SRC);
   const rel = f => path.relative(ROOT, f).replace(/\\/g, '/');
-  const lines = new Map(), graph = new Map();
+  const lines = new Map(), graph = new Map(), brokenRequires = [];
   for (const f of files) {
     const s = fs.readFileSync(f, 'utf8');
     lines.set(f, countLines(s));
     const deps = new Set();
+    const codeNoComments = s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
     const re = /require\(\s*['"](\.[^'"]+)['"]\s*\)/g;
     let m;
-    while ((m = re.exec(s))) {
+    while ((m = re.exec(codeNoComments))) {
       let t = path.normalize(path.join(path.dirname(f), m[1]));
-      if (fs.existsSync(t) && fs.statSync(t).isDirectory()) t = path.join(t, 'index.js');
-      if (!t.endsWith('.js')) t += '.js';
+      if (fs.existsSync(t) && fs.statSync(t).isFile()) { /* exact file */ }
+      else if (fs.existsSync(t + '.js')) t += '.js';
+      else if (fs.existsSync(t) && fs.statSync(t).isDirectory()) t = path.join(t, 'index.js');
+      else if (!t.endsWith('.js')) t += '.js';
+      if (!fs.existsSync(t)) brokenRequires.push(`${rel(f)} -> ${m[1]}`);
       if (files.includes(t) && t !== f) deps.add(t);
     }
     graph.set(f, [...deps]);
@@ -103,6 +107,7 @@ function analyzeBackend() {
   return {
     files: files.length,
     cycles: { count: cycles.length, list: cycles },
+    brokenRequires,
     apiShared: { lines: lines.get(shared), exports: exportCount, fanIn: fanIn.get(shared) },
     bigFiles,
     fileLines,
@@ -264,6 +269,9 @@ const ratchetFails = (label, curMap, baseMap, cap, unit) => {
 ratchetFails('src 文件行数退化', cur.backend.fileLines, base.backend.fileLines, NEW_FILE_MAX_LINES, '行');
 ratchetFails('前端脚本行数退化', cur.frontend.fileLines, base.frontend.fileLines, NEW_FILE_MAX_LINES, '行');
 ratchetFails('前端导出数退化', cur.frontend.exportCounts, base.frontend.exportCounts, MAX_EXPORTS_PER_SCRIPT, '个导出');
+if (cur.backend.brokenRequires && cur.backend.brokenRequires.length) {
+  fails.push(`src 存在断链相对 require：${cur.backend.brokenRequires.join(', ')}`);
+}
 if (cur.frontend.subdirs && cur.frontend.subdirs.length) {
   fails.push(`public/js/ 下不允许建子目录（check.js 不递归会脱管）：${cur.frontend.subdirs.join(', ')}`);
 }

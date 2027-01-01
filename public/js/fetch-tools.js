@@ -275,7 +275,7 @@ async function refreshBrowserStatus(silent = true) {
     if (!r.available) {
       const hint = r.error || '请按 extension/ 或 extension-firefox/ 的使用说明.txt 安装扩展并保持桥接页开启';
       browserSay('扩展未连接', hint + '；已用默认浏览器打开扩展选择引导页');
-      // 手动点「检测扩展连接」且未连接时，跳出系统默认浏览器让用户选择 Chrome/Edge 或 Firefox 扩展。
+      // 手动点「检测连接」且未连接时，跳出系统默认浏览器让用户选择 Chrome/Edge 或 Firefox 扩展。
       // 桌面端 main.js 的 setWindowOpenHandler 会把 http(s) 交给 shell.openExternal（默认浏览器）。
       if (!silent) window.open(location.origin + '/extension-guide.html', '_blank');
       return;

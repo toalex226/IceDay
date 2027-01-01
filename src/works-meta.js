@@ -129,9 +129,9 @@ function fillComic(store, c, item) {
   }
   for (const field of TEXT_FIELDS) {
     const v = item[field] == null ? '' : String(item[field]).trim();
-    if (!v) continue;
-    if (!c[field] || !String(c[field]).trim()) { c[field] = v; changed = true; }
+    if (v && (!c[field] || !String(c[field]).trim())) { c[field] = v; changed = true; }
   }
+  for (const k of ['dupChecked', 'failChecked']) if (item[k] === true && c[k] !== true) { c[k] = true; changed = true; }
   if ((!c.pageCount || !Number(c.pageCount)) && Number(item.pageCount) > 0) {
     c.pageCount = Number(item.pageCount); changed = true;
   }

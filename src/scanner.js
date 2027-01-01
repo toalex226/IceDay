@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { isImage, naturalCompare, idFrom, uniq, normalizePath, isAppDir, isUnder } = require('./util');
 const { toSimplified } = require('./zh-convert');
+const { splitTitleCode, extractCode } = require('./code-extract');
 
 const APP_ROOT = path.join(__dirname, '..');
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
@@ -32,45 +33,16 @@ function bracketBlocks(name) {
   }
   // 文件夹名偶尔漏掉右括号（如「[中國翻訳85345」）：把末尾未闭合的括号内容也当标签，
   // 否则它会被当成作品名的一部分。
-  const tail = String(name || '').replace(/(?:[A-Za-z]{0,4}[-_]?)?\d{5,9}\s*$/, '');
+  const tail = String(name || '').replace(/(?:[A-Za-z]{0,4}[-_]?)?\d{3,10}\s*$/, '');
   const open = /[\[【(（]([^\[\]【】()（）]*)$/.exec(tail);
   if (open) out.push({ text: open[1], start: open.index, end: tail.length });
   return out;
 }
 
-/**
- * 命名约定：下划线用来分隔「作品名里的数字」与「禁漫号」，下划线前才是真正的作品名。
- * 例：ハメられたがり 5_1496080 → 标题「ハメられたがり 5」，禁漫号 1496080。
- * 下划线后紧跟的编号即禁漫号，后面即使还有 [DL版] 之类的后缀也不属于作品名。
- */
-const UNDERSCORE_CODE = /_([A-Za-z]{1,4}[-_]?\d{4,9}|\d{5,9})(?![0-9A-Za-z])/i;
-
-function splitTitleCode(name) {
-  const m = UNDERSCORE_CODE.exec(name);
-  if (!m) return null;
-  return { index: m.index, code: m[1].toUpperCase().replace(/_/g, '-'), end: m.index + m[0].length };
-}
-
-/** Extract a trailing "禁漫号" like JM286368 / 286368. 以末尾纯数字为准。 */
-function extractCode(name) {
-  const split = splitTitleCode(name);
-  if (split) return split.code;
-  const cleaned = name.replace(/[\[\]【】()（）]/g, ' ').trim();
-  // 禁漫号是末尾数字。不要抢标题里的英文尾巴：
-  // 「Belfast1241322」的编号是 1241322，而不是 FAST1241322；「Beyond Blue579338」同理。
-  let m = cleaned.match(/(\d{5,9})\s*$/);
-  if (m) return m[1];
-  m = cleaned.match(/\bJM[-_]?(\d{4,9})\s*$/i);
-  if (m) return m[1];
-  // 仅保留「字母-数字」这种明确用分隔符标出的编号（如 ABC-123456）。
-  m = cleaned.match(/([A-Za-z]{1,4})[-_](\d{4,9})\s*$/);
-  return m ? (m[1] + '-' + m[2]).toUpperCase() : '';
-}
-
 /** keepNumbers=true 时保留作品名自带的数字（下划线已明确标出禁漫号的位置）。 */
 function cleanTitle(s, keepNumbers) {
   let out = s.replace(/[\[\]【】()（）]/g, ' ');
-  if (!keepNumbers) out = out.replace(/JM[-_]?\d{4,9}/gi, '').replace(/\b\d{5,9}\b/g, '');
+  if (!keepNumbers) out = out.replace(/JM[-_]?\d{3,10}/gi, '').replace(/\b\d{5,10}\b/g, '').replace(/(\d{3,10})\s*$/, '');
   return out.replace(/^[_\-—\s·,.、|]+|[_\-—\s·,.、|]+$/g, '').trim();
 }
 
@@ -249,8 +221,8 @@ function isNoiseSegment(s) {
   if (TRANSLATION_NOISE_RE.test(t)) return true;
   // 分集规范显示名「原标题（第N話）」里的（第N話）是话序标记，不是原作/标签。
   if (/^第\s*\d+\s*[話话章回卷]$/.test(t)) return true;
-  // 独立的长数字（5~9 位，等同禁漫号形态）才是噪音；标题里的「2」「2015」要保留。
-  if (/^\d{5,9}$/.test(t)) return true;
+  // 独立的长数字（5~10 位，等同禁漫号形态）才是噪音；标题里的「2」「2015」要保留。
+  if (/^\d{5,10}$/.test(t)) return true;
   return false;
 }
 
@@ -835,7 +807,7 @@ function repairTitle(title, folderName) {
   if (!raw || !meta.title || raw === meta.title) return raw;
 
   // 旧版把禁漫号 / v2 / 435 这类编号当成了书名。
-  if (/^(?:[A-Za-z]{1,4})?\d{1,9}$/i.test(raw.replace(/\s+/g, ''))) {
+  if (/^(?:[A-Za-z]{1,4})?\d{1,10}$/i.test(raw.replace(/\s+/g, ''))) {
     const tags = meta.allBracketTexts || [];
     const low = meta.title.toLowerCase();
     const hits = tags.filter(t => t && low.includes(t.toLowerCase()));

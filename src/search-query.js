@@ -46,9 +46,9 @@ function folderTitleText(c) {
   const raw = String((c && c.folderName) || '');
   if (!raw) return '';
   const cands = [...new Set([String((c && c.code) || '').trim(), codeKey(c && c.code)].filter(Boolean))];
-  // 无 code 字段的历史记录：按命名约定兜底识别末尾 5~9 位禁漫号（与 scanner 解析口径一致）
+  // 无 code 字段的历史记录：按命名约定兜底识别末尾 3~10 位禁漫号（与 scanner 解析口径一致）
   if (!cands.length) {
-    const m = /(?:[_\-]|^)(?:JM)?(\d{5,9})\s*$/i.exec(raw);
+    const m = /(?:[_\-]|^)(?:JM)?(\d{3,10})\s*$/i.exec(raw);
     if (m) cands.push(m[1]);
   }
   for (const code of cands) {

@@ -124,6 +124,8 @@ async function handle(req, res, u, body) {
       // 用户明确判定这两部是不同分册并做成合集：记为显式保留，不再作为重复件提示。
       fresh.dupExempt = true;
       keeper.dupExempt = true;
+      fresh.dupChecked = true; // 隐形检测标记：制成合集即视为已检测
+      keeper.dupChecked = true;
       delete fresh.duplicateHandled;
       delete keeper.duplicateHandled;
       store.save();

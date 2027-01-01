@@ -107,7 +107,7 @@ function applyMetadata(comic, meta, source, options = {}) {
     if (key === 'description') val = cleanDescription(val);
     // 压缩包导入件入库时 title 先填成禁漫号；后来批量抓取成功必须把真名写回来。
     // 只覆盖「看起来是禁漫号」的标题，不碰用户自己起的名字。
-    const codeTitle = key === 'title' && /^(?:JM)?[0-9]{4,9}$/i.test(String(comic.title || '').trim());
+    const codeTitle = key === 'title' && /^(?:JM)?[0-9]{3,10}$/i.test(String(comic.title || '').trim());
     if (val && (options.overwriteText || !comic[key] || codeTitle)) comic[key] = val;
   }
   // 双语副标题：抓到的标题或本地文件夹名里同时有中文标题与日文原标题时，中文做主标题，

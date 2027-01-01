@@ -6,6 +6,7 @@
  * 不在业务模块里再复制一份搬运逻辑，避免只改到其中一个入口。
  */
 const fs = require('fs');
+const { removeSourceOrRollbackSync, removeSourceOrRollbackAsync } = require('./fsmove-rollback');
 
 /** 目标已存在时追加 " (2)"、" (3)"…，避免覆盖已有文件夹。 */
 function uniqueDest(base) {
@@ -14,20 +15,17 @@ function uniqueDest(base) {
   return dest;
 }
 
-/** 同步搬运：同盘 rename；跨盘或权限受限时退回「复制成功后再删源」，保证不丢数据。 */
+/** 同步搬运：同盘 rename；跨盘或权限受限时退回「复制后再删源」，删源失败回滚，绝不留双份。 */
 function moveFolderSync(src, dest) {
   try { fs.renameSync(src, dest); }
   catch (e) {
     if (!['EXDEV', 'EPERM', 'EACCES'].includes(e.code)) throw e;
     fs.cpSync(src, dest, { recursive: true });
-    fs.rmSync(src, { recursive: true, force: true });
+    removeSourceOrRollbackSync(src, dest);
   }
 }
 
-/**
- * 异步搬运：HTTP 服务跑在 Electron 主进程，同步复制大文件夹会冻结窗口；
- * 异步版走 libuv 线程池，复制失败时清掉半成品目标目录，不留残留。
- */
+/** 异步搬运：复制失败清半成品；删源失败回滚/补回，避免出现双份。 */
 async function moveFolderAsync(src, dest) {
   try {
     await fs.promises.rename(src, dest);
@@ -39,7 +37,7 @@ async function moveFolderAsync(src, dest) {
       try { await fs.promises.rm(dest, { recursive: true, force: true }); } catch (_) {}
       throw err;
     }
-    await fs.promises.rm(src, { recursive: true, force: true });
+    await removeSourceOrRollbackAsync(src, dest);
   }
 }
 

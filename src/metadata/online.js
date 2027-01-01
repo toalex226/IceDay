@@ -244,7 +244,7 @@ async function enrich(comic, options = {}) {
   }
   const settings = options.settings || {};
   let pm = null;
-  try { pm = require('./plugin-manager'); } catch (_) { /* 独立脚本/单测环境无插件管理器 */ }
+  try { pm = require('../plugin-manager'); } catch (_) { /* 独立脚本/单测环境无插件管理器 */ }
   const jmOn = options.jmEnabled !== undefined
     ? !!options.jmEnabled
     : (!pm || typeof pm.isEnabled !== 'function' ? true : pm.isEnabled('JMComic-Tag-Skill'));

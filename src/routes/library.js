@@ -126,8 +126,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
         if (canceled || isCanceledNow()) { canceled = true; break; }
         try {
           archiveRuns.push(await importArchive(a, f.path, settings, true, {
-            onlineDisabled: !onlineAllowed || onlineDisabled,
-            onBlocked
+            onlineDisabled: !onlineAllowed || onlineDisabled, onlineNotEnabled: !onlineAllowed, onBlocked
           }));
         } catch (e) { archiveRuns.push({ name: a.name, ok: false, status: 'error', reason: e.message || '解压失败' }); }
       }
@@ -269,7 +268,7 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
           // 关键防护：纯数字文件夹名（如 1028965）只是禁漫号，不是作品名；
           // 已抓过、有真实作品名的记录不能被它打回「数字标题 + 空标签」的空壳。
           if (!byIdHit.metaSource || byIdHit.metaSource === 'local') {
-            const numericFolder = /^\d{4,9}$/.test(String(e.folderName || '').trim());
+            const numericFolder = /^\d{3,10}$/.test(String(e.folderName || '').trim());
             const hasRealTitle = !!byIdHit.title && !/^\d+$/.test(String(byIdHit.title).trim());
             if (!numericFolder || !hasRealTitle) {
               disk.title = e.title;

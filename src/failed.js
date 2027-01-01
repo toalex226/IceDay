@@ -13,6 +13,7 @@ const store = require('./store');
 const { nowISO, isUnder } = require('./util');
 const { collectPages } = require('./scanner');
 const { uniqueDest, moveFolderSync: moveFolder } = require('./fsmove');
+const { hasProcessedCounterpart, isUnprocessedShell } = require('./failed-counterpart');
 
 const FAILED_DIR = path.join(__dirname, '..', 'failed'); // 旧版本物理失败目录，仅用于兼容还原
 const LIST_FILE = path.join(__dirname, '..', 'data', '抓取失败名单.txt');
@@ -139,8 +140,9 @@ function markFailed(ids, reason, opts = {}) {
   const marked = [], failed = [];
   for (const c of store.comics.filter(x => wanted.has(String(x.id)))) {
     try {
-      // 用户主动移出失败库并忽略的作品，不再被批量抓取/启动自愈自动标回。
-      if (c.failedDismissed) continue;
+      // 用户主动移出、已有隐形检测标记或库内已有已处理正主的副本，不再自动标回失败库。
+      if (c.failedDismissed || c.failChecked === true) continue;
+      if (isUnprocessedShell(c) && hasProcessedCounterpart(store, c)) continue;
       c.inFailed = true;
       c.failedReason = userFailReason(reason);
       c.failedAt = nowISO();
@@ -168,23 +170,17 @@ function clearFailedFlag(comic) {
 
 /** 未抓取判定：新入库（或历史遗留）的本地空壳没有任何抓取结果、也没有任何标签/作者/人物/原作。 */
 function isUnfetchedLocal(comic) {
-  // failedDismissed：用户手动「移出失败栏」的作品，视为已处理，不再自动标回失败库。
-  if (!comic || comic.isBundle || comic.lost || comic.inDuplicates || comic.inFailed || comic.inBundleId || comic.failedDismissed) return false;
-  if (isMissingFolder(comic)) return false; // 目录已不在（且书库根可读）：不该当失败件归进失败库
-  if (String(comic.metaSource || 'local') !== 'local' || comic.metaFetchedAt) return false;
-  for (const k of ['tags', 'authors', 'characters', 'works']) {
-    if (Array.isArray(comic[k]) && comic[k].length) return false;
-  }
+  if (!comic || comic.isBundle || comic.lost || comic.inDuplicates || comic.inFailed || comic.inBundleId || comic.failedDismissed || comic.failChecked === true) return false;
+  if (isMissingFolder(comic) || !isUnprocessedShell(comic) || hasProcessedCounterpart(store, comic)) return false;
   return true;
 }
 
-/** 失败原因统一对用户显示短句（幂等）：
- *  无禁漫号 → 没有禁漫号，未抓取作品；网络/站点类（超时、拒绝、403/429/5xx、Cloudflare、熔断跳过）→ 网络错误；
- *  其余抓取失败（站点没这部作品、页面异常、登录失败、空值）→ 未抓取到作品，可能需要登录。 */
+/** 失败原因统一对用户显示短句（幂等）。 */
 function userFailReason(reason) {
   const s = String(reason || '').trim();
   if (!s) return '未抓取到作品，可能需要登录';
   if (/没有禁漫号|缺少禁漫号|无禁漫号|无编号/.test(s)) return '没有禁漫号，未抓取作品';
+  if (/在线抓取未开启|默认启用在线元数据|未开启自动抓取/.test(s)) return '未开启自动抓取（请在设置→额外设置→自动抓取中开启）';
   if (/网络|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|fetch failed|请求超时|超时|不可达|没拿到成品页|HTTP\s*403|HTTP\s*429|HTTP\s*5\d\d|Cloudflare|验证|被拦截|熔断|跳过抓取|未进行抓取|未再联网/i.test(s)) return '网络错误';
   return '未抓取到作品，可能需要登录';
 }
@@ -220,9 +216,9 @@ function markUnfetched(comic, opts = {}) {
 /** 启动时把历史遗留的「本地空壳」补进失败库（只处理既无抓取来源又无任何元数据的记录）。 */
 function markLegacyUnfetched() {
   let marked = 0;
-  for (const c of store.comics) {
-    if (markUnfetched(c, { legacy: true })) marked++;
-  }
+  for (const c of store.comics) if (markUnfetched(c, { legacy: true })) marked++;
+  const dupIds = store.comics.filter(c => c && c.inFailed && !c.failedDismissed && hasProcessedCounterpart(store, c)).map(c => c.id);
+  if (dupIds.length) restoreFailed(dupIds, { dismiss: true });
   if (marked) { store.save(); writeFailureList(); }
   return marked;
 }
@@ -262,6 +258,7 @@ function restoreFailed(ids, opts = {}) {
       }
       delete c.inFailed; delete c.failedReason; delete c.failedAt;
       delete c.failedOriginalPath; delete c.failedOriginalRoot;
+      c.failChecked = true;
       if (opts.dismiss) { c.failedDismissed = true; c.failedDismissedAt = nowISO(); }
       restored.push({ id: c.id, title: c.title, path: c.path || '', root: c.folderRoot || '' });
     } catch (e) {

@@ -86,7 +86,7 @@ function japaneseTitleOf(raw, options = {}) {
   if (!original) return fail('no-japanese-title');
   // 纯数字或纯编号标题一律不认（必须先于「无文字」判断，才能给出 code-only）。
   const compact = original.replace(/\s+/g, '');
-  if (/^\d+$/.test(compact) || /^[A-Za-z]{1,4}[-_]?\d{4,9}$/.test(compact)) {
+  if (/^\d+$/.test(compact) || /^[A-Za-z]{1,4}[-_]?\d{3,10}$/.test(compact)) {
     return fail('code-only');
   }
   if (!/\p{L}/u.test(original)) return fail('no-japanese-title');

@@ -26,10 +26,10 @@ function safeFolderName(s) {
 /** 从压缩包名取禁漫号：支持 1 / 123456 / JM123456 / 作品名_123456。 */
 function archiveCode(fileName) {
   const name = String(fileName || '').replace(ARCHIVE_RE, '');
-  let m = name.match(/(?:JM)?[-_]?(\d{1,9})(?!\d)/i);
+  let m = name.match(/(?:JM)?[-_]?(\d{1,10})(?!\d)/i);
   if (m) return m[1];
   // 纯数字优先（禁漫下载默认就是禁漫号压缩包）。
-  m = name.match(/(\d{1,9})/);
+  m = name.match(/(\d{1,10})/);
   return m ? m[1] : '';
 }
 

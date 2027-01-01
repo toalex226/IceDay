@@ -3,6 +3,8 @@ IceDay 抓取桥接扩展 · JMComic-Tag-Skill 插件补充件（Firefox）
 
 本目录是 JMComic-Tag-Skill 插件的浏览器扩展补充件，不属于独立插件包：
 插件负责设置页与抓取逻辑，这里负责在你正常登录的 Firefox 里取页面 HTML。
+便携版中本目录位于 IceDay 解压目录的 resources\app\extension-firefox（Chrome / Edge 为 resources\app\extension）；
+源码版中位于仓库根目录的 extension-firefox（Chrome / Edge 为 extension）。
 
 原理：软件不启动任何浏览器、不读取也不传输 Cookie。
 你在自己平时使用的 Firefox 里正常登录禁漫，扩展把已加载完成的页面 HTML
@@ -27,7 +29,7 @@ Firefox 完全退出后失效，下次开 Firefox 需要重新做第 1~3 步
 使用
 ----
 1. 在同一个 Firefox 里正常打开禁漫站点并登录，确认能正常浏览作品详情页。
-2. 回到 IceDay → 设置 → 自动抓取设置 → 点「检测状态」，
+2. 回到 IceDay → 设置 → 额外设置 → 自动抓取设置 → 点「检测连接」，
    应显示「扩展已连接」「禁漫已登录」。
 3. 之后点「测试登录」「开始批量抓取」「重抓失败库作品」都会经由这个
    已登录的 Firefox 完成，软件不会弹出任何内置抓取窗口。

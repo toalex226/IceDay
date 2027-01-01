@@ -80,14 +80,27 @@ function restoreParentFor(c, roots) {
 }
 
 /** 用户显式保留、不再作为重复件提示的记录：
- *  - dupExempt：重复检视库里「移回原书库 / 改用它 / 制作合集」的明确判定；
+ *  - dupChecked：隐形检测标记（随作品数据分享）——移出重复库 / 替换正主 / 制成合集 /
+ *    抓取成功后未触发重复等任一处理过，即视为已检测，永不再弹；
+ *  - dupExempt：重复检视库里「移回原书库 / 改用它 / 制作合集」的明确判定（旧标记，兼容保留）；
  *  - duplicateHandled 仅对非合集记录兼容为豁免（旧版移回/替换的遗留）；
  *    合集成员上的 duplicateHandled 是旧版 attachMember 入合集时自动写的，不代表用户决定，必须忽略。 */
 function isDupExempt(c) {
   if (!c) return false;
+  if (c.dupChecked === true) return true;
   if (c.dupExempt === true) return true;
   if (c.inBundleId) return false;
   return c.duplicateHandled === true;
+}
+
+/** 重复判定（检视库口径）：在 sameWork 基础上，两边禁漫号都非空且互不包含时不算重复。
+ *  同标题但编号不同 = 不同本/不同上传（同作者系列每月一话、不同年份同名短篇、不同汉化组各自搬运），
+ *  把它们当副本会成批误报。编号一边是空、编号相同、或一边是另一边尾部（标题尾数字粘连出来的错号，
+ *  如 7604625 与 604625）仍按重复处理。 */
+function dupConflict(a, b) {
+  const ca = normCode(a && a.code), cb = normCode(b && b.code);
+  if (ca && cb && ca !== cb && !ca.endsWith(cb) && !cb.endsWith(ca)) return false;
+  return !!sameWork(a, b);
 }
 
 /** 在库里找某份扫描条目的正主：非检视库、非失联、名称/禁漫号相同，取最早入库者。
@@ -117,7 +130,7 @@ function findKeeper(entry, excludeId, idx) {
     for (const c of (idx.get(key) || [])) {
       if (seen.has(c.id)) continue;
       seen.add(c.id);
-      if (c.id !== excludeId && sameWork(entry, c)) hits.push(c);
+      if (c.id !== excludeId && dupConflict(entry, c)) hits.push(c);
     }
   }
   hits.sort((a, b) => String(a.addedAt || '').localeCompare(String(b.addedAt || '')));
@@ -125,7 +138,7 @@ function findKeeper(entry, excludeId, idx) {
 }
 function findKeeperSlow(entry, excludeId) {
   const hits = store.comics.filter(c => !c.lost && !c.inDuplicates && c.id !== excludeId &&
-    c.path && !inDuplicatesDir(c.path) && sameWork(entry, c));
+    c.path && !inDuplicatesDir(c.path) && dupConflict(entry, c));
   hits.sort((a, b) => String(a.addedAt || '').localeCompare(String(b.addedAt || '')));
   return hits[0] || null;
 }
@@ -240,7 +253,7 @@ function findDuplicates() {
     if (arr.length < 2) continue;
     for (let x = 0; x < arr.length; x++) {
       for (let y = x + 1; y < arr.length; y++) {
-        if (sameWork(nodes[arr[x]], nodes[arr[y]])) union(arr[x], arr[y]);
+        if (dupConflict(nodes[arr[x]], nodes[arr[y]])) union(arr[x], arr[y]);
       }
     }
   }
@@ -260,6 +273,8 @@ function findDuplicates() {
       if (n === keeper) continue;
       // 用户已明确保留的这份不再提示；其余全部列为待处理（含合集成员）。
       if (isDupExempt(n.own)) continue;
+      // 并查集可能经「无编号同名项」把两个异号项间接连在一起：与正主编号不同的不算重复。
+      if (!dupConflict(n, keeper)) continue;
       const reason = sameWork(n, keeper) || '名称或禁漫号相同';
       const own = n.own;
       const bundle = own && own.inBundleId ? bundleById.get(own.inBundleId) : null;
@@ -481,6 +496,7 @@ async function healDuplicates() {
           delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt;
           delete c.originalPath; delete c.originalRoot; delete c.lost; delete c.lostAt;
           c.dupExempt = true; // 转正为独立作品，不再作为待处理重复项
+          c.dupChecked = true; // 隐形检测标记：已处理过重复问题
           delete c.duplicateHandled;
           result.promoted++;
           result.promotedIds.push(c.id);
@@ -545,6 +561,7 @@ async function restoreDuplicates(ids) {
       delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt;
       delete c.originalPath; delete c.originalRoot;
       c.dupExempt = true; // 用户判为「不是重复」：下次检测不再提示（改名 / 入合集后也绝不抹掉）
+      c.dupChecked = true; // 隐形检测标记：移出重复库即视为已检测
       delete c.duplicateHandled;
       store.upsertComic(c, { deferred: true });
       restored.push({ id: c.id, title: c.title, path: dest, root: parent });
@@ -609,6 +626,7 @@ async function replaceKeeper(id) {
   delete c.inDuplicates; delete c.duplicateOf; delete c.duplicateReason; delete c.duplicateAt; delete c.originalPath;
   delete c.lost; delete c.lostAt;
   c.dupExempt = true; // 用户选定留下这份接管书库位置，不再作为待处理重复项
+  c.dupChecked = true; // 隐形检测标记：替换正主即视为已检测
   delete c.duplicateHandled;
 
   let keeperMoved = null;
@@ -699,6 +717,7 @@ async function deleteDuplicates(ids) {
       c.recycledAt = nowISO();
       c.lost = true;
       c.dupExempt = true; // 已确认重复进回收站，还原后也不要再提示
+      c.dupChecked = true; // 隐形检测标记：留下的正主也已检测过
       delete c.duplicateHandled;
       c.favorite = false;
       delete c.collectionId;
