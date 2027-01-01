@@ -6,7 +6,7 @@
 .main::before{z-index:-2;background-image:var(--app-bg-layer);background-size:cover;background-position:center;background-repeat:no-repeat;filter:var(--app-bg-filter)}
 .main::after{z-index:-1;background-image:var(--app-bg-image);background-size:var(--app-bg-size);background-position:var(--app-bg-pos);background-repeat:var(--app-bg-repeat)}
 /* z-index 抬高：顶栏自己的下拉（搜索历史、添加/排序菜单）必须盖过下方内容区里的卡片；顶栏固定浅色底，不再支持自定义背景 */
-.topbar{height:62px;flex-shrink:0;display:flex;align-items:center;gap:18px;padding:0 26px;border-bottom:1px solid var(--line);position:relative;z-index:40;background:#fff}
+.topbar{height:62px;flex-shrink:0;display:flex;align-items:center;gap:18px;padding:0 26px;border-bottom:1px solid var(--line);position:relative;z-index:var(--z-topbar);background:#fff}
 /* 收纳式侧栏收起时汉堡按钮浮在左上角（约占 x=10~44）；顶栏左侧多留白，避免它压住搜索框挤成一团。
    展开态（nav-open）汉堡已移进侧栏右缘、不与搜索框重叠，故不额外留白。 */
 body.nav-collapsible:not(.nav-open) .topbar{padding-left:54px}

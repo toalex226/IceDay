@@ -1,7 +1,7 @@
 'use strict';
 /** 作品条目初始化与抓取结果写回（标签规范化、读音等效扩展、标题降噪、目录重命名）。 */
 const { uniq, nowISO } = require('../util');
-const { pickTitleFromName, pickTitlesFromName, parseFolderName, titleWorkNames, repairTitle } = require('../scanner');
+const { pickTitleFromName, pickTitlesFromName, parseFolderName, titleWorkNames, repairTitle, stripLeadingIndexNumber, hasResidualBrackets } = require('../scanner');
 const { fillAuthorsFromTitle, normalizeAuthorTagsForTitle, normalizeAuthorTags, leadingAuthorNames } = require('../author-tags');
 const { renameComicFolderForFetched } = require('../comic-rename');
 const { cleanDescription, isSiteName, cleanList } = require('./html-util');

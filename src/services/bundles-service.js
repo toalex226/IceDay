@@ -27,6 +27,8 @@ function visibleComics() {
   return visibleCache.list;
 }
 
+/** 作品是否已归入某个合集（成员作品不再单独出现在书库/统计/搜索候选池）。 */
+function inAnyBundle(c) { return !!(c && c.inBundleId); }
 function bundleMembers(bundle) {
   if (!bundle || !bundle.isBundle || !Array.isArray(bundle.bundleIds)) return [];
   return bundle.bundleIds.map(id => store.comic(id)).filter(Boolean);
@@ -276,6 +278,4 @@ function mergeByDrop(sourceId, targetId) {
   return { bundle, message };
 }
 
-module.exports = {
-  visibleCache, visibleComics, bundleMembers, bundleReadingProgress, snapshotBundleMeta, refreshBundleSnapshots, releaseFailedMembers, validateBundleIds, bundleAnchorId, createBundle, editBundle, dissolveBundle, mergeByDrop
-};
+module.exports = { visibleCache, visibleComics, bundleMembers, bundleReadingProgress, snapshotBundleMeta, refreshBundleSnapshots, releaseFailedMembers, validateBundleIds, bundleAnchorId, createBundle, editBundle, dissolveBundle, mergeByDrop, inAnyBundle };

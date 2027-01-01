@@ -1,10 +1,10 @@
 'use strict';
 /** Store 作品/书库/收藏夹/左栏标签管理、facets 去重视图与 stats 统计聚合。 */
 const fs = require('fs');
-const path = require('path');
 const { nowISO, idFrom } = require('../util');
 const { tagKey } = require('../tag-normalize');
 const { detachByIds } = require('../bundles');
+const { libraryDirsOf, pathInRoot } = require('../bundle-library');
 const { META_FIELDS } = require('./shared');
 
 class StoreLibraryMixin {
@@ -70,18 +70,12 @@ class StoreLibraryMixin {
     return !f || f.enabled !== false;
   }
 
-  /** 作品是否落在某个已停用的书库下（Windows 大小写不敏感，兼容 / 与 \）。 */
+  /** 作品是否落在某个已停用的书库下：归属口径统一走 src/bundle-library.js（合集随成员书库一起隐藏）。 */
   comicInDisabledFolder(c) {
-    const disabled = this.data.folders.filter(f => f.enabled === false);
+    const disabled = this.data.folders.filter(f => f.enabled === false && f.path);
     if (!disabled.length) return false;
-    const p = String(c.folderRoot || path.dirname(c.path || '') || '').toLowerCase();
-    const cp = String(c.path || '').toLowerCase();
-    return disabled.some(f => {
-      const r = String(f.path || '').toLowerCase();
-      if (!r) return false;
-      const hit = x => x === r || x.startsWith(r + path.sep) || x.startsWith(r + '/');
-      return hit(p) || hit(cp);
-    });
+    const dirs = libraryDirsOf(this, c);
+    return disabled.some(f => dirs.some(p => pathInRoot(p, f.path)));
   }
 
   /** 启用 / 停用书库。检视库等由程序管理的库不允许停用。 */

@@ -6,9 +6,9 @@
 
 const { collectPages } = require('../scanner');
 const { folderEntry, folderStats, inFolder } = require('../services/read-models');
-const fs = require('fs');
+const { visibleComics } = require('../services/bundles-service');
+const fs = require('fs'), path = require('path');
 const { isUnder, normalizePath, sendJson } = require('../util');
-const path = require('path');
 const store = require('../store');
 const { isCanceled, releaseToken } = require('../cancel');
 const { readableDirOf, localPathOf } = require('../recycle-path');
@@ -68,7 +68,7 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
       level: f.level || 2,
       isDuplicates: !!f.isDuplicates,
       exists,
-      comics: store.comics.filter(c => !c.lost && inFolder(c, root)).length,
+      comics: (f.isDuplicates ? store.comics : visibleComics()).filter(c => !c.lost && inFolder(c, root)).length,
       ...stats
     });
     releaseToken(token);

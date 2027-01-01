@@ -78,13 +78,13 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
     result.reason = '压缩包名里没有禁漫号，跳过抓取';
     return result;
   }
-  // 已入库（同一 code 且目录仍在书库内）：不重复解压，直接删掉这个重复压缩包。
-  // 作品内容已完整入库，多余的原包只会反复堆积，故检测到同禁漫号即清理。
+  // 已入库（同一 code 且目录仍在书库内）或磁盘上已有同禁漫号文件夹（旧版解压未入库残留）：不重复解压，直接删掉这个重复压缩包。
   const dup = store.comics.find(c => !c.lost && c.code === a.code && isUnder(c.path || '', root));
-  if (dup) {
+  const existing = dup ? null : require('../archive-existing').findExistingCodeFolder(root, a.code);
+  if (dup || existing) {
     result.status = 'duplicate';
-    result.reason = '书库中已有同禁漫号作品，已删除重复压缩包';
-    result.folder = dup.path;
+    result.reason = dup ? '书库中已有同禁漫号作品，已删除重复压缩包' : '书库目录里已有同禁漫号文件夹，已删除重复压缩包';
+    result.folder = dup ? dup.path : existing;
     result.archiveDeleted = deleteImportedArchive(a);
     return result;
   }

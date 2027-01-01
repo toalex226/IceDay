@@ -1,5 +1,5 @@
 /* ---------- reader ---------- */
-.reader{position:fixed;inset:0;background:#101216;z-index:100;display:flex;flex-direction:column;color:#eee}
+.reader{position:fixed;inset:0;background:#101216;z-index:var(--z-reader);display:flex;flex-direction:column;color:#eee}
 .reader-bar{height:48px;flex-shrink:0;display:flex;align-items:center;gap:14px;padding:0 18px;background:#181b22;font-size:13px}
 /* 顺序播放切换部时，顶部弹一行提示；5 秒或翻页即消失 */
 .seq-tip{position:absolute;left:50%;top:58px;z-index:60;max-width:72%;padding:7px 16px;border-radius:18px;background:rgba(0,0,0,.78);color:#fff;font-size:13px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transform:translate(-50%,-8px);pointer-events:none;transition:opacity .18s ease,transform .18s ease}
@@ -38,7 +38,7 @@
 .reader-hit.left{left:0}.reader-hit.right{right:0}
 .reader-foot{height:44px;flex-shrink:0;display:flex;align-items:center;justify-content:center;gap:12px;background:#181b22;font-size:12px;color:#94a3b8}
 .reader-foot input{width:56px;height:24px;border:1px solid #444;background:#333;color:#eee;text-align:center;border-radius:3px;outline:none}
-.toast{position:fixed;left:50%;bottom:36px;transform:translateX(-50%);background:#1e293b;color:#fff;padding:10px 20px;border-radius:10px;font-size:13px;z-index:200;box-shadow:var(--shadow-lg)}
+.toast{position:fixed;left:50%;bottom:36px;transform:translateX(-50%);background:#1e293b;color:#fff;padding:10px 20px;border-radius:10px;font-size:13px;z-index:var(--z-toast);box-shadow:var(--shadow-lg)}
 @media(max-width:1340px){.detail.has-bundle{grid-template-columns:minmax(240px,300px) minmax(0,1fr);gap:28px}.detail-parts{grid-column:1/-1}
   /* 分册占满整行时按 4 张一屏排，避免两张巨大卡片右侧留空。 */
   .bundle-part{flex-basis:clamp(180px,calc((100% - 42px) / 4),320px)}

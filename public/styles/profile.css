@@ -186,8 +186,8 @@
 .fp-result-cover i{display:flex;height:100%;align-items:center;justify-content:center;font-style:normal;font-size:9px;color:var(--faint)}
 .fp-result b{display:block;padding:4px 2px 2px;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fp-check{position:absolute;top:3px;right:3px;width:17px;height:17px;border-radius:50%;background:#22c55e;color:#fff;font-size:11px;line-height:17px;text-align:center}
-/* 头像框选裁剪器：独立浮层叠在资料编辑弹窗(z-index 150)之上 */
-.av-crop-layer{z-index:200}
+/* 头像框选裁剪器：独立浮层，叠在资料编辑弹窗(--z-overlay 150)之上，用 --z-crop 独立档不与其它层混叠 */
+.av-crop-layer{z-index:var(--z-crop)}
 .av-crop-modal{width:min(720px,100%)}
 .av-crop-wrap{position:relative;width:100%;max-width:640px;margin:0 auto;background:#0f172a;border-radius:10px;overflow:hidden;line-height:0}
 .av-crop-canvas{display:block;width:100%;height:auto;touch-action:none}
@@ -314,7 +314,7 @@
 .clip-help p{font-size:13px;line-height:1.8;margin:0 0 12px;color:#444}
 
 /* ---- 耗时操作遮罩：刷新/添加文件量大时模糊页面并在中心转圈 ---- */
-.busy-overlay{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;
+.busy-overlay{position:fixed;inset:0;z-index:var(--z-busy);display:flex;align-items:center;justify-content:center;
   background:rgba(255,255,255,.42);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
   animation:busyFade .16s ease-out}
 @keyframes busyFade{from{opacity:0}to{opacity:1}}

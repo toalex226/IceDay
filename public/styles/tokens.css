@@ -15,6 +15,21 @@
   --shadow:0 1px 2px rgba(15,23,42,.04),0 3px 10px rgba(15,23,42,.05);
   --shadow-lg:0 10px 28px rgba(15,23,42,.13);
   --radius:10px;
+  /* ---- 浮层层级规范（z-index 唯一权威，从低到高；改层级只动这里）----
+     40   顶栏/汉堡（.topbar、.hamburger）
+     100  全屏阅读器基座（.reader；其内部 z 只在自身层叠上下文内比较）
+     120  普通浮出菜单（.nav-menu、.pe-layer 等，低于通用弹窗）
+     130  阅读器右键菜单（.reader-ctx-menu，高于阅读器 100、低于弹窗 150）
+     150  通用弹窗（.overlay）
+     300  头像裁剪（.av-crop-layer，必须叠在资料编辑弹窗之上）
+     9000 拖拽层（.drag-ghost / #dragBox / 合集拖拽克隆，低于忙碌遮罩）
+     10000 耗时操作遮罩（.busy-overlay）
+     11000 / 12100 插件弹层 / 插件图片放大（插件自带，不改）
+     15000 提示条（.toast，忙碌遮罩与插件弹层之上、锁屏之下）
+     20000 锁屏（screen-lock 插件自带，不改）
+     30000 退出确认（.exit-overlay，全站最高） */
+  --z-topbar:40; --z-reader:100; --z-menu:120; --z-reader-ctx:130; --z-overlay:150;
+  --z-crop:300; --z-drag:9000; --z-busy:10000; --z-toast:15000; --z-exit:30000;
 }
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}

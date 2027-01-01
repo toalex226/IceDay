@@ -15,7 +15,8 @@ const { HABITS } = require('../habits');
 const { isAllowed } = require('../media-roots');
 const { healMemberCover, healStaleCover } = require('../bundle-cover');
 const { publicSettings } = require('./backgrounds');
-const { visibleComics, bundleMembers, bundleReadingProgress } = require('./bundles-service');
+const { visibleComics, bundleMembers, bundleReadingProgress, inAnyBundle } = require('./bundles-service');
+const { libraryDirsOf, pathInRoot } = require('../bundle-library');
 const { fileUrl } = require('./file-url');
 const { readableDirOf, inRecycle, localPathOf, effectiveCoverOf } = require('../recycle-path');
 
@@ -36,7 +37,7 @@ function bootstrapPayload() {
           name: f.name || path.basename(f.path),
           level: f.level || 2,
           enabled: store.isFolderEnabled(f),
-          count: store.comics.filter(c => !c.lost && !c.inBundleId && !c.inFailed && inFolder(c, f.path)).length
+          count: store.comics.filter(c => !c.lost && !inAnyBundle(c) && !c.inFailed && inFolder(c, f.path)).length
         })),
         collections: collectionsPayload(),
         shelfTags: store.shelfTags,
@@ -88,15 +89,14 @@ function alignedRanges(total, cols, limit) {
   return out.length ? out : [[0, 0]];
 }
 
-/** 作品是否属于某个书库根目录。 */
 function collectionsPayload() {
-  return store.collections.map(c => ({ ...c, count: store.comics.filter(x => !x.lost && !x.inBundleId && !x.inFailed && x.favorite && (x.collectionId || 'default') === c.id).length }));
+  return store.collections.map(c => ({ ...c, count: store.comics.filter(x => !x.lost && !inAnyBundle(x) && !x.inFailed && x.favorite && (x.collectionId || 'default') === c.id).length }));
 }
 
+/** 作品是否属于某个书库根目录：口径统一走 src/bundle-library.js 的 libraryDirsOf/pathInRoot（合集归属跟随成员所在书库）。 */
 function inFolder(c, root) {
-  const p = (c.folderRoot || path.dirname(c.path || '') || '').toLowerCase();
-  const r = root.toLowerCase();
-  return p === r || p.startsWith(r + path.sep) || (c.path || '').toLowerCase().startsWith(r + path.sep);
+  if (!c || !root) return false;
+  return libraryDirsOf(store, c).some(p => pathInRoot(p, root));
 }
 
 /* ---------------- 书库导航：层级 / 显示名 / 属性 / 位置 ---------------- */
@@ -346,7 +346,7 @@ function queryComics(params) {
   const pool = dupFolder
     ? store.comics.filter(c => c.inDuplicates)
     : ((q || tag)
-      ? store.comics.filter(c => !c.inBundleId && !c.inDuplicates && !store.comicInDisabledFolder(c))
+      ? store.comics.filter(c => !inAnyBundle(c) && !c.inDuplicates && !store.comicInDisabledFolder(c))
       : visibleComics());
   // 检视库不按 lost 过滤：失联的重复件也要能被看到并处理（listDuplicates 也是全量列出的）。
   let list = (dupFolder ? pool : pool.filter(c => !c.lost))

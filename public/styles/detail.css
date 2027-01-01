@@ -268,7 +268,7 @@ body.cover-resizing,body.cover-resizing *{user-select:none!important;cursor:ew-r
 .recycle-row .pmeta{font-size:11px;color:#aaa;margin-top:4px;word-break:break-all;line-height:1.6}
 .rbadge{font-size:11px;color:#a8642c;background:#fff2e7;border:1px solid #ffd9ba;border-radius:2px;padding:1px 5px;margin-left:6px}
 .rwarn{font-size:11px;color:#d9534f;margin-top:3px}
-#dragBox{position:fixed;border:1px solid var(--accent);background:rgba(37,99,235,.1);pointer-events:none;z-index:9999}
+#dragBox{position:fixed;border:1px solid var(--accent);background:rgba(37,99,235,.1);pointer-events:none;z-index:var(--z-drag)}
 .move-bar b{color:var(--accent)}
 .bar-select{height:26px;border:1px solid #ddd;border-radius:3px;background:#fff;font-size:12px;color:#555;padding:0 6px;max-width:150px}
 .fav-menu{position:fixed;min-width:160px;background:#fff;border:1px solid var(--line);box-shadow:var(--shadow-lg);border-radius:10px;z-index:60;padding:5px}
@@ -276,7 +276,7 @@ body.cover-resizing,body.cover-resizing *{user-select:none!important;cursor:ew-r
 .fav-menu button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:7px 12px;font-size:12px;color:#475569;border-radius:6px}
 .fav-menu button:hover{background:var(--accent-soft);color:var(--accent)}
 .fav-menu svg{width:14px;height:14px}
-.drag-ghost{position:fixed;z-index:200;display:flex;align-items:center;gap:7px;max-width:220px;padding:7px 11px;background:rgba(255,255,255,.97);border:1px solid var(--accent);border-radius:4px;box-shadow:0 6px 18px rgba(0,0,0,.2);font-size:12px;color:#555;pointer-events:none;white-space:nowrap;overflow:hidden}
+.drag-ghost{position:fixed;z-index:var(--z-drag);display:flex;align-items:center;gap:7px;max-width:220px;padding:7px 11px;background:rgba(255,255,255,.97);border:1px solid var(--accent);border-radius:4px;box-shadow:0 6px 18px rgba(0,0,0,.2);font-size:12px;color:#555;pointer-events:none;white-space:nowrap;overflow:hidden}
 .drag-ghost svg{width:14px;height:14px;color:var(--accent);flex-shrink:0}
 .drag-ghost span{overflow:hidden;text-overflow:ellipsis}
 .drag-ghost em{font-style:normal;font-size:11px;color:var(--accent);white-space:nowrap;flex-shrink:0}
@@ -359,7 +359,7 @@ body.card-dragging .nav-subs-favorites{background:var(--accent-soft);border-radi
 .info-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;font-size:12px;color:#5b6b82;margin-top:10px}
 
 /* ---------- modal ---------- */
-.overlay{position:fixed;inset:0;background:rgba(15,23,42,.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);z-index:150;display:flex;align-items:flex-start;justify-content:center;padding:8vh 20px 20px;overflow:auto}
+.overlay{position:fixed;inset:0;background:rgba(15,23,42,.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);z-index:var(--z-overlay);display:flex;align-items:flex-start;justify-content:center;padding:8vh 20px 20px;overflow:auto}
 .modal{background:#fff;border-radius:16px;box-shadow:0 24px 64px rgba(15,23,42,.25);width:min(760px,100%);max-height:84vh;display:flex;flex-direction:column;animation:pop .16s ease-out}
 @keyframes pop{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
 .modal.small{width:min(420px,100%)}
@@ -401,8 +401,8 @@ body.card-dragging .nav-subs-favorites{background:var(--accent-soft);border-radi
 .del-ignore-opt input{flex:none;margin:4px 0 0;accent-color:var(--accent);cursor:pointer}
 .del-ignore-opt small{display:block;color:#999;font-size:12px;line-height:1.75;margin-top:3px}
 /* ---------- 退出确认卡 ---------- */
-/* 退出确认必须盖过耗时操作遮罩（z-index:10000），否则加载中想关软件时点不到按钮 */
-.exit-overlay{position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(24,24,24,.42);backdrop-filter:blur(3px);animation:exitFade .14s ease-out}
+/* 退出确认必须盖过耗时操作遮罩（10000）并高于锁屏层（screen-lock 20000），否则加载中/锁屏时想关软件点不到按钮；全站最高层 30000 */
+.exit-overlay{position:fixed;inset:0;z-index:var(--z-exit);display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(24,24,24,.42);backdrop-filter:blur(3px);animation:exitFade .14s ease-out}
 @keyframes exitFade{from{opacity:0}to{opacity:1}}
 .exit-card{width:min(460px,100%);max-height:calc(100vh - 48px);overflow:auto;background:#fff;border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.3);padding:28px 28px 20px;text-align:center;animation:pop .18s ease-out}
 .exit-mark{width:54px;height:54px;margin:0 auto;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--accent-soft);color:var(--accent)}

@@ -1,7 +1,33 @@
 # 更新日志
 
-IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.46**；v0.31 及以后各版发布于 2026-12-08 至 2026-12-31。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
+IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.47**；v0.31 及以后各版发布于 2026-12-08 至 2027-01-01。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
 本地 git tag 与 GitHub 上的 tag / Release 一一对应，详细功能说明见 [README.md](README.md)。
+
+## v0.47 — 升级强制备份与数据备份卡片 · 解压写回与重复解压修复 · 合集显示在本地书库 · 全站层级变量化
+
+> 收拢 v0.46 之后的修复与体验补强（2026-12-31 – 2027-01-01）：升级前自动备份、设置页数据备份卡片、解压/抓取写回与重复解压修复、合集在本地书库显示、返回栈搜索字段恢复、全站 z-index 收拢到变量并修好锁屏盖住退出确认。
+
+**升级备份与数据备份**
+- **升级强制备份**：新增 `src/upgrade-backup.js`，书库加载前比对 `data/app-version.json`，版本变化且书库非空时自动创建一个 `reason:'upgrade'` 备份快照（`meta` 记 `from/to` 版本），空库只写版本不建快照；自动备份轮转跳过升级快照；`settings.autoBackup=false` 时每日自动快照直接跳过。
+- **设置页「数据备份」卡片**：新增 `public/js/backup.js` 与 `src/routes/backup.js`（`GET /api/backup`、`POST /api/backup/run`、`POST /api/backup/open`），显示备份目录、最近备份、自动备份开关、立即备份与打开目录；`/api/settings` 归一化 `autoBackup` 布尔。
+- **README 便携版指引**：新增「运行（绿色便携版，无需安装 Node.js）」9 步说明，并写明升级只替换程序文件、保留 `resources\app\data`；便携版 Release 同时提供 `SHA256SUMS.txt`。
+
+**返回栈**
+- 修复「按作者搜索 → 进详情 → 返回「找不到东西」」：`public/js/routing.js` 的 `goBack()` 传给 `go()` 的 extra 补上 `searchField`，返回时搜索字段与排序/分页一并恢复。
+
+**解压与抓取**
+- 修复 `src/metadata/apply.js` 拆分后漏导入 `stripLeadingIndexNumber` / `hasResidualBrackets` 导致解压/抓取写回抛错（表现为解压后不入库、zip 不删、每轮留下 `(2)/(3)/(4)` 残留目录）。
+- 新增 `src/archive-existing.js`：入库查重前先检查磁盘上是否已有同禁漫号目录（含 `(2)` 等后缀），命中直接判 `duplicate`、删除原压缩包、复用已有目录，不再把同一个压缩包反复解压。
+
+**合集显示在本地书库**
+- 新增 `src/bundle-library.js`（`dirKey/pathInRoot/libraryDirsOf`）：合集是虚拟记录、没有自身目录，书库归属跟随成员所在书库；`read-models.inFolder`、`store.comicInDisabledFolder`、`routes/library-nav` 收录计数统一走它，子书库文件夹视图、库内搜索与侧栏计数都能看到合集，成员仍不单独显示。
+- `src/services/bundles-service.js` 导出 `inAnyBundle()`，把成员排除规则收拢到一处。
+
+**全站层级**
+- `public/styles/tokens.css` 新增 `--z-*` 层级变量（topbar 40 → reader 100 → overlay 150 → drag 9000 → busy 10000 → 插件 11000/12100 → toast 15000 → 锁屏 20000 → 退出确认 30000），`topbar / reader / sidebar / misc / detail / profile` 与克隆层全部改用变量；修复锁屏盖住退出确认弹窗。
+
+**测试**
+- 新增 `tests/unit/archive-existing.test.js`、`tests/unit/bundle-library.test.js`、`tests/unit/metadata-apply.test.js`、`tests/unit/routing-navigation.test.js`、`tests/unit/data-backup.test.js`、`tests/unit/upgrade-backup.test.js`、`tests/api/backup.test.js`，自动化测试由 50 项扩充至 **80 项全通过**。
 
 ## v0.46 — 前后端模块化重构 · 绿色便携瘦身版 · 架构门禁升级 · 50 项自动化测试
 

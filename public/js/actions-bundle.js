@@ -183,7 +183,7 @@ function startBundleRowDrag(e, row, box) {
     active = true;
     ghost = row.cloneNode(true);
     ghost.className = 'bundle-row bundle-ghost';
-    ghost.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;margin:0;pointer-events:none;z-index:10001`;
+    ghost.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;margin:0;pointer-events:none;z-index:var(--z-drag)`;
     document.body.appendChild(ghost);
     row.classList.add('dragging'); // 原位留淡影占位，布局不塌
     marker = document.createElement('div');
