@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const CONSENT_FILE = path.join(__dirname, '..', 'data', 'plugin-consent.json');
+const CONSENT_FILE = path.join(require('./root').APP_ROOT, 'data', 'plugin-consent.json');
 const DISCLAIMER_VERSION = 1;
 const PLUGIN_IDS = ['JMComic-Tag-Skill', 'Ehentai-Tag'];
 

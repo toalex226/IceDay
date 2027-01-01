@@ -12,11 +12,10 @@ const store = require('../../src/store');
 const { normTitle, normCode, sameWork, isSequelPair, sequelInfo } = require('../../src/work-identity');
 const { scanRoot, collectPages, collectPagesAsync, parseFolderName } = require('../../src/scanner');
 const { comicFromEntry } = require('../../src/metadata');
-const { nowISO, idFrom, naturalCompare, isAppDir, isUnder } = require('../../src/util');
+const { nowISO, idFrom, naturalCompare, APP_ROOT, isAppDir, isUnder } = require('../../src/util');
 const { uniqueDest, moveFolderAsync } = require('../../src/fsmove');
 const { refreshBundleCover } = require('../../src/bundle-cover');
 
-const APP_ROOT = path.join(__dirname, '..', '..');
 const DUPLICATES_DIR = path.join(APP_ROOT, 'duplicates');
 const DEL_DIR = path.join(APP_ROOT, 'delete');
 const FOLDER_NAME = '重复检视库';
@@ -688,7 +687,7 @@ async function replaceKeeper(id) {
 /** 确认重复：把重复件文件夹移入回收站（delete/），清除检视库标记；正主不受影响。 */
 async function deleteDuplicates(ids) {
   const wanted = new Set((ids || []).map(String));
-  const deleteDir = path.join(__dirname, '..', 'delete');
+  const deleteDir = DEL_DIR;
   fs.mkdirSync(deleteDir, { recursive: true });
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed && !isReservedAppPath(f.path)).map(f => f.path);
   const deleted = [], removed = [], failed = [];

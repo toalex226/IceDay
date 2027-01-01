@@ -2,11 +2,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { isImage, naturalCompare, idFrom, uniq, normalizePath, isAppDir, isUnder } = require('./util');
+const { isImage, naturalCompare, idFrom, uniq, normalizePath, APP_ROOT, isAppDir, isUnder } = require('./util');
 const { toSimplified } = require('./zh-convert');
 const { splitTitleCode, extractCode } = require('./code-extract');
 
-const APP_ROOT = path.join(__dirname, '..');
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');
 const DEL_DIR = path.join(APP_ROOT, 'delete');
 const FAILED_DIR = path.join(APP_ROOT, 'failed');

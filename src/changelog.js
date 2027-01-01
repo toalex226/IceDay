@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const CHANGELOG_FILE = path.join(__dirname, '..', 'CHANGELOG.md');
+const CHANGELOG_FILE = path.join(require('./root').APP_ROOT, 'CHANGELOG.md');
 let cache = { key: '', items: [] };
 
 /**

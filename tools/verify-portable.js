@@ -7,8 +7,9 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const cp = require('child_process');
+const { findAppRoot } = require('../src/util');
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = findAppRoot(__dirname);
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = PKG.version || '0.46.0';
 const OUT_DIR = path.join(ROOT, 'output', `IceDay-v${VERSION}-portable`);

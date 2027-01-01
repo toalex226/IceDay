@@ -95,7 +95,7 @@ async function fetchTree(fetchImpl, tag, timeout) {
  *      | { ok:false, reason:'no-version'|'no-tag'|'network', message }
  */
 async function checkLocalIntegrity(opts = {}) {
-  const root = path.resolve(String(opts.root || path.join(__dirname, '..')));
+  const root = path.resolve(String(opts.root || require('./root').APP_ROOT));
   const fetchImpl = typeof opts.fetch === 'function' ? opts.fetch : fetch;
   const timeout = Number(opts.timeout) > 0 ? Number(opts.timeout) : NET_TIMEOUT;
   const version = String(opts.version || localVersion(root)).trim();

@@ -7,11 +7,11 @@
  * 接口清单与消失条件见 ARCHITECTURE.md「功能模块接口」。
  */
 'use strict';
-const path = require('path');
+const path = require('path'); const { APP_ROOT } = require('./root');
 const { sequelInfo, isSequelPair, sameWork } = require('./work-identity');
 
 const PLUGIN_ID = 'duplicate-review';
-const DUPLICATES_DIR = path.join(__dirname, '..', 'duplicates');
+const DUPLICATES_DIR = path.join(APP_ROOT, 'duplicates');
 let cached = null;
 
 function active() {
@@ -22,7 +22,7 @@ function active() {
 }
 function domain() {
   if (!active()) return null;
-  const file = path.join(__dirname, '..', 'plugins', PLUGIN_ID, 'domain.js');
+  const file = path.join(APP_ROOT, 'plugins', PLUGIN_ID, 'domain.js');
   try { return cached || (cached = require(file)); } catch (_) { cached = null; return null; }
 }
 function callSync(name, fallback, args) {

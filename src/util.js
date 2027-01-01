@@ -104,8 +104,7 @@ function normalizePath(p) {
   return s.replace(/[\\/]+$/, '');
 }
 
-/** 软件安装目录：绝不能被当作漫画书库扫描，也不能被删除/移入回收站。 */
-const APP_ROOT = path.resolve(__dirname, '..');
+const { findAppRoot, APP_ROOT, INSTALL_ROOT } = require('./root');
 
 /** 判断 p 是否等于 root 或位于 root 之内（大小写不敏感，兼容 win/unix 分隔符）。 */
 function isUnder(p, root) {
@@ -114,7 +113,7 @@ function isUnder(p, root) {
   const a = norm(p), b = norm(root);
   return a === b || a.startsWith(b + path.sep) || a.startsWith(b + '/');
 }
-function isAppDir(p) { return isUnder(p, APP_ROOT); }
+function isAppDir(p) { return isUnder(p, APP_ROOT) || (INSTALL_ROOT !== APP_ROOT && isUnder(p, INSTALL_ROOT)); }
 
 /** 统计单个文件或整棵目录树的字节数（不存在/读取失败按 0 计；不跟随符号链接）。 */
 function pathBytes(target) {
@@ -128,4 +127,4 @@ function pathBytes(target) {
   return total;
 }
 
-module.exports = { IMAGE_EXT, isImage, idFrom, naturalCompare, uniq, splitBilingualTitle, nowISO, sendJson, readBody, normalizePath, APP_ROOT, isUnder, isAppDir, pathBytes };
+module.exports = { IMAGE_EXT, isImage, idFrom, naturalCompare, uniq, splitBilingualTitle, nowISO, sendJson, readBody, normalizePath, findAppRoot, APP_ROOT, INSTALL_ROOT, isUnder, isAppDir, pathBytes };

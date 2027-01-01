@@ -11,10 +11,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
-const { pathBytes } = require('./util');
+const { pathBytes, APP_ROOT } = require('./util');
 const disclaimer = require('./plugin-disclaimer');
 
-const ROOT = path.join(__dirname, '..');
+const ROOT = APP_ROOT;
 const PLUGINS_DIR = path.join(ROOT, 'plugins');
 const STATE_FILE = path.join(ROOT, 'data', 'plugin-state.json');
 const PLUGIN_ID = 'JMComic-Tag-Skill';

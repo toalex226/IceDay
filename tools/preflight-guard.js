@@ -11,8 +11,9 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { findAppRoot } = require('../src/util');
 
-const ROOT = path.join(__dirname, '..');
+const ROOT = findAppRoot(__dirname);
 const PLAN_PATH = path.join(ROOT, '.workbuddy', 'preflight-plan.json');
 const LOG_DIR = path.join(ROOT, '.workbuddy', 'memory');
 

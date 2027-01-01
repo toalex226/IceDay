@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const THUMBS_DIR = path.join(__dirname, '..', 'data', 'thumbs');
+const THUMBS_DIR = path.join(require('./root').APP_ROOT, 'data', 'thumbs');
 const THUMB_WIDTH = 176;
 const INDEX_FILE = path.join(THUMBS_DIR, 'index.json');
 

@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const CACHE_DIR = path.join(__dirname, '..', 'data', 'page-cache');
+const CACHE_DIR = path.join(require('./root').APP_ROOT, 'data', 'page-cache');
 
 // 阅读画质档位：maxEdge = 缩放后的长边上限（像素），quality = JPEG 质量。
 const QUALITY_MODES = {

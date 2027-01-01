@@ -46,7 +46,7 @@ function parseSums(text) {
 
 /** 便携版下载存放目录：data/updates/（运行时创建，不进数据备份与书库数据）。 */
 function defaultUpdatesDir() {
-  return path.join(__dirname, '..', 'data', 'updates');
+  return path.join(require('./root').APP_ROOT, 'data', 'updates');
 }
 
 /** 用户可见的简短错误文案：把底层网络错误翻成可操作提示。 */

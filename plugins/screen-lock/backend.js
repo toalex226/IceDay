@@ -8,9 +8,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { sendJson } = require('../../src/api-shared');
+const { sendJson, APP_ROOT } = require('../../src/api-shared');
 
-const FILE = path.join(__dirname, '..', '..', 'data', 'screen-lock.json');
+const FILE = path.join(APP_ROOT, 'data', 'screen-lock.json');
 const PIN_RE = /^\d{4,12}$/;
 // 锁屏外观：默认「暖纸 paper」，其余三套在个性化设置里切换。
 const THEMES = ['paper', 'hush', 'aurora', 'dial'];

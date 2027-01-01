@@ -7,7 +7,7 @@
 
 const { applyFetched, importFromClipboard, parseMetadataAny } = require('../services/import-edit');
 const { publicComic } = require('../services/read-models');
-const { sendJson } = require('../util');
+const { sendJson, APP_ROOT } = require('../util');
 const store = require('../store');
 const { testJmLogin } = require('../metadata');
 
@@ -38,10 +38,9 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
   // 是本机设置页的普通接口，不是扩展回传接口，因此放在下面 /api/extension/* 令牌校验之前。
   if (p === '/api/extension/guide' && method === 'GET') {
     const fs = require('fs'), path = require('path');
-    const root = path.join(__dirname, '..', '..');
     const dirs = {
-      chrome: path.join(root, 'extension'),
-      firefox: path.join(root, 'extension-firefox')
+      chrome: path.join(APP_ROOT, 'extension'),
+      firefox: path.join(APP_ROOT, 'extension-firefox')
     };
     const st = require('../extension-bridge').status();
     return sendJson(res, 200, {
@@ -54,7 +53,7 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
     const fs = require('fs'), path = require('path');
     const kind = String((body && body.kind) || '');
     if (kind !== 'chrome' && kind !== 'firefox') return sendJson(res, 400, { error: '只支持 chrome / firefox' });
-    const dir = path.join(__dirname, '..', '..', kind === 'chrome' ? 'extension' : 'extension-firefox');
+    const dir = path.join(APP_ROOT, kind === 'chrome' ? 'extension' : 'extension-firefox');
     if (!fs.existsSync(dir)) return sendJson(res, 404, { error: '扩展目录不存在：' + dir });
     try {
       const el = require('electron');

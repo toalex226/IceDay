@@ -10,13 +10,13 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
-const { nowISO, isUnder } = require('./util');
+const { nowISO, isUnder, APP_ROOT } = require('./util');
 const { collectPages } = require('./scanner');
 const { uniqueDest, moveFolderSync: moveFolder } = require('./fsmove');
 const { hasProcessedCounterpart, isUnprocessedShell } = require('./failed-counterpart');
 
-const FAILED_DIR = path.join(__dirname, '..', 'failed'); // 旧版本物理失败目录，仅用于兼容还原
-const LIST_FILE = path.join(__dirname, '..', 'data', '抓取失败名单.txt');
+const FAILED_DIR = path.join(APP_ROOT, 'failed'); // 旧版本物理失败目录，仅用于兼容还原
+const LIST_FILE = path.join(APP_ROOT, 'data', '抓取失败名单.txt');
 const FOLDER_NAME = '抓取失败库';
 
 function inFailedDir(p) {

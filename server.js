@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { handle, serveMedia, serveThumb } = require('./src/api');
-const { sendJson, isUnder } = require('./src/util');
+const { sendJson, isUnder, APP_ROOT } = require('./src/util');
 const bridge = require('./src/extension-bridge');
 
 /* 服务只监听 127.0.0.1，但浏览器里任意网页都能向本机端口发请求（CSRF / DNS rebinding），
@@ -38,7 +38,7 @@ function isLocalRequest(req) {
 }
 
 const PORT = process.env.PORT === '0' ? 0 : (Number(process.env.PORT) || 17820);
-const PUBLIC = path.join(__dirname, 'public');
+const PUBLIC = path.join(APP_ROOT, 'public');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',

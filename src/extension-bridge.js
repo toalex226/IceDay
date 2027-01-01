@@ -18,7 +18,7 @@ const crypto = require('crypto');
 
 const HEARTBEAT_TTL = 20000;
 const CONFIG_FILE = process.env.ICEDAY_BRIDGE_CONFIG
-  || path.join(__dirname, '..', 'data', 'extension-bridge.json');
+  || path.join(require('./root').APP_ROOT, 'data', 'extension-bridge.json');
 
 let port = Number(process.env.PORT) || 17820;
 let token = '';

@@ -8,7 +8,7 @@ const pathMod = require('path');
 let _jmcomicPy = null;
 function jmcomicScriptPath() {
   if (_jmcomicPy === null) {
-    _jmcomicPy = pathMod.join(__dirname, '..', 'jmcomic_fetch.py');
+    _jmcomicPy = pathMod.join(require('../root').APP_ROOT, 'src', 'jmcomic_fetch.py');
   }
   return _jmcomicPy;
 }

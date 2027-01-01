@@ -6,6 +6,7 @@ const path = require('path');
 const { start } = require('../server.js');
 const store = require('../src/store');
 const { applyProxy } = require('../src/proxy');
+const { APP_ROOT } = require('../src/util');
 const { startMaximized } = require('./window-bounds');
 
 let win = null;
@@ -71,7 +72,7 @@ async function createWindow() {
   win = new BrowserWindow({
     x: 0, y: 0, width: initW, height: initH, minWidth: 760, minHeight: 520,
     title: 'IceDay', backgroundColor: '#ffffff', show: false,
-    icon: path.join(__dirname, '..', 'public', 'icon.png'),
+    icon: path.join(APP_ROOT, 'public', 'icon.png'),
     webPreferences: { nodeIntegration: false, contextIsolation: true, spellcheck: false }
   });
   // 隐藏状态下设置「向下还原」默认尺寸（一行 4 部）并最大化，再显示窗口：

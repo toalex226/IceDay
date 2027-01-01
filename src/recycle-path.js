@@ -6,10 +6,10 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { isImage } = require('./util');
+const { isImage, APP_ROOT } = require('./util');
 const { collectPages } = require('./scanner');
 
-const RECYCLE_DIR = path.join(__dirname, '..', 'delete');
+const RECYCLE_DIR = path.join(APP_ROOT, 'delete');
 
 /** 路径是否直接位于回收站目录（delete/ 直属条目）。 */
 function inRecycleDir(p) {

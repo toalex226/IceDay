@@ -18,7 +18,7 @@
  */
 
 const fs = require('fs');
-const path = require('path');
+const path = require('path'); const { APP_ROOT } = require('./root');
 const { normalizeAuthorTagsForTitle } = require('./author-tags');
 
 const MEMORY_FILE = 'title-noise-memory.json';
@@ -64,7 +64,7 @@ function doubtReason(originalTitle) {
  * @param {string} dataDir 存放记忆文件的数据目录（通常是项目 data/）
  */
 function createTitleNoiseMemory(dataDir) {
-  const dir = dataDir || path.join(__dirname, '..', 'data');
+  const dir = dataDir || path.join(APP_ROOT, 'data');
   const memoryPath = path.join(dir, MEMORY_FILE);
   const doubtsPath = path.join(dir, DOUBTS_FILE);
   const doubtsTxtPath = path.join(dir, DOUBTS_TXT);
@@ -249,7 +249,7 @@ function createTitleNoiseMemory(dataDir) {
   return { record, stats, getDoubts, getEntries, flush, memoryPath, doubtsPath, doubtsTxtPath };
 }
 
-const defaultStore = createTitleNoiseMemory(path.join(__dirname, '..', 'data'));
+const defaultStore = createTitleNoiseMemory(path.join(APP_ROOT, 'data'));
 
 module.exports = {
   create: createTitleNoiseMemory,

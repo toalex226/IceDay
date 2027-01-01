@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const FILE = path.join(__dirname, '..', 'data', 'import-checkpoint.json');
+const FILE = path.join(require('./root').APP_ROOT, 'data', 'import-checkpoint.json');
 
 function rootKey(root) {
   return crypto.createHash('sha1').update(String(root || '').toLowerCase()).digest('hex').slice(0, 16);

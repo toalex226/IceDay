@@ -29,11 +29,11 @@
 
 const fs = require('fs');
 const path = require('path');
-const { nowISO, idFrom } = require('./util');
+const { nowISO, idFrom, APP_ROOT } = require('./util');
 const { attachByIds } = require('./bundles');
 const wce = require('./works-crypto');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const DATA_DIR = path.join(APP_ROOT, 'data');
 const WORK_META_FILE = path.join(DATA_DIR, 'works-meta.json');
 // 书库根里可直接识别的作品数据位置：根级任意 *.json，以及这些名字的子目录里的 *.json。
 const WORK_META_DIRS = new Set(['作品数据', '作品元数据', 'works-meta', 'works-meta-data', 'works-data', 'worksdata']);

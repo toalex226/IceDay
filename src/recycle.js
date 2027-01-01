@@ -7,12 +7,11 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
-const { nowISO, naturalCompare, isAppDir, isUnder } = require('./util');
+const { nowISO, naturalCompare, APP_ROOT, isAppDir, isUnder } = require('./util');
 const { collectPages } = require('./scanner');
 const { uniqueDest, moveFolderSync: moveFolder } = require('./fsmove');
 const { detachByIds } = require('./bundles');
 
-const APP_ROOT = path.join(__dirname, '..');
 const { RECYCLE_DIR } = require('./recycle-path');
 const DELETE_DIR = RECYCLE_DIR; // 回收站目录常量唯一权威在 recycle-path.js
 const DUP_DIR = path.join(APP_ROOT, 'duplicates');

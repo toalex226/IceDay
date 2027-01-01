@@ -11,7 +11,7 @@ const { DATA_FILE, USER_FILE, BACKUP_KEEP } = require('./store/shared');
 
 function appVersion() {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(path.join(require('./root').APP_ROOT, 'package.json'), 'utf8'));
     return String(pkg.version || '').trim() || 'unknown';
   } catch (_) { return 'unknown'; }
 }

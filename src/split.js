@@ -16,10 +16,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { isImage, naturalCompare, nowISO, idFrom } = require('./util');
+const { isImage, naturalCompare, nowISO, idFrom, APP_ROOT } = require('./util');
 const { safeFolderName } = require('./archive');
 
-const MANIFEST_DIR = path.join(__dirname, '..', 'data', 'split-manifests');
+const MANIFEST_DIR = path.join(APP_ROOT, 'data', 'split-manifests');
 const FIRST_PAGE_RE = /_001\.[A-Za-z0-9]+$/;
 const REMAINDER_RE = /^(?:rest|remaining|remainder|剩余|剩下|余下|剩下所有|其余)$/i;
 

@@ -2,10 +2,10 @@
 /** Store 共享常量、默认数据结构与原子落盘辅助函数。 */
 const fs = require('fs');
 const path = require('path');
-const { nowISO } = require('../util');
+const { nowISO, APP_ROOT } = require('../util');
 const { DEFAULT_HABIT_ID } = require('../habits');
 
-const DATA_DIR = path.join(__dirname, '..', '..', 'data');
+const DATA_DIR = path.join(APP_ROOT, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'library.json');
 /** 用户数据（个人数据）独立落盘：个人中心、标签、收藏、书签、阅读行为、全部设置与凭据。 */
 const USER_FILE = path.join(DATA_DIR, 'user.json');
