@@ -146,7 +146,7 @@ function goBack() {
   if (!b) return go('home', {}, true);
   state.restoreScroll = b.scrollTop || 0;
   return go(b.view, {
-    comicId: b.comicId || '', tag: b.tag, tagField: b.tagField || 'tags', q: b.q, sort: b.sort,
+    comicId: b.comicId || '', tag: b.tag, tagField: b.tagField || 'tags', q: b.q, searchField: b.searchField || '', sort: b.sort,
     folderPath: b.folderPath, collectionId: b.collectionId, page: b.page || 1,
     // 返回栈里的详情都是用户真实停留过的页（外部入口进成员详情会在 render() 被重定向，不会进栈），
     // 恢复时保留分册放行标记，避免再次被当成外部入口替换成合集详情导致返回栈错位。
