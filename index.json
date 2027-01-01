@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "IceDay 插件商店",
-  "updatedAt": "2026-12-25T03:13:18.515Z",
+  "updatedAt": "2027-01-01T02:10:27.131Z",
   "plugins": [
     {
       "id": "JMComic-Tag-Skill",
@@ -47,6 +47,15 @@
       "file": "breath-bloom.zip",
       "size": 6524,
       "sha256": "4b7feffad8021b831da3133e9a2e63a78bd20aed167006f60b39ec6cacdf7c8c"
+    },
+    {
+      "id": "dlsite-link",
+      "name": "DLsite 正版链接",
+      "version": "1.1.0",
+      "description": "按日文作品名搜索 DLsite；人工确认或标签抓取后严格同名自动匹配，把正版商品页链接存入作品字段 dlsiteUrl。",
+      "file": "dlsite-link.zip",
+      "size": 17637,
+      "sha256": "7c8ca192889104f4debaba1063efd3705f524c19c1441da12ca834f9d06bfe10"
     }
   ]
 }
