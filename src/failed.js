@@ -13,7 +13,7 @@ const store = require('./store');
 const { nowISO, isUnder, APP_ROOT } = require('./util');
 const { collectPages } = require('./scanner');
 const { uniqueDest, moveFolderSync: moveFolder } = require('./fsmove');
-const { hasProcessedCounterpart, isUnprocessedShell } = require('./failed-counterpart');
+const { hasProcessedCounterpart, isUnprocessedShell } = require('./failed-counterpart'); const { hasFetchPluginEnabled } = require('./fetch-gate');
 
 const FAILED_DIR = path.join(APP_ROOT, 'failed'); // 旧版本物理失败目录，仅用于兼容还原
 const LIST_FILE = path.join(APP_ROOT, 'data', '抓取失败名单.txt');
@@ -197,13 +197,9 @@ function unfetchedReason(comic, opts = {}) {
   return userFailReason(raw + tail);
 }
 
-/**
- * 新入库作品如果一个元数据字段都没抓到（没禁漫号、没开在线抓取、联网熔断或抓取无结果），
- * 一律打上 inFailed 归入抓取失败库，不能混进正常书库当作已入库作品。
- * 只打虚拟标记，作品文件留在原书库不动。返回失败原因（未命中返回空串）。
- */
+/** 至少启用一个抓取插件时，未抓到任何元数据的作品才归入抓取失败库；未装抓取插件则正常入库。 */
 function markUnfetched(comic, opts = {}) {
-  if (!isUnfetchedLocal(comic)) return '';
+  if ((opts.requirePlugin !== false && !hasFetchPluginEnabled()) || !isUnfetchedLocal(comic)) return '';
   const reason = unfetchedReason(comic, opts);
   comic.inFailed = true;
   comic.failedReason = reason;
@@ -213,8 +209,9 @@ function markUnfetched(comic, opts = {}) {
   return reason;
 }
 
-/** 启动时把历史遗留的「本地空壳」补进失败库（只处理既无抓取来源又无任何元数据的记录）。 */
+/** 启动时把历史遗留的「本地空壳」补进失败库（未启用抓取插件时跳过，不误伤纯本地书库）。 */
 function markLegacyUnfetched() {
+  if (!hasFetchPluginEnabled()) return 0;
   let marked = 0;
   for (const c of store.comics) if (markUnfetched(c, { legacy: true })) marked++;
   const dupIds = store.comics.filter(c => c && c.inFailed && !c.failedDismissed && hasProcessedCounterpart(store, c)).map(c => c.id);

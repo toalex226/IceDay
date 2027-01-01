@@ -61,10 +61,11 @@ function collectExitReasons() {
 /** 供 Electron 主进程在关闭窗口前读取：当前有哪些未完成的操作。实时查后端抓取状态，避免轮询停止后状态过期。返回 Promise<[{key,text,detail}]>。 */
 window.__iceDayExitState = async () => {
   const out = [];
+  const jmOn = typeof pluginEnabled === 'function' && pluginEnabled('JMComic-Tag-Skill');
   const ehOn = typeof pluginEnabled === 'function' && pluginEnabled('Ehentai-Tag');
   try {
     const [s, es] = await Promise.all([
-      api('/api/metadata/batch-status').catch(() => null),
+      jmOn ? api('/api/metadata/batch-status').catch(() => null) : Promise.resolve(null),
       ehOn ? api('/api/ehentai-tag/batch-status').catch(() => null) : Promise.resolve(null)
     ]);
     if (s && s.running) out.push({ key: 'fetch', text: '正在批量抓取元数据 JMComic（' + s.done + '/' + s.total + '）', detail: '退出会中止本次抓取；已抓到的元数据会保留，未完成的下次可继续。' });

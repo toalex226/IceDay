@@ -358,12 +358,12 @@ async function cancelBatchFetch() {
   } catch (e) { toast(e.message); }
 }
 async function refreshBatchStatus() {
+  if (!Array.isArray(state.plugins) || !state.plugins.some(p => p && p.id === 'JMComic-Tag-Skill' && p.enabled)) return;
   try { paintBatchStatus(await api('/api/metadata/batch-status')); } catch (_) { /* 设置页状态非关键 */ }
 }
 function stopBatchPoll() { if (batchPollTimer) { clearInterval(batchPollTimer); batchPollTimer = null; } }
 async function pollBatchFetch() {
-  // 批量抓取在后端独立跑，切到别的页面不该停轮询——否则看不到进度会误以为「抓取被中断」。
-  // 各 DOM 更新都做了空值判断，非设置页时只更新内存状态，切回来 paintBatchStatus 会补画。
+  if (!Array.isArray(state.plugins) || !state.plugins.some(p => p && p.id === 'JMComic-Tag-Skill' && p.enabled)) return stopBatchPoll();
   const s = await api('/api/metadata/batch-status').catch(() => null);
   if (!s) return;
   paintBatchStatus(s);
