@@ -186,8 +186,8 @@ document.addEventListener('keydown', e => {
     e.preventDefault(); return jumpToPage(e.target.value);
   }
   if (!$('#overlay').hidden) { // 书签等弹窗打开时不响应阅读器快捷键
-    // strictClose 弹窗（合集制作/编辑）也允许 Esc 直接关闭（等同取消）；点遮罩仍禁止防误关。
-    if (e.key === 'Escape') closeModal();
+    // lockEsc 弹窗（重复作品移入清单）连 Esc 也不关；其余弹窗（含 strictClose 合集编辑）Esc 仍可关闭。
+    if (e.key === 'Escape' && $('#overlay').dataset.lockEsc !== '1') closeModal();
     if (e.key === 'Escape') closeMenus();
     return;
   }
@@ -267,7 +267,7 @@ document.addEventListener('keydown', e => {
     }
     if (kbItems().length) { e.preventDefault(); kbActivate(); return; }
   }
-  if (e.key === 'Escape') closeModal();
+  if (e.key === 'Escape' && $('#overlay').dataset.lockEsc !== '1') closeModal();
   closeMenus();
 });
 $('#overlay').addEventListener('click', e => { if (e.target.id === 'overlay' && e.target.dataset.strictClose !== '1') closeModal(); });

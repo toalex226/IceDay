@@ -506,7 +506,8 @@ function askDuplicateMove(items) {
       <div class="dup-list">${rows}</div>
       <label class="dup-all"><input type="checkbox" id="dupAll" checked> 全选</label>`;
     const foot = `<span class="spacer"></span><button class="btn" id="dupMoveCancel">稍后处理</button><button class="btn primary" id="dupMoveOk">移入选中的文件夹</button>`;
-    modal('重复作品清单', body, foot);
+    // 只能点弹窗内按钮（移入 / 稍后处理 / ×）关闭：点遮罩或按 Esc 都不关，避免手滑点错地方把要勾选的清单误关丢掉。
+    modal('重复作品清单', body, foot, false, '', { strictClose: true, lockEsc: true });
     const done = v => { pendingConfirm = null; closeModal(); resolve(v); };
     pendingConfirm = () => done([]);
     const picks = () => [...document.querySelectorAll('.dup-check:checked')].map(x => x.value);

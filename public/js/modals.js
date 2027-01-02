@@ -9,15 +9,15 @@ function modal(title, body, foot, small = false, step = '', opts = {}) {
   $('#overlay').innerHTML = `<div class="modal ${small ? 'small' : ''}">
     <div class="modal-head"><h3>${title}</h3>${step ? `<span class="step">${step}</span>` : ''}<button class="modal-close" data-close>×</button></div>
     <div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ''}</div>`;
-  // strictClose：仅禁止点遮罩误关（如合集制作/编辑弹窗带未保存草稿）；
-  // 弹窗内 × / 取消 / 保存按钮或 Esc 仍可关闭。
+  // strictClose：仅禁止点遮罩误关（合集编辑）；lockEsc：连 Esc 也不关（重复作品移入清单，只能点弹窗内按钮）。
+  $('#overlay').dataset.lockEsc = opts && opts.lockEsc ? '1' : '';
   $('#overlay').dataset.strictClose = opts && opts.strictClose ? '1' : '';
   $('#overlay').hidden = false;
 }
 let pendingConfirm = null;
 function closeModal() {
   $('#overlay').hidden = true; $('#overlay').innerHTML = '';
-  delete $('#overlay').dataset.strictClose;
+  delete $('#overlay').dataset.strictClose; delete $('#overlay').dataset.lockEsc;
   if (pendingConfirm) { const cancel = pendingConfirm; pendingConfirm = null; cancel(); }
 }
 function promptModal(title, label, value, onOk) {
