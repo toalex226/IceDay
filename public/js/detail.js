@@ -238,7 +238,7 @@ function viewDetail() {
     </div>
     ${chapterSide}
     ${c.isBundle ? `<div class="detail-parts">${bundlePart}</div>` : ''}
-  </div>` + viewRecommendations();
+  </div>`;
 }
 
 /** 详情页「清空进度」：从书库记录与界面一起归零，下次进入从第 1 页开始。 */
@@ -498,7 +498,7 @@ async function refreshDetail(opts = {}) {
     const content = $('#content');
     const sc = content.scrollTop;
     state.detail = detail;
-    content.innerHTML = viewDetail();
+    content.innerHTML = viewDetail() + (state.recommend ? viewRecommendations() : '');
     state.reviewDraftFor = id;
     content.scrollTop = sc; // 保留用户当前滚动位置
     // 详情是整块重建的：卡片封面是 data-src，必须重新登记懒加载，

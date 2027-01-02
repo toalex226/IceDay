@@ -16,9 +16,7 @@ function applyContentScroll(content, top) {
   requestAnimationFrame(put);
   setTimeout(put, 120);
 }
-/** 同视图就地重绘（窗口跨档等）时复用已存在的卡片 DOM：
- *  已解码的 <img> 保持 src 不变，不重新排队、不重发 /thumb，只增删新档位差额卡片。
- *  节点移动与整树替换在同一 JS 任务内完成，浏览器不会绘制中间空白帧。 */
+/** 同视图就地重绘时复用已存在的卡片 DOM（已解码 <img> 不重排队、不重发 /thumb），原子替换不闪空白帧。 */
 function paintContent(content, html, reuseDom) {
   if (!content) return;
   if (!reuseDom) { content.innerHTML = html; return; }
@@ -37,13 +35,20 @@ function paintContent(content, html, reuseDom) {
   content.replaceChildren(...tmp.childNodes);
 }
 let renderToken = 0;
+/** 详情底部相似推荐异步补位：先画详情再补推荐区；重复检视库作品不请求；切走或过期结果丢弃。 */
+async function loadDetailRec() {
+  const id = state.comicId, entry = await prepareRec(id);
+  if (state.view !== 'detail' || state.comicId !== id || state.detail?.inDuplicates) return;
+  state.recommend = { items: entry.items, total: entry.pool.length, fallback: !!entry.fallback };
+  const content = $('#content'); if (!content || content.querySelector('.rec-section')) return;
+  content.insertAdjacentHTML('beforeend', viewRecommendations());
+  setupRecommendCarousel(); setupCoverLoading();
+}
 async function render(opts = {}) {
   const reuseDom = !!opts.reuseDom;
   const token = ++renderToken;
   const fresh = () => token === renderToken; // 快速切换时丢弃过期的异步结果
-  // 重绘会替换整块 DOM：只从「当前这部作品」的 textarea 收拢草稿，避免切标签时丢字。
-  // reviewDraftFor 记录当前 DOM 属于哪部作品；换作品 / 发表 / 确认离开时会被清掉，
-  // 否则旧文字会被重新收回 state，串到下一部作品或造成「已发表却提示未发表」。
+  // 重绘会替换整块 DOM：只收拢当前作品 textarea 草稿（reviewDraftFor 标记 DOM 归属），避免切标签丢字或串到别的作品。
   const draftBox = $('#reviewText');
   if (draftBox && state.view === 'detail' && state.reviewDraftFor === state.comicId) {
     state.reviewDraft = draftBox.value;
@@ -56,10 +61,7 @@ async function render(opts = {}) {
   const content = $('#content');
   const prevView = state.prevView;        // 用于判断「是否刚进入设置页」，决定要不要重放分区动画
   state.prevView = v;
-  // 滚动位置：调用方显式指定优先（0=回顶，数值=恢复到该位置）；未指定时，同一视图的
-  // 「就地重绘」（换一批 / 展开标签 / 编辑书评 / 排序 / 删标签…）保留当前位置，只有跨视图
-  // 导航才回到顶部。restoreScroll 以 null 表示「本次未指定」，读取后立即清空。
-  // 这样所有就地操作都不会再闪回顶部，无需在每个调用点手动补 scrollTop。
+  // 滚动位置：restoreScroll 显式指定优先（null 表示未指定，读取后立即清空）；同一视图就地重绘保留当前位置，跨视图才回顶。
   const sc = state.restoreScroll === null || state.restoreScroll === undefined
     ? (prevView === v && content ? content.scrollTop : 0)
     : state.restoreScroll;
@@ -130,13 +132,12 @@ async function render(opts = {}) {
         state.historyMarked.add(state.comicId);
         api('/api/comics/' + encodeURIComponent(state.comicId) + '/visit', { method: 'POST', body: {} }).catch(() => {});
       }
-      // 推荐按作品缓存批号：只有首次进入该作品才取候选池建批，重进复用同一批不被刷掉。
-      const recEntry = await prepareRec(state.comicId);
-      if (!fresh()) return;
+      // 推荐异步补到详情底部（loadDetailRec）：先画详情不阻塞首屏；重复检视库作品不请求推荐。
       state.detail = detail;
-      state.recommend = { items: recEntry.items, total: recEntry.pool.length, fallback: !!recEntry.fallback };
+      state.recommend = null;
       paintContent(content, viewDetail(), reuseDom);
       state.reviewDraftFor = state.comicId; // 这份 DOM（含 textarea）属于当前作品
+      if (!detail.inDuplicates) loadDetailRec();
     }
     else if (v === 'profile' || v === 'settings') {
       // 历史背景列表只在首次进入设置页拉取；之后由各操作直接更新 state.bgHistory。
@@ -207,7 +208,6 @@ async function render(opts = {}) {
     state.selectKind === 'failed' ? failedSelectBar() : state.selectKind === 'dup' ? (window.IceDayDuplicates?.selectBar?.() || '') : selectBar());
   if (v === 'settings') applySettingsCategory(prevView !== 'settings');
   setupCoverLoading();
-  setupRecommendCarousel();
   setupBundleCarousel();
   adaptWideCover();
   setupDetailEdit();
