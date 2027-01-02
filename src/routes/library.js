@@ -81,10 +81,12 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     const ctx = getSession(body.sessionId) || createSession(root, {});
     ctx.root = root;
     ctx.settings = { ...store.settings };
-    // 在线抓取默认关闭；禁漫或 Ehentai-Tag 任一显式启用即可开启本次抓取。
-    // 迁移 user.json 不会自动开启插件（插件状态只看 plugin-state.json）。
-    ctx.onlineAllowed = !!(ctx.settings.onlineMetadata
-      && (pluginManager.isEnabled('JMComic-Tag-Skill') || pluginManager.isEnabled('Ehentai-Tag')));
+    // 添加书库抓取资格：在线开关注入 + 抓取插件启用 + 浏览器扩展桥接页已连接（说明用户有抓取需求）。
+    // 任一不满足本次就离线入库；刷新流程仍走自己的判定，不受此处影响。
+    const fetchPluginOn = pluginManager.isEnabled('JMComic-Tag-Skill') || pluginManager.isEnabled('Ehentai-Tag');
+    const bridgeOnline = !!require('../extension-bridge').status().online;
+    ctx.bridgeOffline = !!(ctx.settings.onlineMetadata && fetchPluginOn && !bridgeOnline);
+    ctx.onlineAllowed = !!(ctx.settings.onlineMetadata && fetchPluginOn && bridgeOnline);
     ctx.html = body.html || '';
     ctx.extractArchives = body.extractArchives !== false;
     const result = await runPipeline(ctx);

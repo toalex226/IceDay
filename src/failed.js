@@ -181,6 +181,7 @@ function userFailReason(reason) {
   if (!s) return '未抓取到作品，可能需要登录';
   if (/没有禁漫号|缺少禁漫号|无禁漫号|无编号/.test(s)) return '没有禁漫号，未抓取作品';
   if (/在线抓取未开启|默认启用在线元数据|未开启自动抓取/.test(s)) return '未开启自动抓取（请在设置→额外设置→自动抓取中开启）';
+  if (/扩展未连接|桥接未连接|扩展桥接/.test(s)) return '抓取扩展未连接（请在正常浏览器打开 IceDay 抓取扩展桥接页）';
   if (/网络|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|fetch failed|请求超时|超时|不可达|没拿到成品页|HTTP\s*403|HTTP\s*429|HTTP\s*5\d\d|Cloudflare|验证|被拦截|熔断|跳过抓取|未进行抓取|未再联网/i.test(s)) return '网络错误';
   return '未抓取到作品，可能需要登录';
 }
@@ -191,7 +192,9 @@ function unfetchedReason(comic, opts = {}) {
   let raw;
   if (opts.legacy) raw = '未抓取：历史入库时没有获取到元数据';
   else if (opts.onlineDisabled) raw = '未抓取：本次联网已熔断，未进行抓取';
-  else if (!opts.onlineAllowed) raw = '未抓取：在线抓取未开启，未获取元数据';
+  else if (!opts.onlineAllowed) raw = opts.bridgeOffline
+    ? '未抓取：抓取扩展未连接，未进行抓取'
+    : '未抓取：在线抓取未开启，未获取元数据';
   else if (!String(comic.code || '').trim()) raw = '未抓取：没有禁漫号，无法按禁漫号抓取';
   else raw = '抓取失败：没有获取到作品元数据';
   return userFailReason(raw + tail);

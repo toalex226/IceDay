@@ -98,8 +98,8 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
 
     // 抓取元数据：失败不阻断，走「解压 + 归入失败库」分支。
     let remote = null, fetchErr = '';
-    if (opts.onlineDisabled) {
-      fetchErr = opts.onlineNotEnabled ? '未开启「默认启用在线元数据」，跳过自动抓取' : '本次导入已熔断联网，跳过抓取';
+    if (opts.onlineDisabled || opts.onlineNotEnabled) {
+      fetchErr = opts.skipReason || (opts.onlineNotEnabled ? '未开启「默认启用在线元数据」，跳过自动抓取' : '本次导入已熔断联网，跳过抓取');
     } else {
       try {
         remote = await fetchOnline(a.code, settings, { strict: true, force: true, onBlocked: opts.onBlocked, batch: true });

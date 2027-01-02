@@ -11,7 +11,7 @@ const { previewEntry } = require('./services/media');
 const { sameWork } = require('./work-identity');
 const store = require('./store');
 const { writeFailureList } = require('./failed');
-const { applyWorksMeta } = require('./works-meta');
+const { applyWorksMeta, buildWorkMetaLookup, applyWorkMetaItem } = require('./works-meta');
 const { syncAutoBundles } = require('./auto-bundles');
 const { markUnfetched } = require('./failed');
 const checkpoint = require('./import-checkpoint');
@@ -73,9 +73,13 @@ async function archiveStage(ctx) {
     if (ctx.cancelRequested) break;
     if (ctx.processedDirs.includes(a.path)) continue; // 断点续跑：已处理过的压缩包跳过
     try {
+      // 添加流程的抓取资格由 add 路由判定（在线开关 + 抓取插件 + 扩展桥接连接）；任一不满足即离线导入。
+      const onlineDisabled = !ctx.onlineAllowed || ctx.onlineDisabled;
       const r = await importArchive(a, ctx.root, ctx.settings, true, {
         deferred: true,
-        onlineDisabled: ctx.onlineDisabled,
+        onlineDisabled,
+        onlineNotEnabled: !ctx.onlineAllowed,
+        skipReason: ctx.bridgeOffline ? '抓取扩展未连接，跳过自动抓取' : '',
         onBlocked: ctx.onBlocked
       });
       results.push(r);
@@ -105,6 +109,8 @@ async function archiveStage(ctx) {
 async function transformStage(ctx) {
   const drafts = [], added = [], skipped = [];
   const seen = [];
+  // 先读本地作品数据（data/works-meta.json + 本次书库根）：命中且有数据的作品只入书架，不联网抓取。
+  const worksMeta = buildWorkMetaLookup(ctx.entries || [], { roots: ctx.root ? [ctx.root] : [] });
   let unfetched = 0;
   for (const e of ctx.entries) {
     if (ctx.cancelRequested) break;
@@ -136,8 +142,16 @@ async function transformStage(ctx) {
           if (meta.publishDate) comic.publishDate = meta.publishDate;
         }
       }
+      // 作品数据优先：命中条目的字段按既有合并规则写入，有数据的作品不再联网抓取（也不改文件夹名）。
+      let localMeta = false;
+      for (const item of worksMeta.itemsFor(e)) {
+        if (!worksMeta.hasData(item)) continue;
+        applyWorkMetaItem(store, comic, item);
+        localMeta = true;
+      }
       // 默认插件未加载或本次已熔断时完全离线；一次失控后不再对任何作品重试。
-      if (ctx.onlineAllowed && !ctx.onlineDisabled) {
+      // 只有在线开关打开、抓取插件启用且扩展桥接已连接的添加流程才抓取；其余离线入库。
+      if (!localMeta && ctx.onlineAllowed && !ctx.onlineDisabled) {
         const beforePath = comic.path;
         await enrich(comic, { settings: ctx.settings, onBlocked: ctx.onBlocked, deferSave: true });
         if (comic.path && comic.path !== beforePath) syncEntryAfterRename(e, comic);
@@ -147,7 +161,8 @@ async function transformStage(ctx) {
       // 打上失败标记归入「抓取失败库」（文件仍在原书库）。
       const unfetchedReason = markUnfetched(comic, {
         onlineAllowed: ctx.onlineAllowed,
-        onlineDisabled: ctx.onlineDisabled
+        onlineDisabled: ctx.onlineDisabled,
+        bridgeOffline: !!ctx.bridgeOffline
       });
       if (unfetchedReason) {
         unfetched++;

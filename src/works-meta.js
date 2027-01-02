@@ -144,6 +144,63 @@ function fillComic(store, c, item) {
   return changed;
 }
 
+/** 条目是否自带可用的作品数据：列表字段或文本字段任一清洗后非空。 */
+function hasWorkData(item) {
+  if (!item || typeof item !== 'object') return false;
+  for (const f of LIST_FIELDS) if (cleanList(item[f]).length) return true;
+  for (const f of TEXT_FIELDS) if (item[f] != null && String(item[f]).trim()) return true;
+  return false;
+}
+
+/** 把作品数据条目写进单部作品草稿（复用 fillComic 的合并/别名/排除/保护规则）。 */
+function applyWorkMetaItem(store, comic, item) {
+  return fillComic(store, comic, item);
+}
+
+/**
+ * 添加书库前置匹配：固定 data/works-meta.json + opts.roots（本次书库根）发现的加密作品数据，
+ * 按与 applyWorksMeta 完全一致的匹配顺序（folderName → 唯一 code → 唯一 title）映射到 entries。
+ * 返回 { itemsFor(entry), hasData(item), items, warnings }，不写盘、不改 store。
+ */
+function buildWorkMetaLookup(entries, opts = {}) {
+  const pkgs = [];
+  const warnings = [];
+  const seen = new Set();
+  const addPkg = (file, fixed) => {
+    const key = normAbs(file);
+    if (!key || seen.has(key)) return;
+    const info = readWorkPackageInfo(file);
+    if (!info.pkg) {
+      seen.add(key);
+      if (info.error) warnings.push(path.basename(file) + '：' + info.error);
+      else if (fixed) console.warn('[IceDay] works-meta.json 读取失败或格式不符（已跳过）');
+      return;
+    }
+    seen.add(key);
+    pkgs.push(info.pkg);
+  };
+  if (fs.existsSync(WORK_META_FILE)) addPkg(WORK_META_FILE, true);
+  for (const file of discoverWorkMetaFiles(opts.roots)) addPkg(file, false);
+  const merged = pkgs.length ? mergeWorkPackages(pkgs) : { items: [], bundles: [] };
+  const idx = buildIndex(Array.isArray(entries) ? entries : []);
+  const byEntry = new Map();
+  for (const item of merged.items) {
+    if (!item || typeof item !== 'object') continue;
+    const hit = matchItem(item, idx);
+    if (!hit) continue;
+    for (const e of hit.list) {
+      const arr = byEntry.get(e);
+      if (arr) arr.push(item); else byEntry.set(e, [item]);
+    }
+  }
+  return {
+    items: merged.items,
+    warnings,
+    hasData: hasWorkData,
+    itemsFor: e => byEntry.get(e) || []
+  };
+}
+
 function bundleKey(title, folders) {
   return normText(title) + '|' + folders.map(normFolder).filter(Boolean).sort().join('|');
 }
@@ -421,4 +478,4 @@ function applyWorksMeta(store, opts = {}) {
   return res;
 }
 
-module.exports = { applyWorksMeta, WORK_META_FILE, discoverWorkMetaFiles, readWorkPackage, readWorkPackageInfo, mergeWorkPackages };
+module.exports = { applyWorksMeta, WORK_META_FILE, discoverWorkMetaFiles, readWorkPackage, readWorkPackageInfo, mergeWorkPackages, buildWorkMetaLookup, applyWorkMetaItem, hasWorkData };
