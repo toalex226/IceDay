@@ -121,7 +121,8 @@ body.is-scrolling .card-fav,body.is-scrolling .card-del,body.is-scrolling .card-
 .card-tag-track::-webkit-scrollbar{display:none}
 .card-tag-track>.tag{flex:none;font-size:10.5px;line-height:1.4;padding:1px 6px;border-radius:999px;background:var(--chip-bg,#f1f5f9);color:var(--chip-fg,#64748b);white-space:nowrap}
 .card-tag-track>.tag.author{background:var(--accent-soft);color:var(--accent);font-weight:600}
-.card-tag-range{display:block;width:calc(100% - 20px);height:4px;margin:0 10px 9px;appearance:none;-webkit-appearance:none;background:#e2e8f0;border-radius:999px;outline:none;cursor:pointer;accent-color:var(--accent)}
+.card-tag-range{display:block;width:calc(100% - 20px);height:4px;margin:0 10px 9px;appearance:none;-webkit-appearance:none;background:#e2e8f0;border-radius:999px;outline:none;cursor:pointer;accent-color:var(--accent);opacity:0;transition:opacity .15s}
+.card-tag-range:hover,.card-tag-range:active,.card-tag-range:focus-visible{opacity:1}
 .card-tag-range::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:11px;height:11px;border:0;border-radius:50%;background:var(--accent);box-shadow:0 1px 4px rgba(37,99,235,.4);cursor:pointer}
 .card-tag-range::-moz-range-thumb{width:11px;height:11px;border:0;border-radius:50%;background:var(--accent);cursor:pointer}
 .card-tag-range[hidden]{display:none}
