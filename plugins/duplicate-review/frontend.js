@@ -472,7 +472,7 @@ async function offerDuplicateCleanup(manual = false) {
   try {
     const r = await withBusy(api('/api/duplicates'), '正在检测重复作品…', false);
     if (!r.pendingCount) {
-      if (manual) toast('没有检测到重复作品（同一合集里禁漫号不同的分册不算重复）');
+      if (manual) toast('没有检测到重复作品（同一合集内的成员互不判重）');
       return;
     }
     const ids = await askDuplicateMove(r.pending);

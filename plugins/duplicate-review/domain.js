@@ -102,6 +102,12 @@ function dupConflict(a, b) {
   return !!sameWork(a, b);
 }
 
+/** 两个条目是否属于同一个合集（同一个非空 inBundleId）：同合集成员是用户刻意保留的一组，
+ *  无论标题或禁漫号是否相同，彼此都不算重复。 */
+function sameBundle(a, b) {
+  return !!(a && b && a.inBundleId && b.inBundleId && a.inBundleId === b.inBundleId);
+}
+
 /** 在库里找某份扫描条目的正主：非检视库、非失联、名称/禁漫号相同，取最早入库者。
  *  按标题/禁漫号建索引，只查命中的少数候选，避免每个文件夹都遍历全库（O(N²)）。 */
 function buildKeeperIndex() {
@@ -199,8 +205,9 @@ function scanNodeRank(a, b) {
 }
 
 /** 扫描所有书库（排除检视库），返回「正主之外」的重复文件夹清单（不改动文件）。
- *  判重不看合集归属：合集里的重复副本同样要报出来；同一合集内禁漫号不同的分册由 sameWork 排除。
- *  同标题/同禁漫号的文件夹按并查集聚成一组，组内挑一个正主，其余（用户明确保留的除外）列为待处理。 */
+ *  合集内成员互不判重（同一合集的分册即便同名同号也不列为重复）；
+ *  合集外的同名/同号作品与合集成员冲突时仍照常列为重复（与合集成员作正主比对）。
+ *  同标题/同禁漫号的文件夹按并查集聚成一组，组内优先挑合集成员当正主，其余（用户明确保留的除外）列为待处理。 */
 function findDuplicates() {
   const roots = store.folders.filter(f => !f.isDuplicates && !f.isFailed && !isReservedAppPath(f.path)).map(f => f.path);
   const key = dupScanKey(roots);
@@ -252,7 +259,9 @@ function findDuplicates() {
     if (arr.length < 2) continue;
     for (let x = 0; x < arr.length; x++) {
       for (let y = x + 1; y < arr.length; y++) {
-        if (dupConflict(nodes[arr[x]], nodes[arr[y]])) union(arr[x], arr[y]);
+        const a = nodes[arr[x]], b = nodes[arr[y]];
+        if (sameBundle(a, b)) continue; // 同一合集内成员互不判重
+        if (dupConflict(a, b)) union(arr[x], arr[y]);
       }
     }
   }
@@ -267,11 +276,15 @@ function findDuplicates() {
   for (const comp of comps.values()) {
     if (comp.length < 2) continue;
     const sorted = [...comp].sort(scanNodeRank);
-    const keeper = sorted[0];
+    // 组内优先挑合集成员当正主：合集是用户刻意保留的一组，让合集外的同名/同号件成为待处理重复项，
+    // 避免反过来把合集成员当重复件移出、把合集拆散。
+    const keeper = sorted.find(n => n.inBundleId) || sorted[0];
     for (const n of sorted) {
       if (n === keeper) continue;
-      // 用户已明确保留的这份不再提示；其余全部列为待处理（含合集成员）。
+      // 用户已明确保留的这份不再提示。
       if (isDupExempt(n.own)) continue;
+      // 与正主同属一个合集的不算重复（含经合集外作品传递进同一组的情况）。
+      if (sameBundle(n, keeper)) continue;
       // 并查集可能经「无编号同名项」把两个异号项间接连在一起：与正主编号不同的不算重复。
       if (!dupConflict(n, keeper)) continue;
       const reason = sameWork(n, keeper) || '名称或禁漫号相同';
