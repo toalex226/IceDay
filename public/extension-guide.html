@@ -111,7 +111,8 @@ async function poll() {
     const on = !!r.available;
     $('#status').classList.toggle('on', on);
     $('#statusText').textContent = on
-      ? (r.loggedIn ? '扩展已连接 · 禁漫已登录，可以回到 IceDay 继续' : '扩展已连接 · 禁漫未登录，请在同一浏览器里登录禁漫')
+      ? (r.verifying ? '扩展正在等待你在浏览器里完成安全验证，在切到的标签里通过后会自动继续抓取'
+        : (r.loggedIn ? '扩展已连接 · 禁漫已登录，可以回到 IceDay 继续' : '扩展已连接 · 禁漫未登录，请在同一浏览器里登录禁漫'))
       : '扩展未连接：请按下面步骤把对应浏览器的扩展载入';
   } catch (e) {
     $('#statusText').textContent = '无法连接 IceDay 服务：' + (e.message || '请确认 IceDay 正在运行且本页端口正确');

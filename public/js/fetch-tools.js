@@ -263,11 +263,7 @@ async function jmTestLogin() {
 
 /* ---------------- 设置页：浏览器扩展桥接 ---------------- */
 /** 统一落文案：不管成功、失败、超时，都必须把结论写到界面上，不让用户看见按钮「没反应」。 */
-function browserSay(text, detail) {
-  const out = $('#browserResult'), sub = $('#browserDetail');
-  if (out) out.textContent = text;
-  if (sub) sub.textContent = detail || '';
-}
+function browserSay(text, detail) { const o = $('#browserResult'), s = $('#browserDetail'); if (o) o.textContent = text; if (s) s.textContent = detail || ''; }
 async function refreshBrowserStatus(silent = true) {
   if (!silent) browserSay('正在检测…', '最多等 5 秒');
   try {
@@ -278,6 +274,10 @@ async function refreshBrowserStatus(silent = true) {
       // 手动点「检测连接」且未连接时，跳出系统默认浏览器让用户选择 Chrome/Edge 或 Firefox 扩展。
       // 桌面端 main.js 的 setWindowOpenHandler 会把 http(s) 交给 shell.openExternal（默认浏览器）。
       if (!silent) window.open(location.origin + '/extension-guide.html', '_blank');
+      return;
+    }
+    if (r.verifying) {
+      browserSay('正在等待你在浏览器完成安全验证', '请在已自动切到的标签页通过 Cloudflare 验证，通过后会自动继续抓取（最多等 10 分钟）');
       return;
     }
     browserSay(r.loggedIn ? '扩展已连接 · 禁漫已登录' : '扩展已连接 · 禁漫未登录',

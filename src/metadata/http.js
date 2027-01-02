@@ -98,23 +98,24 @@ function getBridge() {
 function notifyBlocked(reason) {
   if (typeof netState.blockedHook === 'function') { try { netState.blockedHook(reason); } catch (_) {} }
 }
-async function browserHtml(url) {
+async function browserHtml(url, cancelToken = '') {
   if (!netState.browserEnabled) return '';
   netState.lastBrowserError = '';
   const bridge = getBridge();
   if (!bridge) return '';
   try {
-    const r = await bridge.requestHtml(url, { waitMs: 25000 });
+    const wait = bridge.requestHtml(url, { waitMs: 25000 });
+    // 取消批量抓取：立即放手并撤销桥接任务（扩展心跳收到 abort 后停止等待验证）
+    const cancelP = cancelToken ? new Promise((_, rej) => onCancel(cancelToken, () => { bridge.cancelAll('抓取已取消'); rej(cancelError()); })) : null;
+    const r = await (cancelP ? Promise.race([wait, cancelP]) : wait);
     if (r && r.html) {
-      // 记下这次页面确实由正常浏览器扩展取回，以及扩展回报的登录态；
-      // fetchOnlineImpl 据此给结果打 loggedIn，详情提示才不会把已登录误报成「未登录抓取」。
-      const st = bridge.status();
-      netState.browserFetchMark = { at: Date.now(), loggedIn: !!(st && st.online && st.loggedIn) };
+      // 记下页面由正常浏览器扩展取回与扩展登录态，fetchOnlineImpl 据此给结果打 loggedIn
+      const st = bridge.status(); netState.browserFetchMark = { at: Date.now(), loggedIn: !!(st && st.online && st.loggedIn) };
       return r.html;
     }
     return '';
   } catch (e) {
-    if (e && e.soft) throw e;
+    if (e && (e.soft || e.canceled)) throw e;
     netState.lastBrowserError = (e && e.message) || '浏览器扩展抓取失败';
     return '';
   }
@@ -203,7 +204,7 @@ async function requestHtml(url, base, cancelToken = '') {
       if ([403, 404, 429].includes(lastErr.status) || lastErr.noRetry) {
         // 被 Cloudflare 这类反爬挡在门口：先用软件内浏览器扩展取一次，取到了就不熔断整批。
         if (lastErr.status === 403 || lastErr.status === 429) {
-          const viaBrowser = await browserHtml(url);
+          const viaBrowser = await browserHtml(url, cancelToken);
           if (viaBrowser) { netState.timeoutStreak = 0; return viaBrowser; }
           notifyBlocked('browser:' + lastErr.status);
           if (netState.lastBrowserError) {
