@@ -37,7 +37,7 @@ const SET_CARD_META = {
   setFetch: ['<path d="M4 15v3a2 2 0 002 2h12a2 2 0 002-2v-3"/><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/>', '直连优先，遇验证由正常浏览器扩展取回页面'],
   setBatch: ['<path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/>', '按禁漫号批量抓取元数据'],
   setEhBatch: ['<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>', '按作品名匹配 E-Hentai'],
-  setLost: ['<path d="M10 13a5 5 0 007.5.5l2-2a5 5 0 00-7-7l-1.2 1.2"/><path d="M14 11a5 5 0 00-7.5-.5l-2 2a5 5 0 007 7l1.2-1.2"/>', '本地文件夹丢失后标记为失联'],
+  setLost: ['<path d="M10 13a5 5 0 007.5.5l2-2a5 5 0 00-7-7l-1.2 1.2"/><path d="M14 11a5 5 0 00-7.5-.5l-2 2a5 5 0 007 7l1.2-1.2"/>', '本地文件夹丢失后标记为失联'], setBackup: ['<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 14h8"/><path d="M8 17h5"/>', '自动备份、删除标签前备份与一键还原'],
 };
 const SET_CARD_FALLBACK_ICON = '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>';
 /** 把设置入口卡片头部重组成「图标 + 实心标题 + 浅色简介」，与 Windows 设置列表一致。

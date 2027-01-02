@@ -1,6 +1,7 @@
 /* IceDay 后端路由 · backup.js
- * 数据备份：查看备份状态与最近快照、手动立即备份、打开备份目录。
- * 升级强制备份由 src/upgrade-backup.js 在 Store 启动时执行，本路由只负责设置页展示与手动操作。
+ * 数据备份：备份状态与最近快照、手动立即备份、打开备份目录、备份列表与一键还原。
+ * 业务实现在 src/backup-restore.js（总览与还原）与 src/tag-backup.js（删除标签前备份），
+ * 升级强制备份由 src/upgrade-backup.js 在 Store 启动时执行；本文件只做 HTTP 适配。
  */
 'use strict';
 
@@ -9,40 +10,8 @@ const path = require('path');
 const dataBackup = require('../data-backup');
 const { DATA_FILE, USER_FILE } = require('../store/shared');
 const store = require('../store');
+const { backupStatus, restorableList, restoreBackup } = require('../backup-restore');
 const { sendJson } = require('../util');
-
-function snapshotInfo(s) {
-  let meta = {};
-  try { meta = JSON.parse(fs.readFileSync(path.join(s.dir, 'meta.json'), 'utf8')) || {}; } catch (_) {}
-  let bytes = 0;
-  for (const name of ['library.json', 'user.json']) {
-    try { bytes += fs.statSync(path.join(s.dir, name)).size; } catch (_) {}
-  }
-  return {
-    name: s.name,
-    createdAt: meta.createdAt || '',
-    reason: meta.reason || 'daily',
-    from: meta.from || '',
-    to: meta.to || '',
-    note: meta.note || '',
-    bytes,
-    protected: meta.reason === 'upgrade'
-  };
-}
-
-function backupStatus() {
-  const root = dataBackup.backupRoot();
-  const snapshots = dataBackup.listSnapshots(root).map(snapshotInfo);
-  return {
-    dir: root,
-    keep: dataBackup.DEFAULT_KEEP,
-    enabled: store.settings.autoBackup !== false,
-    envOverride: !!String(process.env.ICEDAY_BACKUP_DIR || '').trim(),
-    count: snapshots.length,
-    latest: snapshots[0] || null,
-    snapshots: snapshots.slice(0, 12)
-  };
-}
 
 module.exports = async function handleBackup(req, res, u, body) {
   const p = u.pathname;
@@ -51,6 +20,11 @@ module.exports = async function handleBackup(req, res, u, body) {
   /** 设置页「数据备份」卡片：备份目录、最近快照、自动备份开关状态。 */
   if (p === '/api/backup' && method === 'GET') {
     return sendJson(res, 200, backupStatus());
+  }
+
+  /** 备份还原列表：常规备份（每日/手动/升级/还原前）+ 删除标签前备份。 */
+  if (p === '/api/backup/restore' && method === 'GET') {
+    return sendJson(res, 200, restorableList());
   }
 
   /** 立即备份一份当前数据（包含最新内存数据；不受每日自动备份开关限制）。 */
@@ -68,6 +42,16 @@ module.exports = async function handleBackup(req, res, u, body) {
       return sendJson(res, 200, { ok: true, name: path.basename(dir), dir, status: backupStatus() });
     } catch (e) {
       return sendJson(res, 400, { error: '备份失败：' + (e.message || '') });
+    }
+  }
+
+  /** 还原选中备份：先自动备份当前数据，再写回并重载内存数据。 */
+  if (p === '/api/backup/restore' && method === 'POST') {
+    try {
+      const r = restoreBackup({ kind: body && body.kind, name: body && body.name });
+      return sendJson(res, 200, { ...r, status: backupStatus() });
+    } catch (e) {
+      return sendJson(res, 400, { error: (e && e.message) || '还原失败' });
     }
   }
 

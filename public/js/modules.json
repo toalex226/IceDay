@@ -70,6 +70,10 @@
       "lines": 86,
       "exports": []
     },
+    "backup-restore.js": {
+      "lines": 90,
+      "exports": []
+    },
     "backgrounds.js": {
       "lines": 523,
       "exports": [

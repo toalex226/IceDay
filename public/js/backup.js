@@ -1,5 +1,5 @@
 /* IceDay 前端 · backup.js
- * 设置页「数据备份」卡片：每日自动备份开关、备份目录与最近备份、立即备份、打开目录。
+ * 设置页「数据备份」卡片：自动备份开关、备份目录与最近备份、立即备份、打开目录；备份还原区见 backup-restore.js。
  * 经 window.IceDay.backup 暴露；加载顺序见 public/index.html。
  */
 'use strict';
@@ -12,7 +12,7 @@
     <div class="hint" style="margin:0 0 10px">每天首次启动自动备份一份（<code>library.json</code> + <code>user.json</code>），轮转保留最近 5 份；关闭仅停用每日自动备份，<b>版本升级后首次启动仍会强制备份一份</b>。</div>
     <div class="form-row"><label>备份目录</label><code id="backupDir" class="exports-dir">读取中…</code><button type="button" class="btn small" id="backupOpenDir">打开目录</button></div>
     <div class="form-row"><label>最近备份</label><span id="backupLatest" class="hint" style="margin:0">读取中…</span><button type="button" class="btn small" id="backupRunNow">立即备份</button></div>
-    <div class="hint" style="margin:8px 0 0">升级只替换程序文件、保留 <code>resources\\app\\data</code>；升级后首次启动会自动强制备份，升级备份不会被轮转清理。</div>
+    <div class="hint" style="margin:8px 0 0">升级只替换程序文件、保留 <code>resources\\app\\data</code>；升级后首次启动会自动强制备份，升级备份不会被轮转清理。</div>${window.IceDay?.backupRestore?.html?.() || ''}
   </section>`;
   };
 
@@ -20,22 +20,22 @@
     if (!it) return '';
     if (it.reason === 'upgrade') return `升级备份${it.from || it.to ? `（${it.from || '旧版本'} → ${it.to || '当前版本'}）` : ''}`;
     if (it.reason === 'manual') return '手动备份';
-    return '每日备份';
+    if (it.reason === 'pre-restore') return '还原前自动备份';
+    return it.reason === 'tag-delete' ? '删除标签前备份' : '每日备份';
   };
 
   const refresh = async () => {
     const dirEl = document.getElementById('backupDir');
     const latestEl = document.getElementById('backupLatest');
     const chk = document.getElementById('setAutoBackup');
-    if (!dirEl && !latestEl) return;
+    if (!dirEl && !latestEl) { window.IceDay?.backupRestore?.refresh?.(); return; }
     try {
-      const r = await api('/api/backup');
+      window.IceDay?.backupRestore?.refresh?.(); const r = await api('/api/backup');
       if (dirEl) { dirEl.textContent = r.dir || ''; dirEl.title = r.dir || ''; }
       if (chk && typeof r.enabled === 'boolean') chk.checked = r.enabled;
       if (latestEl) {
-        if (!r.latest) {
-          latestEl.textContent = '还没有备份（空书库首次启动不会创建空备份）';
-        } else {
+        if (!r.latest) latestEl.textContent = '还没有备份（空书库首次启动不会创建空备份）';
+        else {
           const when = r.latest.createdAt
             ? new Date(r.latest.createdAt).toLocaleString('zh-CN', { hour12: false })
             : r.latest.name;

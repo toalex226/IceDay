@@ -3,7 +3,6 @@
  * 由 src/api.js 按顺序调度；业务代码从原 handle() 原样迁出，统一从 api-shared 取共享能力。
  */
 'use strict';
-
 const { HABIT_IDS } = require('../habits');
 const { bundleCoverSources, publicComic } = require('../services/read-models');
 const { bundleMembers, bundleReadingProgress, snapshotBundleMeta } = require('../services/bundles-service');
@@ -16,12 +15,11 @@ const path = require('path');
 const { refreshBundleCover } = require('../bundle-cover');
 const { renameComicFolderToTitle } = require('../comic-rename');
 const store = require('../store');
+const tagBackup = require('../tag-backup');
 const { thumbPath } = require('../thumbs');
-
 module.exports = async function handleComicActions(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
-
 
   const action = p.match(/^\/api\/comics\/([^/]+)\/(review|favorite|like|meta|bundleMeta|progress|visit|cover|refresh|shelfTag|habit)$/);
   if (action && method === 'POST') {
@@ -46,6 +44,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
       const key = x => store.canonicalKey(field, x);
       const op = String(body.op || '');
       const label = { tags: '分类标签', authors: '作者', characters: '登场人物', works: '原作' }[field];
+      if (['remove', 'rename', 'set'].includes(String(body.op || ''))) tagBackup.backupBeforeTagDelete({ action: 'bundle-tag', detail: `${c.title || ''} · ${label}` });
       const touch = (m, arr) => {
         m[field] = store.canonicalizeList(field, arr.map(canonical).filter(x => x && !store.isIgnoredTag(field, x)));
       };
@@ -269,6 +268,7 @@ module.exports = async function handleComicActions(req, res, u, body, rawBgUploa
     } else if (what === 'like') {
       c.liked = body.value === undefined ? !c.liked : !!body.value;
     } else if (what === 'meta') {
+      if (tagBackup.metaDeletesTag(c, body)) tagBackup.backupBeforeTagDelete({ action: 'meta', detail: c.title || c.folderName || c.id });
       // 用户手工删除的标签/作者/人物/作品要记住：之后自动抓取不再把这些值写回来。
       // 登记的是「删掉的差集」，用户重新手工加回的项会从排除清单里移除。
       if (Array.isArray(body.excludedMeta) || body.excludedMeta === null) c.excludedMeta = {};

@@ -9,11 +9,11 @@ const { collectionsPayload } = require('../services/read-models');
 const { nowISO, sendJson } = require('../util');
 const { refreshBundleSnapshots } = require('../services/bundles-service');
 const store = require('../store');
+const tagBackup = require('../tag-backup');
 
 module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
-
 
   if (p === '/api/collections' && method === 'POST') {
     try { store.addCollection(body.name); } catch (e) { return sendJson(res, 400, { error: e.message }); }
@@ -31,7 +31,6 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     try { return sendJson(res, 200, { movedBack: store.removeCollection(String(u.searchParams.get('id') || '')), collections: collectionsPayload() }); }
     catch (e) { return sendJson(res, 400, { error: e.message }); }
   }
-
   if (p === '/api/shelf-tags' && method === 'POST') {
     let t = String(body.tag || '').trim();
     if (!t) return sendJson(res, 400, { error: '标签不能为空' });
@@ -47,7 +46,6 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     store.removeShelfTag(String(u.searchParams.get('tag') || ''));
     return sendJson(res, 200, { shelfTags: store.shelfTags });
   }
-
   // 左栏「我的标签」拖动排序：保存芯片键顺序，新增/删除的标签在渲染时自然补到末尾或忽略。
   if (p === '/api/tag-order' && method === 'POST') {
     if (!store.setTagOrder(body.order)) return sendJson(res, 400, { error: '标签顺序无效' });
@@ -68,7 +66,6 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     store.removePinTag(u.searchParams.get('tag') || '', u.searchParams.get('field') || '');
     return sendJson(res, 200, { pinTags: store.data.pinTags || [] });
   }
-
   // 无效标签库：加一条（或批量 names）→ 立刻按字段把全库同名字段值清掉，并记住排除，抓取不会写回。
   if (p === '/api/ignored-tags' && method === 'POST') {
     const field = String(body.field || '').trim();
@@ -82,6 +79,7 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     for (const name of clean) {
       if (name.length > 200) return sendJson(res, 400, { error: '标签过长（最多 200 字）' });
     }
+    tagBackup.backupBeforeTagDelete({ action: 'ignored-add', detail: `${LABEL[field]}：${clean.join('、')}` });
     let comics = 0, removed = 0;
     for (const name of clean) {
       const key = ignoredKey(name);
@@ -95,7 +93,6 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     store.save();
     return sendJson(res, 200, { items: store.ignoredTags, comics, removed, field, label: LABEL[field] });
   }
-
   // 一键改名：把选中的多个标签统一改成 to（按规范化 key 匹配、去重，改标签时自动登记别名）。
   if (p === '/api/tags/rename' && method === 'POST') {
     const field = String(body.field || 'tags').trim();
@@ -111,6 +108,7 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const froms = Array.isArray(body.from) ? body.from : [body.from];
     const clean = [...new Set(froms.map(x => String(x || '').trim()).filter(Boolean))];
     if (!clean.length) return sendJson(res, 400, { error: '请先选择要修改的标签' });
+    tagBackup.backupBeforeTagDelete({ action: 'tag-rename', detail: `${LABEL[field]}：${clean.join('、')} → ${to}` });
     const r = store.mergeTags(field, clean, to);
     refreshBundleSnapshots();
     store.save();
@@ -154,6 +152,7 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
     const froms = Array.isArray(body.from) ? body.from : [body.from];
     const clean = [...new Set(froms.map(x => String(x || '').trim()).filter(Boolean))];
     if (!clean.length) return sendJson(res, 400, { error: '请先选择要合并的标签' });
+    tagBackup.backupBeforeTagDelete({ action: 'tag-merge', detail: `${LABEL[field]}：${clean.join('、')} → ${to}` });
     const r = store.mergeTags(field, clean, to);
     refreshBundleSnapshots();
     store.save();
@@ -236,6 +235,7 @@ module.exports = async function handleTags(req, res, u, body, rawBgUpload) {
   }
   // 全库重新清理一遍：新增书库、批量抓取之后可以手动跑，清掉后来混进来的无效标签。
   if (p === '/api/ignored-tags/purge' && method === 'POST') {
+    tagBackup.backupBeforeTagDelete({ action: 'ignored-purge', detail: '全库按无效标签库重新清理' });
     const r = store.purgeIgnoredAll();
     refreshBundleSnapshots();
     store.save();
