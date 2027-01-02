@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "name": "IceDay 插件商店",
-  "updatedAt": "2027-01-01T02:10:27.131Z",
+  "updatedAt": "2027-01-02T08:15:25.376Z",
   "plugins": [
     {
       "id": "JMComic-Tag-Skill",
       "name": "JMComic-Tag-Skill",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "description": "禁漫号抓取与批量抓取。",
       "file": "JMComic-Tag-Skill.zip",
-      "size": 19472,
-      "sha256": "a0546ebc616d5a03923b0749f24e5802b2fb3a350a9aaa22fc1a49ea003cbf70"
+      "size": 20650,
+      "sha256": "693344fb42747a3d9ec6d30e162f7fd3a29ef8dc8bf46c9c9edab6a72378f010"
     },
     {
       "id": "Ehentai-Tag",
