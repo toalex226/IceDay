@@ -9,7 +9,7 @@ const { isAppDir, isUnder } = require('../util');
 const { isReservedAppPath, DEL_DIR } = require('../app-paths');
 const { ensureFolder, adoptOrphans } = require('../duplicate-review-link');
 const { ensureFolder: ensureFailedFolder, markLegacyUnfetched, writeFailureList } = require('../failed');
-const { refreshBundleSnapshots } = require('./bundles-service');
+const { refreshBundleSnapshots } = require('./bundles-service'); const { syncBundleAltTitles } = require('../bundle-alt-title');
 
 /**
  * 启动自愈：历史版本可能把软件根目录登记为书库，从而把 data/、public/、
@@ -52,7 +52,6 @@ function sanitizeAppRoot() {
 
 // 缩略图缓存由前端回填：/thumb 缺缓存时流式回退原图，前端把已解码的图在画布上缩到
 // 176px 宽并导出 WebP 后 POST /api/thumb 写入缓存。主进程不做任何同步图片解码（旧队列是加载卡顿的主因）。
-
 function initialize() {
   try { sanitizeAppRoot(); ensureFolder(); ensureFailedFolder(); adoptOrphans(); } catch (e) { console.error('检视库初始化失败', e.message); }
   try {
@@ -79,6 +78,7 @@ function initialize() {
       console.log(`[IceDay] 已按无效标签库清理 ${purged.comics} 部作品共 ${purged.removed} 条同名标签`);
     }
   } catch (e) { console.error('无效标签库启动清理失败', e.message); }
+  try { const n = syncBundleAltTitles(store); if (n) { store.save(); console.log(`[IceDay] 已为 ${n} 个合集自动补副名字`); } } catch (e) { console.error('合集副名字补齐失败', e.message); }
 }
 
 let initialized = false;

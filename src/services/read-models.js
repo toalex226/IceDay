@@ -7,6 +7,7 @@ const { collectPages } = require('../scanner');
 const { ignoredKey } = require('../tag-normalize');
 const searchQuery = require('../search-query');
 const { splitBilingualTitle, isImage } = require('../util');
+const { pickBundleAltTitle } = require('../bundle-alt-title');
 const { listRecycle, DELETE_DIR } = require('../recycle');
 const dupLink = require('../duplicate-review-link');
 const { HABITS } = require('../habits');
@@ -210,8 +211,8 @@ function publicComic(c, withPages = false) {
   // 双语名只在输出时派生：中文名当主标题，日文原名另给一行副标题，磁盘 title 保持原样。
   const bilingual = splitBilingualTitle(o.title);
   o.title = bilingual.title;
-  // 也认记录里显式存的日文原名（将来别的入口写入时同样显示、同样能搜）。
-  o.altTitle = bilingual.altTitle || String(c.altTitle || '');
+  // 也认记录里显式存的日文原名（将来别的入口写入时同样显示、同样能搜）；合集缺副名字时按成员规则只读兜底。
+  o.altTitle = bilingual.altTitle || String(c.altTitle || '') || (c.isBundle ? pickBundleAltTitle(c, id => store.comic(id)) : '');
   // 只有双语作品才回传完整原名（tooltip 用），普通作品不多带一个重复字段。
   if (bilingual.altTitle) o.fullTitle = String(c.title || '');
   // 历史数据里 description 常被抓成「上傳者：xxx」一行，展示层一律剥掉，不再显示。

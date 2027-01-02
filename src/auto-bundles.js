@@ -15,7 +15,7 @@
 const fs = require('fs');
 const { nowISO, idFrom } = require('./util');
 const { clearFailedFlag } = require('./failed');
-const { attachByIds, detachByIds } = require('./bundles');
+const { attachByIds, detachByIds } = require('./bundles'); const { fillBundleAltTitle, syncBundleAltTitles } = require('./bundle-alt-title');
 
 function normPathKey(p) {
   return String(p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -24,6 +24,7 @@ function normPathKey(p) {
 function snapshotBundleMeta(store, bundle) {
   const merged = store.withBundleTags(bundle);
   for (const k of ['tags', 'authors', 'characters', 'works']) bundle[k] = merged[k];
+  fillBundleAltTitle(bundle, id => store.comic(id)); // 文件夹名没给副标题时，按成员顺序补另一语言名字
 }
 
 function sameArray(a, b) {
@@ -39,6 +40,7 @@ function sameArray(a, b) {
  */
 function syncAutoBundles(store, descriptors) {
   const res = { created: 0, updated: 0, migrated: 0, skipped: 0, dissolved: 0, changed: false, names: [] };
+  if (syncBundleAltTitles(store)) res.changed = true; // 刷新/导入兜底：全库缺副名字的合集顺手补齐
   if (!Array.isArray(descriptors) || !descriptors.length) return res;
 
   for (const d of descriptors) {
@@ -144,10 +146,7 @@ function syncAutoBundles(store, descriptors) {
     if (!autoTitle || bundle.title === autoTitle) {
       if (bundle.title !== title) { bundle.title = title; touched = true; }
       if (bundle.autoBundleTitle !== title) { bundle.autoBundleTitle = title; touched = true; }
-      if ((bundle.altTitle || '') !== altTitle) {
-        if (altTitle) bundle.altTitle = altTitle; else delete bundle.altTitle;
-        touched = true;
-      }
+      if (altTitle && bundle.altTitle !== altTitle) { bundle.altTitle = altTitle; touched = true; } // 文件夹名带副标题时优先；空则保留下方成员兜底结果
     } else if (!bundle.autoBundleTitle) {
       bundle.autoBundleTitle = title;
       touched = true;
@@ -165,9 +164,9 @@ function syncAutoBundles(store, descriptors) {
     }
     const pageCount = nextIds.reduce((n, id) => n + (Number(store.comic(id)?.pageCount) || 0), 0);
     if (Number(bundle.pageCount) !== pageCount) { bundle.pageCount = pageCount; touched = true; }
-    const beforeMeta = JSON.stringify(['tags', 'authors', 'characters', 'works'].map(k => bundle[k] || []));
+    const beforeMeta = JSON.stringify(['altTitle', 'tags', 'authors', 'characters', 'works'].map(k => bundle[k] || []));
     snapshotBundleMeta(store, bundle);
-    const afterMeta = JSON.stringify(['tags', 'authors', 'characters', 'works'].map(k => bundle[k] || []));
+    const afterMeta = JSON.stringify(['altTitle', 'tags', 'authors', 'characters', 'works'].map(k => bundle[k] || []));
     if (beforeMeta !== afterMeta) touched = true;
 
     if (touched) {

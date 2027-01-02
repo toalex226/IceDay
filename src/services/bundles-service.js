@@ -8,7 +8,7 @@ const { splitBilingualTitle, nowISO, idFrom, isImage } = require('../util');
 const { restoreFailed } = require('../failed');
 const { dropThumb } = require('../thumbs');
 const { attachByIds, detachByIds } = require('../bundles');
-const { isAllowed } = require('../media-roots');
+const { isAllowed } = require('../media-roots'); const { fillBundleAltTitle } = require('../bundle-alt-title');
 
 /* ---------------- 合集（用户手动把多部作品整合成一部） ----------------
  * 合集是一条 isBundle=true 的虚拟作品记录，成员作品原样保留、只在列表里隐藏
@@ -74,6 +74,7 @@ function bundleReadingProgress(bundle) {
 function snapshotBundleMeta(bundle) {
   const u = store.withBundleTags(bundle);
   for (const k of ['tags', 'authors', 'characters', 'works']) bundle[k] = u[k];
+  fillBundleAltTitle(bundle, id => store.comic(id)); // 副名字为空时按成员顺序取另一语言名字
 }
 
 /** 无效标签库变动会改到成员字段，顺手把磁盘里的合集标签快照也同步一遍。 */
@@ -134,11 +135,11 @@ function bundleAnchorId(ids, preferred = '') {
   return best;
 }
 
-/** 建合集：传 anchorId（'auto' 或合法成员 id）时，合集占该锚点在书库的位置并由它决定默认标题/副标题/封面；
+/** 建合集：传 anchorId（'auto' 或合法成员 id）时，合集占该锚点在书库的位置并由它决定默认标题/封面；
  *  成员顺序始终按传入 ids（不因锚点重排）；不传锚点则维持「新建时间 + ids 顺序」（供自动分类等旧入口）。 */
 function createBundle(body) {
   const ids = validateBundleIds(body.ids);
-  // 成员顺序严格按传入 ids（合集编辑器里调好的顺序不能被锚点覆盖）；锚点只决定位置/默认标题/封面/副标题。
+  // 成员顺序严格按传入 ids（合集编辑器里调好的顺序不能被锚点覆盖）；锚点只决定位置/默认标题/封面。
   const anchorId = body.anchorId ? bundleAnchorId(ids, body.anchorId) : '';
   const anchor = store.comic(anchorId || ids[0]);
   const customTitle = String(body.title || '').trim();
@@ -147,7 +148,6 @@ function createBundle(body) {
   const bundle = {
     id: idFrom('bundle:' + nowISO() + ':' + Math.random()),
     title, isBundle: true, bundleIds: ids,
-    ...(customTitle || !anchor.altTitle ? {} : { altTitle: anchor.altTitle }),
     // 封面沿用锚点的缓存键：/thumb?id=<合集id> 由前端堆叠渲染，这里不单独存图。
     cover: anchor.cover || '', pageCount: ids.reduce((n, id) => n + (store.comic(id)?.pageCount || 0), 0),
     addedAt: (anchorId && anchor.addedAt) ? String(anchor.addedAt) : nowISO(), metaSource: 'bundle', favorite: false, tags: [], authors: [], characters: [], works: []

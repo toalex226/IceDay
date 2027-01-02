@@ -30,7 +30,7 @@
 const fs = require('fs');
 const path = require('path');
 const { nowISO, idFrom, APP_ROOT } = require('./util');
-const { attachByIds } = require('./bundles');
+const { attachByIds } = require('./bundles'); const { fillBundleAltTitle } = require('./bundle-alt-title');
 const wce = require('./works-crypto');
 
 const DATA_DIR = path.join(APP_ROOT, 'data');
@@ -241,7 +241,7 @@ function applyBundles(store, bundles, idx, res) {
       addedAt: nowISO(), metaSource: 'bundle', favorite: false,
       tags: [], authors: [], characters: [], works: []
     };
-    store.data.comics.push(bundle);
+    store.data.comics.push(bundle); fillBundleAltTitle(bundle, id => store.comic(id)); // 副名字为空时按成员顺序补另一语言名字
     // 合集内视作一部作品：成员不再参与重复判重（与手动/自动合集一致）。
     attachByIds(store, ids, bundle.id);
     // 标签/作者/登场人物/原作快照：成员并集（含自动「合集」标签）+ 包内快照，过滤无效标签。
