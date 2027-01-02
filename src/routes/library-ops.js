@@ -4,11 +4,9 @@
  */
 'use strict';
 
-const { folderEntry } = require('../services/read-models');
-const fs = require('fs');
+const { folderEntry } = require('../services/read-models'); const fs = require('fs'); const path = require('path');
 const { isAppDir, isUnder, normalizePath, sendJson } = require('../util');
-const path = require('path');
-const store = require('../store');
+const store = require('../store'); const pathRef = require('../path-ref');
 const { uniqueDest, moveFolderSync } = require('../fsmove');
 
 module.exports = async function handleLibraryOps(req, res, u, body, rawBgUpload) {
@@ -16,16 +14,23 @@ module.exports = async function handleLibraryOps(req, res, u, body, rawBgUpload)
   const method = req.method.toUpperCase();
 
 
-  /** 右键菜单：把书库文件夹整体移动到其他位置，并同步所有作品路径。 */
+  if (p === '/api/library/rebind' && method === 'POST') {
+    const oldPath = normalizePath(body.oldPath || body.path || '');
+    const newPath = normalizePath(body.newPath || '');
+    const f = (body.id && store.folders.find(x => x.id === String(body.id))) || folderEntry(oldPath);
+    if (!f) return sendJson(res, 404, { error: '书库不存在' });
+    if (f.isDuplicates || f.isFailed) return sendJson(res, 400, { error: '该库由程序管理，不能重新定位' });
+    if (!newPath || !fs.existsSync(newPath) || !fs.statSync(newPath).isDirectory()) return sendJson(res, 400, { error: '新书库目录不存在' });
+    if (isAppDir(newPath)) return sendJson(res, 400, { error: '不能定位到程序目录内' });
+    if (store.folders.some(x => x !== f && x.path.toLowerCase() === newPath.toLowerCase())) return sendJson(res, 400, { error: '该目录已是其它已添加的书库' });
+    const prev = f.path, r = store.relocateFolder(prev, newPath, { rebind: true }), st = pathRef.countExistingUnder(store.comics, newPath);
+    return sendJson(res, 200, { ok: true, id: f.id, oldPath: prev, newPath, comics: r.comics, nested: r.nested, matched: st.matched, total: st.total });
+  }
   if (p === '/api/library/move' && method === 'POST') {
-    const src = normalizePath(body.path);
-    const parent = normalizePath(body.parent);
-    const f = folderEntry(src);
+    const src = normalizePath(body.path), parent = normalizePath(body.parent), f = folderEntry(src);
     if (!f) return sendJson(res, 404, { error: '书库不存在' });
     if (f.isDuplicates) return sendJson(res, 400, { error: '重复检视库由程序管理，不能整体移动' });
-    if (!parent || !fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) {
-      return sendJson(res, 400, { error: '目标文件夹不存在' });
-    }
+    if (!parent || !fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) return sendJson(res, 400, { error: '目标文件夹不存在' });
     if (isUnder(parent, src)) return sendJson(res, 400, { error: '不能移动到书库自身内部' });
     if (isAppDir(parent)) return sendJson(res, 400, { error: '不能移动到程序目录内' });
     if (!fs.existsSync(src)) return sendJson(res, 400, { error: '原书库文件夹已不存在' });
@@ -33,28 +38,16 @@ module.exports = async function handleLibraryOps(req, res, u, body, rawBgUpload)
     if (dest.toLowerCase() === src.toLowerCase()) return sendJson(res, 200, { ok: true, path: src, moved: 0 });
     try {
       moveFolderSync(src, dest);
-      try {
-        const r = store.relocateFolder(src, dest);
-        return sendJson(res, 200, { ok: true, path: dest, moved: r.comics });
-      } catch (e) {
-        // 数据更新失败时把文件夹搬回去，避免只剩一半状态
-        try { moveFolderSync(dest, src); } catch (_) { /* 尽力回滚 */ }
-        throw e;
-      }
+      try { const r = store.relocateFolder(src, dest); return sendJson(res, 200, { ok: true, path: dest, moved: r.comics }); }
+      catch (e) { try { moveFolderSync(dest, src); } catch (_) {} throw e; }
     } catch (e) { return sendJson(res, 400, { error: '移动失败：' + (e.message || '') }); }
   }
-
-  /** 启用 / 停用书库：只在显示层屏蔽，作品记录、标签、评分一概不动，可随时恢复。 */
   if (p === '/api/library/enabled' && method === 'POST') {
-    const root = normalizePath(body.path);
-    const f = folderEntry(root);
+    const root = normalizePath(body.path), f = folderEntry(root);
     if (!f) return sendJson(res, 404, { error: '书库不存在' });
     if (f.isDuplicates || f.isFailed) return sendJson(res, 400, { error: '该库由程序管理，不能停用' });
-    const enabled = body.enabled !== false;
-    try {
-      const updated = store.setFolderEnabled(root, enabled);
-      return sendJson(res, 200, { path: updated.path, enabled: store.isFolderEnabled(updated) });
-    } catch (e) { return sendJson(res, 400, { error: e.message || '操作失败' }); }
+    try { const u2 = store.setFolderEnabled(root, body.enabled !== false); return sendJson(res, 200, { path: u2.path, enabled: store.isFolderEnabled(u2) }); }
+    catch (e) { return sendJson(res, 400, { error: e.message || '操作失败' }); }
   }
 
   if (p === '/api/library/remove' && method === 'POST') {

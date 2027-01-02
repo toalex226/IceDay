@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { nowISO } = require('../util');
 const { nameKey } = require('../scanner');
-const { tagKey } = require('../tag-normalize');
+const { tagKey } = require('../tag-normalize'); const pathRef = require('../path-ref');
 const { DEFAULT_HABIT_ID, HABIT_IDS } = require('../habits');
 const dataBackup = require('../data-backup');
 const { DATA_DIR, DATA_FILE, USER_FILE, BACKUP_KEEP, USER_TOP_KEYS, USER_COMIC_KEYS, META_FIELDS, DEFAULT, verifyJsonFile, renameWithRetry } = require('./shared');
@@ -235,11 +235,10 @@ class StorePersistMixin {
             for (let i = hit.length - 1; i >= 1; i--) { groups.splice(hit[i], 1); }
           }
         }
-        d.equivalentTags = groups.map(g => {
-          const o = { field: g.field, names: g.names, createdAt: g.createdAt };
-          return o;
-        });
+        d.equivalentTags = groups.map(g => ({ field: g.field, names: g.names, createdAt: g.createdAt }));
       }
+      const mig = pathRef.decodeLibraryData(d);
+      if (mig.needsMigration) this._needPathRefMigration = true;
       return d;
     } catch (_) {
       return DEFAULT();

@@ -31,7 +31,7 @@ const fs = require('fs');
 const path = require('path');
 const { nowISO, idFrom, APP_ROOT } = require('./util');
 const { attachByIds } = require('./bundles'); const { fillBundleAltTitle } = require('./bundle-alt-title');
-const wce = require('./works-crypto');
+const wce = require('./works-crypto'); const { resolveWorkCoverRel } = require('./path-ref');
 
 const DATA_DIR = path.join(APP_ROOT, 'data');
 const WORK_META_FILE = path.join(DATA_DIR, 'works-meta.json');
@@ -41,7 +41,7 @@ const WORK_META_MAX_BYTES = 64 * 1024 * 1024; // 单文件上限，防止误读�
 const workPkgCache = new Map(); // absPathLower -> { stamp, pkg }（按大小+mtime 缓存解析结果）
 
 const LIST_FIELDS = ['tags', 'authors', 'characters', 'works'];
-const TEXT_FIELDS = ['description', 'uploader', 'publishDate'];
+const TEXT_FIELDS = ['altTitle', 'description', 'uploader', 'publishDate'];
 const PROTECTED_SOURCES = new Set(['online', 'manual', 'bundle', 'imported']);
 
 function normFolder(s) {
@@ -132,9 +132,8 @@ function fillComic(store, c, item) {
     if (v && (!c[field] || !String(c[field]).trim())) { c[field] = v; changed = true; }
   }
   for (const k of ['dupChecked', 'failChecked']) if (item[k] === true && c[k] !== true) { c[k] = true; changed = true; }
-  if ((!c.pageCount || !Number(c.pageCount)) && Number(item.pageCount) > 0) {
-    c.pageCount = Number(item.pageCount); changed = true;
-  }
+  if (item.coverRel && c.path && !c.coverUpdatedAt) { const cov = resolveWorkCoverRel(c.path, item.coverRel); if (cov && (!c.cover || path.resolve(cov).toLowerCase() !== path.resolve(c.cover).toLowerCase())) { c.cover = cov; changed = true; } }
+  if ((!c.pageCount || !Number(c.pageCount)) && Number(item.pageCount) > 0) { c.pageCount = Number(item.pageCount); changed = true; }
   if (changed) {
     const src = String(item.metaSource || '');
     if (!c.metaSource || c.metaSource === 'local') c.metaSource = PROTECTED_SOURCES.has(src) ? src : 'imported';

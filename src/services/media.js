@@ -54,28 +54,23 @@ const MIME = {
 
 function serveMedia(res, u, req) {
   const abs = normalizePath(u.searchParams.get('p') || '');
-  if (!abs || !isImage(abs) || !isAllowed(abs) || !fs.existsSync(abs)) {
-    res.writeHead(404); return res.end('Not found');
-  }
-  // 阅读器请求（read=1）：巨型图片自动用降采样缓存（见 src/reader-pages.js），
-  // 普通封面/详情大图等不带该参数，仍返回原图。
-  let file = abs;
+  let srcStat;
+  try { if (!abs || !isImage(abs) || !isAllowed(abs)) throw 0; srcStat = fs.statSync(abs); if (!srcStat.isFile()) throw 0; }
+  catch (_) { res.writeHead(404); return res.end('Not found'); }
+  // 阅读器请求（read=1）：巨型图片走降采样缓存（内置内存 LRU 免重复读图头）；普通请求返回原图。
+  let file = abs, stat = srcStat;
   let type = MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream';
   if (u.searchParams.get('read') === '1') {
     try {
       const alt = readerPages.readerPageVariant(abs, store.settings.readerPageQuality);
-      if (alt) { file = alt; type = 'image/jpeg'; }
-    } catch (_) { /* 优化失败一律退回原图 */ }
+      if (alt) { file = alt; type = 'image/jpeg'; stat = fs.statSync(alt); }
+    } catch (_) { file = abs; stat = srcStat; }
   }
-  const stat = fs.statSync(file);
-  // 本地替换/删除图片后要立刻生效：固定 URL 不能再用 max-age 强缓存，
-  // 改为 no-cache + ETag 协商（文件没变走 304 不重复传输，变了立即拿到新图）。
   const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
-  const headers = {
-    'Content-Type': type,
-    'Cache-Control': 'no-cache',
-    'ETag': etag
-  };
+  // 带 v 指纹且与源文件一致时允许长期强缓存（0ms 命中）；无 v 仍走 no-cache + ETag 保证替换立刻生效。
+  const v = thumbVersionOf(u);
+  const srcVer = Math.round(srcStat.mtimeMs).toString(36) + '-' + srcStat.size.toString(36);
+  const headers = { 'Content-Type': type, 'Cache-Control': (v && v === srcVer) ? 'public, max-age=31536000, immutable' : 'no-cache', 'ETag': etag };
   if (req && req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
   headers['Content-Length'] = stat.size;
   res.writeHead(200, headers);

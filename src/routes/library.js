@@ -19,7 +19,7 @@ const { applyWorksMeta } = require('../works-meta');
 const { syncAutoBundles, cleanupStaleAutoBundles } = require('../auto-bundles');
 const { markUnfetched } = require('../failed');
 const { createSession, getSession, cancelSession, releaseSession, runPipeline } = require('../import-pipeline');
-const { isCanceled, releaseToken } = require('../cancel');
+const { isCanceled, releaseToken } = require('../cancel'); const pathRef = require('../path-ref');
 
 module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -58,14 +58,12 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
     const archiveListFull = archive.listArchives(root);
     const archiveList = archiveListFull.map(a => ({ name: a.name, code: a.code, size: a.size }));
     const bundleList = (bundles || []).map(b => ({ title: b.title, folderName: b.folderName, count: b.entryIds.length }));
+    const rebindSuggestion = pathRef.suggestRebind(store, root);
     const ctx = createSession(root, { entries, bundles, archives: archiveListFull, scanIndex, errors }, { persist: false });
     return sendJson(res, 200, {
-      root, errors, entries: items, archives: archiveList,
-      archiveCount: archiveList.length,
-      bundles: bundleList,
-      bundleCount: bundleList.length,
-      conflictCount: items.filter(x => x.conflict).length,
-      sessionId: ctx.sessionId
+      root, errors, entries: items, archives: archiveList, archiveCount: archiveList.length,
+      bundles: bundleList, bundleCount: bundleList.length, conflictCount: items.filter(x => x.conflict).length,
+      rebindSuggestion, sessionId: ctx.sessionId
     });
   }
 
@@ -161,44 +159,30 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
       if (archiveRuns.some(a => ['ok', 'failed', 'error'].includes(a.status))) changed = true;
     }
 
-    // 预建索引：把"每部作品遍历全库"降为 O(1)/O(命中数) 查找，这是刷新卡顿的主因。
-    const byId = new Map(), lostById = new Map(), byKey = new Map();
-    // 路径索引：文件夹改过名时记录 id 仍由旧名派生，只按 id 会认不出「这其实还是同一份文件」，
-    // 于是又新建一条记录，库里就出现两条指向同一文件夹的作品。
-    const byPath = new Map();
+    // 预建索引：O(1)/O(命中数) 查找；byFolderName 用于跨书库搬家及时认领。
+    const byId = new Map(), lostById = new Map(), byKey = new Map(), byPath = new Map(), byFolderName = new Map();
     const pathKey = p => String(p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-    const keyOf = c => {
-      const keys = [];
-      const t = String(c.title || '').trim().toLowerCase();
-      const code = String(c.code || '').trim().toUpperCase();
-      if (t) keys.push('T:' + t);
-      if (code) keys.push('C:' + code);
-      return keys;
-    };
+    const keyOf = c => { const keys = [], t = String(c.title || '').trim().toLowerCase(), code = String(c.code || '').trim().toUpperCase(); if (t) keys.push('T:' + t); if (code) keys.push('C:' + code); return keys; };
     const isAutoBundle = c => !!(c && c.isBundle && c.autoBundleSource);
     const indexComic = c => {
       byId.set(c.id, c);
       if (c.path) byPath.set(pathKey(c.path), c);
       if (c.lost) { lostById.set(c.id, c); return; }
-      // 自动合集是扫描结构的派生记录：不参与「已是同一作品」判重。
-      // 否则同一容器从「多个小文件夹（合集）」变成「分话子目录（单部作品）」时，
-      // 新扫出的单部作品会因与旧自动合集同名被当成重复跳过，旧合集随后又被清理，作品整体消失。
       if (isAutoBundle(c)) return;
-      for (const k of keyOf(c)) {
-        let arr = byKey.get(k);
-        if (!arr) byKey.set(k, arr = []);
-        if (!arr.includes(c)) arr.push(c);
-      }
+      const fk = String(c.folderName || '').trim().toLowerCase();
+      if (fk && !c.isBundle) { let fa = byFolderName.get(fk); if (!fa) byFolderName.set(fk, fa = []); if (!fa.includes(c)) fa.push(c); }
+      for (const k of keyOf(c)) { let arr = byKey.get(k); if (!arr) byKey.set(k, arr = []); if (!arr.includes(c)) arr.push(c); }
     };
     for (const c of store.comics) indexComic(c);
-    // 按"名称或禁漫号"找非失联作品（与 sameWork 语义一致，只查索引命中的少数候选）。
+    const findAllByWork = e => {
+      const seen = new Set(), out = [];
+      for (const c of (byFolderName.get(String(e.folderName || '').trim().toLowerCase()) || [])) if (!seen.has(c.id)) { seen.add(c.id); out.push(c); }
+      for (const k of keyOf(e)) for (const c of (byKey.get(k) || [])) if (!seen.has(c.id) && sameWork(e, c)) { seen.add(c.id); out.push(c); }
+      return out;
+    };
     const findByWork = e => {
       const seen = new Set();
-      for (const k of keyOf(e)) for (const c of (byKey.get(k) || [])) {
-        if (seen.has(c.id)) continue;
-        seen.add(c.id);
-        if (sameWork(e, c)) return c;
-      }
+      for (const k of keyOf(e)) for (const c of (byKey.get(k) || [])) { if (seen.has(c.id)) continue; seen.add(c.id); if (sameWork(e, c)) return c; }
       return null;
     };
     const findLostByWork = e => {
@@ -304,7 +288,14 @@ module.exports = async function handleLibrary(req, res, u, body, rawBgUpload) {
           continue;
         }
 
-        // 不同路径但名称/禁漫号相同：按现有规则视为重复，不覆盖已有记录
+        // 跨书库搬家及时认领：旧路径已从磁盘消失、新路径落在当前书库 → 原地更新归属与路径，保留全部数据
+        const moved = pathRef.tryAdoptMovedWork(store, e, root, findAllByWork(e));
+        if (moved) {
+          seenIds.add(moved.id); indexComic(moved); addedEntries.push(e);
+          result.updated++; result.relocated = (result.relocated || 0) + 1; changed = true;
+          continue;
+        }
+        // 不同路径但名称/禁漫号相同且旧目录仍在：视为重复，不覆盖已有记录
         if (findByWork(e)) { result.skipped++; continue; }
 
         const comic = comicFromEntry(e);

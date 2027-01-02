@@ -338,7 +338,7 @@ function section(title, list, extra = '', foot = '', gridId = '') {
  * 缺缓存的 /thumb 会流式回退原图（浏览器异步解码），随后由下方的回填逻辑生成缓存。
  * 改成「进入视口附近才排队、同时在途最多 3 张」，首屏不会被几十张原图同时解码卡住。 */
 let coverQueue = [], coverActive = 0, coverObserver = null, coverInFlight = new Set();
-const COVER_MAX_ACTIVE = 3;
+const COVER_MAX_ACTIVE = 6;
 const COVER_LOAD_TIMEOUT = 8000;
 /** 释放一个在途名额；load / error / 超时 / 节点被重绘摘掉都会走到这里，靠 Set 保证只算一次。 */
 function releaseCover(img) {
@@ -357,23 +357,20 @@ function pumpCovers() {
     const done = () => { clearTimeout(timer); releaseCover(img); };
     img.addEventListener('load', done, { once: true });
     img.addEventListener('error', done, { once: true });
-    timer = setTimeout(done, COVER_LOAD_TIMEOUT); // 缩略图卡住也不能把 3 个名额永久占住
+    timer = setTimeout(done, COVER_LOAD_TIMEOUT); // 缩略图卡住也不能把名额永久占住
     img.src = src;
   }
 }
 function setupCoverLoading(root = document) {
-  // 重绘（阅读后 refreshDetail 重建详情）会把旧 img 从 DOM 里换掉，它们永远等不到 load/error。
-  // 先把这些在途项释放，否则 3 个名额被永久占住，新页面所有封面都会白着。
-  coverQueue = coverQueue.filter(img => img.isConnected); // 切页后旧的排队项直接丢掉
+  coverQueue = coverQueue.filter(img => img.isConnected);
   for (const img of [...coverInFlight]) if (!img.isConnected) releaseCover(img);
   if (!coverObserver) {
     coverObserver = new IntersectionObserver(entries => {
-      for (const en of entries) if (en.isIntersecting) {
-        coverObserver.unobserve(en.target);
-        coverQueue.push(en.target);
-      }
+      const fresh = [];
+      for (const en of entries) if (en.isIntersecting) { coverObserver.unobserve(en.target); fresh.push(en.target); }
+      if (fresh.length) coverQueue.unshift(...fresh); // 新进入当前视口的封面插队到队首，快速滚动停哪屏哪屏秒出
       pumpCovers();
-    }, { root: $('#content'), rootMargin: '200px 200px' }); // 相似推荐的横向轮播也提前预载
+    }, { root: $('#content'), rootMargin: '200px 200px' });
   }
   root.querySelectorAll('img[data-src]').forEach(img => coverObserver.observe(img));
   pumpCovers();

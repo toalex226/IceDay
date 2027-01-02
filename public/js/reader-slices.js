@@ -119,11 +119,33 @@
     const cur = [...box.children].map(el => el.dataset.page);
     return cur.length === order.length && cur.every((v, i) => v === String(order[i]));
   }
+  /* 有界 LRU 预解码缓存：提前拉取并调用 img.decode() 把位图送入 GPU 缓存，翻页瞬间零闪烁；上限 16 张防长漫内存膨胀。 */
+  const PRELOAD_MAX = 16;
+  const preloadCache = new Map();
+  function warmUrl(u) {
+    if (!u) return;
+    if (preloadCache.has(u)) {
+      const hit = preloadCache.get(u); preloadCache.delete(u); preloadCache.set(u, hit); return;
+    }
+    const im = new Image();
+    im.decoding = 'async';
+    im.src = u;
+    if (im.decode) im.decode().catch(() => {});
+    preloadCache.set(u, im);
+    if (preloadCache.size > PRELOAD_MAX) preloadCache.delete(preloadCache.keys().next().value);
+  }
+  function clearPreload() { preloadCache.clear(); }
   function preloadNeighbors(comic, index, step) {
     const n = logicalCount(comic);
-    const load = k => { for (const u of slicesOf(comic, k)) { const im = new Image(); im.src = u; } };
+    const load = k => { for (const u of slicesOf(comic, k)) warmUrl(u); };
+    // 立即预解码相邻前后各 1 屏（最高优先级，不抢当前页带宽）
     for (let k = index + step; k < Math.min(n, index + step * 2); k++) load(k);
     for (let k = Math.max(0, index - step); k < index; k++) load(k);
+    // 真实浏览器/桌面端：下一帧再静默预解码后续 2 屏（最多 +6 页），连翻零延迟
+    if (typeof requestAnimationFrame === 'function') {
+      const fwdStart = index + step * 2, fwdEnd = Math.min(n, index + Math.min(6, step * 4));
+      if (fwdStart < fwdEnd) requestAnimationFrame(() => { for (let k = fwdStart; k < fwdEnd; k++) load(k); });
+    }
   }
   /** 向下阅读长卷：每个逻辑页一个 .rgroup；切片页合在同一个 .rpage 内（组内 0 间距，跨组仍靠容器 gap）。 */
   function scrollGroupsHtml(comic, currentGroup) {
@@ -145,5 +167,5 @@
     return out.join('');
   }
 
-  window.IceDaySlices = { apply, physicalToLogical, anchorOf, logicalCount, rowPagesHtml, buildRowNodes, sameRowPages, preloadNeighbors, scrollGroupsHtml };
+  window.IceDaySlices = { apply, physicalToLogical, anchorOf, logicalCount, rowPagesHtml, buildRowNodes, sameRowPages, preloadNeighbors, clearPreload, scrollGroupsHtml };
 })();

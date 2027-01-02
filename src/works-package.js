@@ -9,12 +9,12 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { APP_ROOT, nowISO } = require('./util');
-const { encodeWorkPackage } = require('./works-crypto');
+const { encodeWorkPackage } = require('./works-crypto'); const { workCoverRel } = require('./path-ref');
 
 const EXPORTS_DIR = path.join(APP_ROOT, 'exports');
 // 作品数据包字段（白名单，绝不带 path/id/cover/收藏/评分/进度等）。
 const WORK_FIELDS = [
-  'folderName', 'title', 'code', 'authors', 'tags', 'characters', 'works',
+  'folderName', 'title', 'altTitle', 'code', 'authors', 'tags', 'characters', 'works',
   'description', 'uploader', 'pageCount', 'publishDate', 'metaSource', 'metaUpdatedAt', 'metaFetchedAt'
 ];
 const LIST_FIELDS = new Set(['authors', 'tags', 'characters', 'works']);
@@ -84,16 +84,10 @@ function buildZip(entries) {
     central.push(ch, name);
     offset += lh.length + name.length + comp.length;
   }
-  const cd = Buffer.concat(central);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(cd.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
+  const cd = Buffer.concat(central), eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(0, 4); eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16); eocd.writeUInt16LE(0, 20);
   return Buffer.concat([Buffer.concat(chunks), cd, eocd]);
 }
 
@@ -121,6 +115,7 @@ function buildWorksPackage(store) {
       if (c[k] !== undefined && c[k] !== null) o[k] = c[k];
     }
     if (c.dupChecked || c.dupExempt) o.dupChecked = true; if (c.failChecked || c.failedDismissed) o.failChecked = true;
+    const coverRel = workCoverRel(c); if (coverRel) o.coverRel = coverRel;
     items.push(o);
   }
   // 合集属于作品数据：成员用 folderName 引用（不写本地路径哈希 id），元数据已在 items 里。
@@ -135,7 +130,7 @@ function buildWorksPackage(store) {
     }
     if (members.length < 2) continue; // 成员凑不齐 2 部的合集没法重建，跳过
     const merged = typeof store.withBundleTags === 'function' ? store.withBundleTags(c) : c;
-    const b = { title: c.title || '', members };
+    const b = { title: c.title || '', ...(c.altTitle ? { altTitle: c.altTitle } : {}), members };
     for (const k of ['tags', 'authors', 'characters', 'works']) {
       const raw = Array.isArray(merged[k]) ? merged[k].slice() : [];
       b[k] = typeof store.canonicalizeList === 'function' ? store.canonicalizeList(k, raw) : raw;

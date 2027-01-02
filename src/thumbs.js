@@ -65,16 +65,15 @@ function writeThumbMeta(id, src) {
   } catch (_) { /* 写指纹失败只影响下次校验，不影响封面显示 */ }
 }
 
-/** 缩略图缓存是否仍对应当前源封面。
- *  用户可能在本地删掉/替换封面页：只看缩略图文件存在会永远返回旧图，
- *  所以这里比对索引里的源路径 + 大小 + 修改时间。
- *  没有索引记录的老缓存无法证明还对应这张封面，一律判失效，等前端按当前封面重新回填。 */
+/** 缩略图缓存是否仍对应当前源封面：同路径或换盘/搬库后「作品目录名/文件名 + 大小 + 修改时间」一致即复用免重建。 */
 function thumbFresh(id, src) {
   let sp;
   try { fs.statSync(thumbPath(id)); sp = fs.statSync(src); } catch (_) { return false; }
   const meta = readThumbMeta(id);
-  if (!meta || !meta.src) return false;
-  return path.resolve(meta.src) === path.resolve(src) && sp.size === meta.size && Math.round(sp.mtimeMs) === meta.mtimeMs;
+  if (!meta || !meta.src || sp.size !== meta.size || Math.round(sp.mtimeMs) !== meta.mtimeMs) return false;
+  if (path.resolve(meta.src) === path.resolve(src)) return true;
+  const tail = p => path.basename(path.dirname(p)).toLowerCase() + '/' + path.basename(p).toLowerCase();
+  return tail(meta.src) === tail(src);
 }
 
 function hasThumb(id) {

@@ -147,25 +147,25 @@ window.IceDay.clicks.libraryDetail = async (btn, d, e) => {
   if (d.gotopage) { await gotoPage(d.gotopage); return true; }
   if (btn.id === 'pageJumpBtn') { await jumpToPage($('#pageJump').value); return true; }
   if (d.sort) { state.sort = d.sort; if (pagedView()) state.page = 1; closeMenus(); await render(); return true; }
+  if (d.rebindfolder) {
+    try {
+      const picked = await api('/api/fs/pick-folder', { method: 'POST', body: {} });
+      if (picked.canceled || !picked.path) return true;
+      const r = await api('/api/library/rebind', { method: 'POST', body: { oldPath: d.rebindfolder, newPath: picked.path } });
+      await window.bootstrap(); await window.render();
+      window.toast(`已重新定位书库，更新 ${r.comics} 条记录（${r.matched}/${r.total} 部作品就绪）`);
+    } catch (err) { window.toast(err.message); } return true;
+  }
   if (d.togglefolder) {
-    const enable = d.enable === '1';
-    const r = await api('/api/library/enabled', { method: 'POST', body: { path: d.togglefolder, enabled: enable } });
-    await bootstrap();
-    toast(r.enabled ? '已启用该书库，作品重新显示' : '已停用该书库，作品暂时隐藏（文件与设置都保留）');
-    await render();
-    return true;
+    const r = await api('/api/library/enabled', { method: 'POST', body: { path: d.togglefolder, enabled: d.enable === '1' } });
+    await bootstrap(); toast(r.enabled ? '已启用该书库，作品重新显示' : '已停用该书库，作品暂时隐藏（文件与设置都保留）'); await render(); return true;
   }
   if (d.rmfolder) {
     if (!confirm('移除该书库及其中的漫画记录？本地文件不会被删除。')) return true;
     const r = await api('/api/library/remove', { method: 'POST', body: { path: d.rmfolder } });
     toast(`已移除 ${r.removed} 部记录`); await bootstrap(); await render(); return true;
   }
-  if (d.addfield) {
-    const kind = d.addfield;
-    // 四类标签用带「相关推荐」的专用弹窗；禁漫号的展示/编辑已由 JMComic-Tag-Skill 插件接管。
-    if (['tags', 'authors', 'characters', 'works'].includes(kind)) openAddTagModal(kind);
-    return true;
-  }
+  if (d.addfield) { if (['tags', 'authors', 'characters', 'works'].includes(d.addfield)) openAddTagModal(d.addfield); return true; }
   if (btn.id === 'addTagBtn') { openTagPicker(); return true; }
   return false;
 };

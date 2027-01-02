@@ -2,7 +2,7 @@
 /** Store 共享常量、默认数据结构与原子落盘辅助函数。 */
 const fs = require('fs');
 const path = require('path');
-const { nowISO, APP_ROOT } = require('../util');
+const { nowISO, APP_ROOT } = require('../util'); const { encodeLibraryForDisk } = require('../path-ref');
 const { DEFAULT_HABIT_ID } = require('../habits');
 
 const DATA_DIR = path.join(APP_ROOT, 'data');
@@ -78,7 +78,7 @@ function splitForDisk(data) {
   const user = { schema: 1 };
   for (const k of USER_TOP_KEYS) if (data[k] !== undefined) user[k] = data[k];
   user.comics = userComics;
-  return { lib, user };
+  return { lib: encodeLibraryForDisk(lib), user };
 }
 
 /** 参与「无效标签库」的元数据字段：只在这四类里按字段精确匹配，不跨字段乱删。 */

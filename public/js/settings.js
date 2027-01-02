@@ -107,7 +107,7 @@ function viewSettings() {
     const stopped = f.enabled === false;
     const managed = f.isDuplicates || f.isFailed; // 检视库/失败库由程序管理，不给停用开关
     return `<div class="preview-row${stopped ? ' folder-stopped' : ''}"><div class="pinfo"><div class="ptitle">${esc(f.path)}${f.exists ? '' : ' <span class="missing-tag">书库缺失</span>'}${stopped ? ' <span class="stopped-tag">已停用</span>' : ''}</div>
-    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${stopped ? ' · 已停用' : ''}${f.exists ? '' : ' · 书库缺失'}</div></div>${managed ? '' : `<button class="btn small${stopped ? ' primary' : ''}" data-togglefolder="${esc(f.path)}" data-enable="${stopped ? '1' : '0'}" title="${stopped ? '恢复显示' : '暂时隐藏'}">${stopped ? '启用' : '停用'}</button>`}<button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`;
+    <div class="pmeta">添加于 ${esc(f.addedAt.slice(0, 10))} · ${f.count} 部${stopped ? ' · 已停用' : ''}${f.exists ? '' : ' · 书库缺失'}</div></div>${!f.exists && !managed ? `<button class="btn small primary" data-rebindfolder="${esc(f.path)}" title="为搬走或换盘的书库指定新位置">重新定位</button>` : ''}${managed ? '' : `<button class="btn small${stopped ? ' primary' : ''}" data-togglefolder="${esc(f.path)}" data-enable="${stopped ? '1' : '0'}" title="${stopped ? '恢复显示' : '暂时隐藏'}">${stopped ? '启用' : '停用'}</button>`}<button class="btn small" data-rmfolder="${esc(f.path)}">移除</button></div>`;
   }).join('')
     : '<div class="hint">尚未添加书库</div>'}
   <div class="hint" style="margin:8px 0 0">停用仅隐藏，不移除任何数据。</div>
@@ -211,7 +211,7 @@ function viewSettings() {
       ${versionPageHtml()}
     </div>
   </div>
-  <div class="settings-foot">IceDay v0.52 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
+  <div class="settings-foot">IceDay v0.53 · 数据保存在 <code>data/library.json</code> · 图片始终从本地磁盘读取</div>
   </div>`;
 }
 function openSortMenu() {

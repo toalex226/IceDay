@@ -19,6 +19,12 @@ const path = require('path');
 const crypto = require('crypto');
 
 const CACHE_DIR = path.join(require('./root').APP_ROOT, 'data', 'page-cache');
+const VARIANT_MEM_MAX = 1200;
+const variantMem = new Map(); // mode|key -> { size, mtimeMs, dst }（免重复读图头与 .meta）
+function rememberVariant(mk, size, mtimeMs, dst) {
+  variantMem.delete(mk); variantMem.set(mk, { size, mtimeMs, dst });
+  if (variantMem.size > VARIANT_MEM_MAX) variantMem.delete(variantMem.keys().next().value);
+}
 
 // 阅读画质档位：maxEdge = 缩放后的长边上限（像素），quality = JPEG 质量。
 const QUALITY_MODES = {
@@ -135,48 +141,38 @@ function fresh(abs, st, cfg) {
   } catch (_) { return false; }
 }
 
-/**
- * 阅读用版本：返回降采样缓存路径；不需要处理或无法处理时返回 null（调用方用原图）。
- * 生成是同步的（nativeImage 本身同步），首次会停顿数百毫秒，之后命中缓存。
- */
 function readerPageVariant(abs, setting) {
-  const mode = modeOf(setting);
-  const cfg = QUALITY_MODES[mode];
+  const mode = modeOf(setting), cfg = QUALITY_MODES[mode];
   if (!cfg) return null;
-  let st;
-  try { st = fs.statSync(abs); } catch (_) { return null; }
-  // 体积不大的普通页面基本不会超过上限，但仍读一次头部判断，避免误伤超大尺寸的轻量 PNG。
+  let st; try { st = fs.statSync(abs); } catch (_) { return null; }
+  const mtimeMs = Math.round(st.mtimeMs), mk = mode + '|' + keyOf(abs);
+  const hit = variantMem.get(mk);
+  if (hit && hit.size === st.size && hit.mtimeMs === mtimeMs && (hit.dst === null || fs.existsSync(hit.dst))) {
+    variantMem.delete(mk); variantMem.set(mk, hit); return hit.dst;
+  }
   const dims = imageSize(abs);
   if (!dims || !dims.w || !dims.h) return null;
   const longEdge = Math.max(dims.w, dims.h);
-  if (longEdge <= cfg.maxEdge) return null;
-  if (fresh(abs, st, cfg)) return cachePath(abs);
+  if (longEdge <= cfg.maxEdge) { rememberVariant(mk, st.size, mtimeMs, null); return null; }
+  if (fresh(abs, st, cfg)) { const dst = cachePath(abs); rememberVariant(mk, st.size, mtimeMs, dst); return dst; }
   const ni = getNativeImage();
   if (!ni) return null;
   try {
     const img = ni.createFromPath(abs);
     if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) return null;
     const ratio = cfg.maxEdge / longEdge;
-    const w = Math.max(1, Math.round(dims.w * ratio));
-    const h = Math.max(1, Math.round(dims.h * ratio));
-    const small = img.resize({ width: w, height: h, quality: 'best' });
-    const buf = typeof small.toJPEG === 'function' ? small.toJPEG(cfg.quality) : null;
+    const w = Math.max(1, Math.round(dims.w * ratio)), h = Math.max(1, Math.round(dims.h * ratio));
+    const buf = img.resize({ width: w, height: h, quality: 'best' }).toJPEG?.(cfg.quality);
     if (!buf || !buf.length) return null;
     ensureDir();
     const dst = cachePath(abs), tmp = dst + '.tmp.' + process.pid;
-    fs.writeFileSync(tmp, buf);
-    fs.renameSync(tmp, dst);
+    fs.writeFileSync(tmp, buf); fs.renameSync(tmp, dst);
     const mtmp = metaPath(abs) + '.tmp.' + process.pid;
-    fs.writeFileSync(mtmp, JSON.stringify({
-      src: path.resolve(abs), size: st.size, mtimeMs: Math.round(st.mtimeMs),
-      w, h, maxEdge: cfg.maxEdge, quality: cfg.quality, createdAt: new Date().toISOString()
-    }));
+    fs.writeFileSync(mtmp, JSON.stringify({ src: path.resolve(abs), size: st.size, mtimeMs, w, h, maxEdge: cfg.maxEdge, quality: cfg.quality, createdAt: new Date().toISOString() }));
     fs.renameSync(mtmp, metaPath(abs));
+    rememberVariant(mk, st.size, mtimeMs, dst);
     return dst;
-  } catch (_) {
-    // 解码/写盘失败（磁盘满、不支持的格式等）就退回原图，不影响阅读。
-    return null;
-  }
+  } catch (_) { return null; }
 }
 
 /** 阅读缓存占用统计：{ dir, count, bytes }。 */
@@ -194,7 +190,7 @@ function cacheStats() {
 
 /** 清空阅读缓存（只删 data/page-cache 下自己的 jpg/meta）。 */
 function clearCache() {
-  let removed = 0;
+  variantMem.clear(); let removed = 0;
   try {
     for (const name of fs.readdirSync(CACHE_DIR)) {
       if (!/\.(jpg|meta)$/.test(name)) continue;
@@ -238,7 +234,7 @@ function staleStats() {
 
 /** 清理失效页面缓存（jpg + meta），返回删掉的文件数。 */
 function clearStale() {
-  let removed = 0;
+  variantMem.clear(); let removed = 0;
   for (const key of staleKeys()) {
     for (const suffix of ['.jpg', '.meta']) {
       try {

@@ -14,15 +14,13 @@ const { writeFailureList } = require('./failed');
 const { applyWorksMeta, buildWorkMetaLookup, applyWorkMetaItem } = require('./works-meta');
 const { syncAutoBundles } = require('./auto-bundles');
 const { markUnfetched } = require('./failed');
-const checkpoint = require('./import-checkpoint');
+const checkpoint = require('./import-checkpoint'); const pathRef = require('./path-ref');
 
 const stage = (name, run) => ({ name, run });
 
-/** 抓取成功后本地目录可能被改名为「作品名_禁漫号」：同步扫描条目，避免预览、续跑与后继阶段拿旧路径。 */
 function syncEntryAfterRename(e, comic) {
   if (!e || !comic || !comic.path) return;
-  e.path = comic.path;
-  e.folderPath = comic.path;
+  e.path = comic.path; e.folderPath = comic.path;
   if (comic.folderName) e.folderName = comic.folderName;
   if (comic.cover) e.cover = comic.cover;
   if (Number.isFinite(comic.pageCount)) e.pageCount = comic.pageCount;
@@ -130,6 +128,14 @@ async function transformStage(ctx) {
         seen.push(e); added.push(previewEntry(e)); ctx.processedDirs.push(e.path);
         continue;
       }
+      // 跨书库搬家认领：旧路径已从磁盘消失时原地更新归属与路径，不跳过为重复
+      if (!batchConflict) {
+        const fk = String(e.folderName || '').trim().toLowerCase();
+        const cands = store.comics.filter(c => !c.lost && !c.isBundle && ((fk && String(c.folderName || '').trim().toLowerCase() === fk) || sameWork(e, c)));
+        if (pathRef.tryAdoptMovedWork(store, e, ctx.root, cands)) {
+          seen.push(e); added.push(previewEntry(e)); ctx.processedDirs.push(e.path); continue;
+        }
+      }
       // 重复件一律跳过、留给导入后的检视库清单处理，不覆盖已有正主。
       const existing = batchConflict || store.comics.find(c => !c.lost && (c.id === e.id || sameWork(e, c)));
       if (existing) { skipped.push(previewEntry(e, batchConflict || existing)); ctx.processedDirs.push(e.path); continue; }
@@ -178,8 +184,7 @@ async function transformStage(ctx) {
     checkpoint.save(ctx);
   }
   ctx.comics = drafts; ctx.added = added; ctx.skipped = skipped;
-  ctx.result.added = added.length; ctx.result.skipped = skipped.length;
-  ctx.result.unfetched = unfetched;
+  ctx.result.added = added.length; ctx.result.skipped = skipped.length; ctx.result.unfetched = unfetched;
 }
 
 /** persist：批量改内存，不写盘（写放大抑制）。 */
@@ -212,13 +217,8 @@ async function finalizeStage(ctx) {
   }
   if (ctx.cancelRequested) checkpoint.save(ctx); // 取消保留检查点供续跑；正常完成才清除
   else checkpoint.clear(ctx.root);
-  ctx.result.purged = purged.removed;
-  ctx.result.autoBundles = autoBundles;
-  ctx.result.worksMeta = worksMeta;
-  ctx.result.saved = saved;
-  ctx.result.root = ctx.root;
-  ctx.result.conflicts = ctx.skipped;
-  ctx.result.entries = ctx.added;
+  ctx.result.purged = purged.removed; ctx.result.autoBundles = autoBundles; ctx.result.worksMeta = worksMeta;
+  ctx.result.saved = saved; ctx.result.root = ctx.root; ctx.result.conflicts = ctx.skipped; ctx.result.entries = ctx.added;
 }
 
 function list() {

@@ -41,7 +41,7 @@ test('R-01 普通作品移入回收站', async () => {
   assert.ok(!fs.existsSync(A.path), '原路径应消失');
   const c = rec(A.id);
   assert.equal(c.lost, true);
-  assert.equal(path.dirname(c.recycledPath), sb.deleteDir);
+  assert.equal(c.recycledPath, '@app/delete/' + A.folderName);
   assert.ok(!c.favorite && !c.collectionId);
   const list = await recycleList();
   assert.ok(list.some(x => x.id === A.id), '回收站列表应含 A');
@@ -59,7 +59,7 @@ test('R-02 删除 3 成员合集级联成员并移除合集', async () => {
     assert.ok(!fs.existsSync(m.path));
     const c = rec(m.id);
     assert.equal(c.lost, true);
-    assert.ok(!c.inBundleId, '成员 inBundleId 应清空');
+    assert.equal(Boolean(c.inBundleId), false, '成员 inBundleId 应清空');
   }
   assert.ok(!rec(B.id), '合集记录应移除');
   const g = await sb.api('GET', '/api/comics/' + B.id);
@@ -151,7 +151,7 @@ test('R-10 成员路径不在书库内：进 failed、仍留在书库并解除�
   assert.match(r.json.failed[0].error, /路径不在已添加的书库内/);
   assert.ok(fs.existsSync(ms[0].path), '越界成员文件夹不得移动');
   const c = rec(ms[0].id);
-  assert.ok(!c.inBundleId && !c.lost, '解除合集后仍在书库可见');
+  assert.ok(!Boolean(c.inBundleId) && !c.lost, '解除合集后仍在书库可见');
   assert.ok(!rec(B.id));
 });
 
@@ -210,7 +210,7 @@ test('R-15 删除合集后逐部还原，合集壳不重建', async () => {
     const c = rec(m.id);
     assert.ok(fs.existsSync(path.join(sb.libRoot, m.folderName)));
     assert.ok(!c.lost && !c.recycledPath && !c.recycledAt);
-    assert.ok(!c.inBundleId);
+    assert.equal(Boolean(c.inBundleId), false);
   }
   assert.ok(!rec(B.id), '合集壳不应重建');
 });
@@ -234,7 +234,7 @@ test('R-17 解散合集只清归属不动文件夹', async () => {
   for (const m of ms) {
     assert.ok(fs.existsSync(m.path), '文件夹不得移动');
     const c = rec(m.id);
-    assert.ok(c && !c.lost && !c.inBundleId);
+    assert.ok(c && !c.lost && !Boolean(c.inBundleId));
   }
   assert.ok(!rec(B.id));
   assert.ok(!(await recycleList()).some(x => ms.some(m => m.id === x.id)));
@@ -272,7 +272,7 @@ test('R-20 删除合集后重启重读：记录与落盘一致', async () => {
   assert.ok(!disk.lib.comics.some(c => c.id === B.id), 'library.json 不应再有合集记录');
   for (const m of ms) {
     const c = disk.lib.comics.find(x => x.id === m.id);
-    assert.ok(c && c.lost === true && !c.inBundleId);
+    assert.ok(c && c.lost === true && !Boolean(c.inBundleId));
   }
   const script = `const s=require(${JSON.stringify(path.join(sb.dir, 'src', 'store.js'))});const o={bundle:!!s.comic(${JSON.stringify(B.id)}),members:${JSON.stringify(ms.map(m => m.id))}.map(id=>{const c=s.comic(id);return {lost:!!c.lost,inBundleId:c.inBundleId||null};})};process.stdout.write('RESULT'+JSON.stringify(o));`;
   const out = cp.execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', env: Object.assign({}, process.env, { ICEDAY_BACKUP_DIR: path.join(sb.dir, 'backups') }) });
@@ -303,7 +303,7 @@ test('R-22 已在回收站的记录再次传入被跳过', async () => {
   assert.ok(!r.json.recycled.includes(m.title));
   const c = rec(m.id);
   assert.equal(c.lost, true);
-  assert.equal(path.dirname(c.recycledPath), sb.deleteDir);
+  assert.equal(c.recycledPath, '@app/delete/' + m.folderName);
   const copies = fs.readdirSync(sb.deleteDir).filter(n => n === m.folderName).length;
   assert.equal(copies, 1);
 });
@@ -318,7 +318,8 @@ test('R-23 回收站条目仍可读：详情可读字段、媒体与封面可访
   assert.equal(d.json.lost, true, 'lost 语义保持（不在书库显示）');
   assert.equal(d.json.inRecycle, true);
   assert.equal(d.json.canRead, true);
-  assert.equal(d.json.localPath, c.recycledPath);
+  assert.equal(d.json.localPath, path.join(sb.deleteDir, m.folderName));
+  assert.equal(c.recycledPath, '@app/delete/' + m.folderName);
   assert.equal(d.json.pageUrls.length, 2, '回收站文件夹里的页要能读');
   assert.ok(d.json.coverUrl.startsWith('/thumb?id='), '封面应回退到有效封面');
   const th = await sb.api('GET', d.json.coverUrl);
@@ -342,8 +343,9 @@ test('R-24 回收站文件夹被手工删除后回退为真失联', async () => 
   const m = fx.members.b1[0]; // 已在回收站的条目（幂等：单独跑时先回收）
   await sb.api('POST', '/api/comics/recycle', { ids: [m.id] });
   const c = rec(m.id);
-  assert.ok(c.lost && c.recycledPath && fs.existsSync(c.recycledPath));
-  fs.rmSync(c.recycledPath, { recursive: true, force: true });
+  const absRec = path.join(sb.deleteDir, m.folderName);
+  assert.ok(c.lost && c.recycledPath === '@app/delete/' + m.folderName && fs.existsSync(absRec));
+  fs.rmSync(absRec, { recursive: true, force: true });
   const d = await sb.api('GET', '/api/comics/' + m.id);
   assert.equal(d.status, 200);
   assert.equal(d.json.lost, true);

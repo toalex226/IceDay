@@ -112,7 +112,7 @@ function start(port = PORT) {
     server.listen(port, '127.0.0.1', () => {
       const actual = server.address().port;
       bridge.setPort(actual);
-      console.log(`IceDay v0.52 已启动: http://127.0.0.1:${actual}`);
+      console.log(`IceDay v0.53 已启动: http://127.0.0.1:${actual}`);
       resolve({ port: actual, server });
     });
   });

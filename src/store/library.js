@@ -4,7 +4,7 @@ const fs = require('fs');
 const { nowISO, idFrom } = require('../util');
 const { tagKey } = require('../tag-normalize');
 const { detachByIds } = require('../bundles');
-const { libraryDirsOf, pathInRoot } = require('../bundle-library');
+const { libraryDirsOf, pathInRoot } = require('../bundle-library'); const pathRef = require('../path-ref');
 const { META_FIELDS } = require('./shared');
 
 class StoreLibraryMixin {
@@ -57,7 +57,7 @@ class StoreLibraryMixin {
 
   addFolder(p, opts = {}) {
     if (!this.data.folders.some(f => f.path.toLowerCase() === p.toLowerCase())) {
-      this.data.folders.push({ path: p, addedAt: nowISO(), enabled: true });
+      this.data.folders.push({ id: pathRef.newFolderId(this.data.folders), path: p, addedAt: nowISO(), enabled: true });
       if (!opts.deferred) this.save();
     }
   }
@@ -159,35 +159,11 @@ class StoreLibraryMixin {
     return f;
   }
 
-  /**
-   * 书库文件夹被整体移动到别处后，批量更新书库根路径与所有作品里指向它的路径。
-   * 只在磁盘移动成功后调用；章节是 {name,start,count} 结构，不含路径，无需处理。
-   */
-  relocateFolder(oldPath, newPath) {
-    const f = this.folderByPath(oldPath);
-    if (!f) throw new Error('书库不存在');
-    const oldKey = String(oldPath).toLowerCase();
-    const rep = p => {
-      if (!p || typeof p !== 'string') return p;
-      const k = p.toLowerCase();
-      if (k === oldKey) return newPath;
-      if (k.startsWith(oldKey + '\\') || k.startsWith(oldKey + '/')) return newPath + p.slice(oldPath.length);
-      return p;
-    };
-    f.path = newPath;
-    let comics = 0;
-    for (const c of this.data.comics) {
-      let hit = false;
-      for (const key of ['path', 'folderPath', 'cover', 'folderRoot', 'originalPath', 'recycledPath']) {
-        if (!c[key]) continue;
-        const next = rep(c[key]);
-        if (next !== c[key]) hit = true;
-        c[key] = next;
-      }
-      if (hit) comics++;
-    }
+  /** 书库搬迁/重新定位：更新根路径、嵌套子书库、全部作品路径字段、autoBundleSource 与 scanIndex。 */
+  relocateFolder(oldPath, newPath, opts = {}) {
+    const r = pathRef.relocateLibraryData(this.data, oldPath, newPath, opts);
     this.save();
-    return { folder: f, comics };
+    return r;
   }
 
   collection(id) { return this.data.collections.find(c => c.id === id); }
