@@ -21,7 +21,7 @@ const OWNER = ['owner', 'candidates', 'notDoing'];
 const STEPS = ['discover', 'related', 'inspect', 'propose', 'review', 'decide'];
 const STEP_LABEL = '发掘/关联清点/检查/提出想法/审视/决策';
 const RELATED_FIELDS = ['op', 'module', 'file', 'action', 'handling'];
-const REQUIRED = [...OWNER, 'allowedFiles', 'verify'];
+const REQUIRED = [...OWNER, 'allowedFiles', 'verify', 'branches'];
 
 function gitStatus() {
   // -uall 必须带：否则未追踪的新目录只报目录名（?? tools/），目录内新增文件会绕过范围锁
@@ -119,8 +119,15 @@ function evaluate({ plan, changes = [], baseline = [], syntax = [], duplicates =
     if (!allowed.has(f))
       errors.push(`范围越界：${f} 不在本轮声明的允许文件内；唯一归属=${plan.owner || '未声明'}；如确需修改，先停下重新确认边界`);
   }
+  if (!Array.isArray(plan.branches) || plan.branches.length === 0 || plan.branches.some(b => typeof b !== 'string' || !b.trim()))
+    errors.push('开工声明缺少「branches」——必须写明本次要提交的分支（如 ["main"] 或 ["main","plugin-store"]），用户确认方案即按此清单提交推送');
   for (const m of syntax) errors.push(m);
   for (const m of duplicates) errors.push(m);
+  // 分支归属：插件源码在 main 被 .gitignore 忽略，用户装的是 plugin-store 分支的 zip；
+  // 只改本地或只推 main，用户重装插件就会回退到旧包，故涉及 plugins/ 必须声明并提交 plugin-store。
+  const branchFiles = [...(plan.allowedFiles || []), ...delta];
+  if (branchFiles.some(f => /(^|\/)plugins\//.test(f) || /plugin-store/.test(f)) && !(plan.branches || []).includes('plugin-store'))
+    errors.push('分支提交缺失：本次涉及 plugins/ 插件改动，却未在 branches 中声明并提交 plugin-store 分支（须同步插件 zip 与 index.json）；只改本地或只推 main 不算完成');
   if (plan.dataTouched && !plan.backup)
     errors.push('涉及真实 data/ 改动却未声明备份路径——先备份再动手');
   if (mode === 'check') {
@@ -170,7 +177,7 @@ function doProve() {
     notDoing: ['不改搜索框宽度', '不新增 UI 要素'],
     six: { discover: 'd', related: 'r', inspect: 'i', propose: 'p', review: 'v', decide: 'c' },
     relatedOps: [{ op: '改搜索栏叉号', module: 'styles', file: 'public/styles.css .sh-item-del', action: '改样式', handling: '一起改' }],
-    allowedFiles: [], verify: ['CSS 花括号平衡'], baseline: []
+    allowedFiles: [], verify: ['CSS 花括号平衡'], branches: ['main'], baseline: []
   };
   const cases = [
     {
@@ -225,6 +232,16 @@ function doProve() {
       name: '真实 data/ 改动无备份（数据安全）',
       plan: { ...basePlan, allowedFiles: ['data/library.json'], dataTouched: true, backup: '' },
       changes: ['data/library.json'], expect: '未声明备份路径'
+    },
+    {
+      name: '2027-01-02 改插件功能却未声明并提交 plugin-store 分支（旧按钮重装即回退）',
+      plan: { ...basePlan, allowedFiles: ['plugins/JMComic-Tag-Skill/frontend.js'], branches: ['main'] },
+      changes: [], expect: '声明并提交 plugin-store'
+    },
+    {
+      name: '未声明本次要提交的分支（branches 缺失）',
+      plan: { ...basePlan, branches: [] },
+      changes: [], expect: '缺少「branches」'
     }
   ];
   let pass = 0;
