@@ -10,13 +10,16 @@ const { jmWorker, jmWorkerKey, stopJmWorker, ensureJmWorker, startJmcomicFallbac
 const { browserDetailFor, tryOneBase } = require('./try-base');
 
 /* ---------------- 抓取结果的字段完整度 ---------------- */
-
-/** 直连是静态 HTML，站点按登录态/渲染顺序给出的字段可能不全；等兜底补字段的上限。 */
+/** 直连是静态 HTML 字段可能不全；等兜底补字段上限与「够全」标准（有作者且≥5 标签）。 */
 const RICH_WAIT_MS = 9000;
-/** 一份结果算「够全」的标准：有作者，且标签不少于 5 个。 */
 function isRichMeta(m) {
   if (!m) return false;
   return (m.authors || []).length > 0 && (m.tags || []).length >= 5;
+}
+/** 抓到真标签：标签列表非空，且至少有一个不是作者/原作名（只抓到作者占位的页面算不完整）。 */
+function hasRealTags(m) {
+  const tags = (m && m.tags) || [], others = new Set([...((m && m.authors) || []), ...((m && m.works) || [])].map(x => String(x).trim().toLowerCase()).filter(Boolean));
+  return tags.some(t => !others.has(String(t).trim().toLowerCase()));
 }
 /** 把两份结果合并：数组字段取并集（直连优先保序），标量字段谁有值用谁。 */
 function mergeMeta(a, b) {
@@ -151,9 +154,14 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
     if (m && !m.loggedIn && netState.browserFetchMark.loggedIn && netState.browserFetchMark.at > browserMarkAt0) m.loggedIn = true;
     return m;
   };
-  // 单部抓取：一上来就并行启动 jmcomic 兜底 —— 站点 403 时 requestHtml 还会去试正常浏览器扩展
-  // （最长等 25 秒），等它失败再兜底就太晚了。批量抓取不提前发请求：worker 是常驻的，
-  // 但直连能成功的作品没必要再白白消耗一次站点 API（容易触发风控），仍按「直连失败后再兜底」走。
+  // 直连缺作者或没有有效标签（只有标题/作者占位）时，借已登录的浏览器扩展再取一次详情页并合并。
+  const supplement = async m => {
+    if (!m || !netState.browserEnabled || ((m.authors || []).length && hasRealTags(m))) return m;
+    const bm = await browserDetailFor(raw, settings);
+    return bm ? mergeMeta(m, bm) : m;
+  };
+  // 单部抓取：一上来就并行启动 jmcomic 兜底（站点 403 时 requestHtml 还会试正常浏览器扩展，
+  // 最长等 25 秒）。批量抓取不提前发请求：直连能成功的不浪费站点 API，仍按「直连失败后再兜底」走。
   let jmTask = options.batch ? null : startJmcomicFallback(raw, settings, cancelToken);
   const ensureJm = () => (jmTask || (jmTask = startJmcomicFallback(raw, settings, cancelToken)));
   const directP = (async () => {
@@ -187,12 +195,8 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
     if (isCanceled(cancelToken)) throw cancelError();
     if (winner.jm) return winner.jm;
     meta = winner.meta;
-    // 直连是匿名的：站点对未登录用户常常不显示作者 / 人物 / 原作。
-    // 用户已经在浏览器扩展里登录过的话，借那个正常浏览器再取一次并合并，比等 jmcomic 更直接。
-    if (meta && netState.browserEnabled && !(meta.authors || []).length) {
-      const bm = await browserDetailFor(raw, settings);
-      if (bm) meta = mergeMeta(meta, bm);
-    }
+    // 直连是匿名的：可能缺作者/人物/原作或整块标签，缺任一项都用已登录扩展再取一次并合并。
+    if (meta && (!(meta.authors || []).length || !hasRealTags(meta))) meta = await supplement(meta);
     // 直连拿到的是静态 HTML：站点按登录态/渲染顺序给出的字段可能不全（典型是少了作者、
     // 人物或一部分标签）。这时如果兜底还能补，就再等它一小会儿把缺的字段并进来，
     // 别让「先返回的那份」把更完整的 API 结果挡掉。
@@ -203,11 +207,8 @@ async function fetchOnlineImpl(code, settings = {}, options = {}) {
   } else {
     meta = await directP;
     if (isCanceled(cancelToken)) throw cancelError();
-    // 批量抓取不走 jm 并行，同样补一次：没作者时用已登录的浏览器扩展取详情页。
-    if (meta && netState.browserEnabled && !(meta.authors || []).length) {
-      const bm = await browserDetailFor(raw, settings);
-      if (bm) meta = mergeMeta(meta, bm);
-    }
+    // 批量抓取不走 jm 并行，同样补一次：缺作者或缺有效标签时用已登录的浏览器扩展取详情页。
+    if (meta && (!(meta.authors || []).length || !hasRealTags(meta))) meta = await supplement(meta);
   }
   if (isCanceled(cancelToken)) { if (jmTask) jmTask.cancel(); throw cancelError(); }
   if (meta) { if (jmTask) jmTask.cancel(); return withBrowserAuth(meta); }
@@ -249,7 +250,7 @@ async function enrich(comic, options = {}) {
     ? !!options.jmEnabled
     : (!pm || typeof pm.isEnabled !== 'function' ? true : pm.isEnabled('JMComic-Tag-Skill'));
   if (jmOn) {
-    const remote = await fetchOnline(comic.code, settings, { onBlocked: options.onBlocked, cancelToken: options.cancelToken });
+    const remote = await fetchOnline(comic.code, settings, { onBlocked: options.onBlocked, cancelToken: options.cancelToken, batch: true });
     // 禁漫抓取成功即返回，绝不触发 Ehentai 回退；成功后按统一规则把本地目录改成「作品名_禁漫号」。
     if (remote) {
       const wasManual = comic.metaSource === 'manual';
@@ -273,6 +274,5 @@ async function enrich(comic, options = {}) {
   }
   return comic;
 }
-
 
 module.exports = { isRichMeta, mergeMeta, testJmLogin, fetchOnline, enrich };

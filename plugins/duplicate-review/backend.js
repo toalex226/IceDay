@@ -50,7 +50,7 @@ async function handle(req, res, u, body) {
       // 粘贴的页面 HTML 完全离线解析，不受站点 403 / 反爬影响。
       remote = html
         ? parseMetadataAny(html, code)
-        : await fetchOnline(code, store.settings, { strict: true, force: true, retry: true });
+        : await fetchOnline(code, store.settings, { strict: true, force: true, batch: true });
     } catch (e) {
       return sendJson(res, 400, { error: (html ? '解析粘贴的页面失败：' : '抓取失败：') + (e.message || '网络不可达或被网站拦截') });
     }

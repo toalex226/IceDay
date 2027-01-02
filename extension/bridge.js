@@ -77,6 +77,9 @@ async function loginHint(force = false) {
  */
 // 与 src/metadata.js 的 ALBUM_MARK_RE 同口径：详情页独有的结构标记。
 const ALBUM_MARK_RE = /album_photo_cover|id=["'](?:book-name|album-name|intro-block)["']|data-type\s*=\s*["'](?:author|artist|actor)["']/i;
+// 详情页标签区块：解析器只认 data-type=tags/genre/category 的标签链接。
+// 页面边解析边渲染时标题/封面会先出现，标签区块可能还没进 DOM，必须等它出现才算完整。
+const TAG_MARK_RE = /data-type\s*=\s*["'](?:tags?|genres?|categories?|category)["']/i;
 const MISSING_RE = /\/error\/album_missing|album_missing/i;
 const CHALLENGE_TITLE_RE = /^\s*(?:Just a moment|Attention Required|请稍候|安全检查|安全验证|正在验证|Access denied)/i;
 const CHALLENGE_BODY_RE = /cf-chl-|challenge-running|id=["']challenge-form["']|cf-browser-verification/i;
@@ -93,8 +96,13 @@ function pageReady(info) {
   if (html.length < 1200) return false;
   if (isChallengePage(info)) return false;
   if (info.ready === 'loading') return false; // 解析中：outerHTML 还不完整，等 DOM 解析完
-  if (ALBUM_MARK_RE.test(html) || MISSING_RE.test(html)) return true;
-  return info.ready === 'complete' && html.length > 3000;
+  if (MISSING_RE.test(html)) return true;
+  const album = ALBUM_MARK_RE.test(html);
+  if (album && TAG_MARK_RE.test(html)) return true;
+  // 详情页结构已出现但标签区块还没出现：不能立刻回传/关标签，等页面 complete 且稳定后再放行
+  // （无标签作品不会永远卡住）；fetchDirect 没有 settled，缺标签区块一律返回 null 交后台标签重取。
+  if (info.ready !== 'complete' || !info.settled) return false;
+  return album || html.length > 3000;
 }
 
 /** 超时/未就绪时把真实原因写清楚，随任务结果回传软件显示。 */
@@ -161,6 +169,7 @@ async function handleTaskWithTab(task) {
   let lastInfo = {};
   let lastErr = '';
   let challengeSince = 0;
+  let completeSince = 0;
   try {
     const tab = await chrome.tabs.create({ url: task.url, active: false });
     tabId = tab.id;
@@ -177,6 +186,10 @@ async function handleTaskWithTab(task) {
         if (!/^https?:/i.test(turl)) continue; // 还在空白页/跳转中，先不注入脚本
         const info = await readTab(tabId);
         info.tabUrl = turl;
+        if (info.ready === 'complete') {
+          if (!completeSince) completeSince = Date.now();
+          if (Date.now() - completeSince >= 1200) info.settled = true;
+        } else completeSince = 0;
         lastInfo = info;
         lastErr = '';
         if (pageReady(info)) {

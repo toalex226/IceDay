@@ -34,10 +34,10 @@ function viewBookmarks() {
     const fullTitle = c ? c.title : '作品记录已移除';
     const reason = b.reason ? esc(b.reason)
       : '<span class="bm-quote-empty">未填写原因 · 点「写想法」补充</span>';
-    const meta = `${esc((b.createdAt || '').slice(0, 10))}${b.updatedAt ? ' · 编辑于 ' + esc(b.updatedAt.slice(0, 10)) : ''}${c ? ' · 共 ' + c.pageCount + ' 页' : ''}`;
+    const meta = `${esc((b.createdAt || '').slice(0, 10))}${b.updatedAt ? ' · 编辑于 ' + esc(b.updatedAt.slice(0, 10)) : ''}${c ? ' · 共 ' + (c.logicalPageCount || c.pageCount) + ' 页' : ''}`;
     return `<article class="bm-card">
       <div class="bm-cover ${canRead ? 'bm-cover-read' : ''}" data-bmread="${esc(b.id)}" ${canRead ? '' : 'aria-disabled="true"'}>
-        ${cover}<span class="bm-page-tag">第 ${b.page + 1} 页</span>
+        ${cover}<span class="bm-page-tag">第 ${(b.logicalPage != null ? b.logicalPage : b.page) + 1} 页</span>
         ${c && !canRead ? '<span class="bm-cover-lost">关联漫画已失联</span>' : ''}
       </div>
       <div class="bm-card-body">
@@ -57,9 +57,9 @@ function viewBookmarks() {
     const listImg = b.pageUrl || c?.coverUrl;
     const thumb = listImg ? `<img src="${listImg}" alt="" loading="lazy">` : `<div class="bm-none">${c && !canRead ? '关联漫画<br>已失联' : '该页无图'}</div>`;
     return `<div class="bm-row"><div class="bm-thumb">${thumb}</div>
-      <div class="bm-info"><div class="bm-title">${c ? esc(c.title) : '作品记录已移除'}<span class="bm-page-badge">第 ${b.page + 1} 页</span></div>
+      <div class="bm-info"><div class="bm-title">${c ? esc(c.title) : '作品记录已移除'}<span class="bm-page-badge">第 ${(b.logicalPage != null ? b.logicalPage : b.page) + 1} 页</span></div>
         <div class="bm-reason ${b.reason ? '' : 'none'}">${b.reason ? esc(b.reason) : '未填写原因'}</div>
-        <div class="bm-meta">${esc((b.createdAt || '').slice(0, 10))}${b.updatedAt ? ' · 编辑于 ' + esc(b.updatedAt.slice(0, 10)) : ''}${c ? ' · 共 ' + c.pageCount + ' 页' : ''}</div>
+        <div class="bm-meta">${esc((b.createdAt || '').slice(0, 10))}${b.updatedAt ? ' · 编辑于 ' + esc(b.updatedAt.slice(0, 10)) : ''}${c ? ' · 共 ' + (c.logicalPageCount || c.pageCount) + ' 页' : ''}</div>
         ${c && !canRead ? '<div class="bm-lost">关联漫画已失联，可在回收站还原后继续阅读</div>' : ''}</div>
       <button class="btn small primary" data-bmread="${esc(b.id)}" ${canRead ? '' : 'disabled'}>阅读</button>
       <button class="btn small" data-bmedit="${esc(b.id)}">写想法</button>
@@ -83,7 +83,7 @@ function openBookmark(id) {
 function editBookmarkReason(id) {
   const b = (state.bookmarks?.items || []).find(x => x.id === id);
   if (!b) return;
-  modal('编辑书签原因', `<div class="hint" style="margin:0 0 10px">${esc(b.comic?.title || '作品记录已移除')} · 第 ${b.page + 1} 页</div>
+  modal('编辑书签原因', `<div class="hint" style="margin:0 0 10px">${esc(b.comic?.title || '作品记录已移除')} · 第 ${(b.logicalPage != null ? b.logicalPage : b.page) + 1} 页</div>
     <div class="bm-form"><label>做书签的原因</label><textarea id="bmEditReason">${esc(b.reason || '')}</textarea></div>`,
     `<span class="spacer"></span><button class="btn small" data-close>取消</button><button class="btn primary small" id="bmEditOk">保存</button>`, true);
   $('#bmEditOk').onclick = async () => {

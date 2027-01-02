@@ -52,8 +52,8 @@ module.exports = async function handleForward(req, res, u, body, rawBgUpload) {
     const fp = path.join(forward.FORWARD_DIR, item.name);
     if (!fs.existsSync(fp)) return sendJson(res, 404, { error: '压缩包文件已丢失' });
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
       await el.shell.showItemInFolder(fp);
       return sendJson(res, 200, { ok: true, path: fp });
     } catch (e) { return sendJson(res, 400, { error: '打开文件夹失败：' + (e.message || '') }); }

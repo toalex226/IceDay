@@ -199,10 +199,10 @@ function dissolveBundle(bundle) {
 }
 
 /** 长按拖动合并：把 source 拖到 target 上松手（一次请求完成，只改归属与合集记录，不动作品/文件）。
- *  顺序统一遵循「被拖动的那块叠在上面，排在前面」：
- *  普通→普通：新建合集 [被拖作品, 目标作品]，位置/默认标题/副标题/封面仍锚定书库最靠前那部；
+ *  成员顺序统一遵循「被拖动的那块叠在上面，排在前面」；书库位置统一落在拖动目标（被叠上去的那张卡）处：
+ *  普通→普通：新建合集 [被拖作品, 目标作品]，标题/副标题取被拖作品，书库位置取目标作品 addedAt；
  *  普通→合集：[被拖作品, ...目标合集成员]，目标合集标题与 addedAt 不变；
- *  合集→普通：新建合集 [...被拖合集成员, 目标作品]，标题沿用被拖合集原名；
+ *  合集→普通：新建合集 [...被拖合集成员, 目标作品]，标题沿用被拖合集原名，书库位置取目标作品 addedAt；
  *  合集→合集：[...被拖合集成员, ...目标合集成员]，目标标题不变，源合集壳解散。 */
 function mergeByDrop(sourceId, targetId) {
   const sid = String(sourceId || '').trim();
@@ -225,7 +225,7 @@ function mergeByDrop(sourceId, targetId) {
   if (!srcIsBundle && dstIsBundle && src.inBundleId === dst.id) throw new Error('「' + srcShown + '」已在这个合集里');
 
   // 先算好合并后的有序成员与标题，所有校验（成员合法性/容量/重复/标题长度）都在改数据之前完成。
-  // 命名规则：只有「普通→普通」新建合集时取位置最靠前那部（锚点）标题；其余拖拽一律沿用已有合集标题，不改名。
+  // 命名规则：新建合集取被拖动的作品/合集标题；并入已有合集沿用目标合集标题，不改名。
   let ids;
   let title;
   let altTitleFrom = null;
@@ -239,17 +239,17 @@ function mergeByDrop(sourceId, targetId) {
     ids = validateBundleIds([...(src.bundleIds || []), tid], '', src.id);
     title = String(src.title || '').trim() || srcShown || '未命名合集';
     altTitleFrom = src;
+    anchorForCreate = tid; // 书库位置落在被拖到的目标作品处（不再 nowISO 跳到最前）
   } else if (dstIsBundle) {
     // 普通→合集：被拖作品叠到目标合集最前，目标合集标题与 addedAt 不变。
     ids = validateBundleIds([sid, ...(dst.bundleIds || [])], dst.id);
     title = String(dst.title || '').trim() || dstShown || '未命名合集';
   } else {
-    // 普通→普通：被拖作品在首位、被压住的目标排第二；位置/标题/副标题/封面仍锚定书库最靠前（addedAt 最大）那部。
+    // 普通→普通：被拖作品在首位，合集标题/副标题取被拖动的作品；书库位置落在目标（被叠上去）的作品处。
     ids = validateBundleIds([sid, tid]);
-    anchorForCreate = bundleAnchorId(ids);
-    const anchor = store.comic(anchorForCreate);
-    title = String(anchor?.title || '').trim() || '未命名合集';
-    altTitleFrom = anchor;
+    anchorForCreate = tid;
+    title = String(src.title || '').trim() || srcShown || '未命名合集';
+    altTitleFrom = src;
   }
   if (!title) throw new Error('合集名称不能为空');
   if (title.length > 120) throw new Error('合集名称不能超过 120 个字符');

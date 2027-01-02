@@ -8,7 +8,7 @@ const netState = {
   browserEnabled: true,
   blockedHook: null,
   browserLoginCache: { at: 0, key: '', value: null },
-  lastGoodBase: ''
+  lastGoodBase: '', timeoutStreak: 0
 };
 
 let electronFetch = null;
@@ -56,8 +56,6 @@ function siteError(msg, status) {
 }
 
 /** 页面自己声明的专辑 id：canonical / og:url 是最可靠的「我到底是哪一部」声明。 */
-/* ---------------- 在线抓取：单一稳定直连通道 ---------------- */
-
 /** 尽量贴近真实浏览器的请求头：不少站点对非浏览器请求直接回 403。 */
 const BROWSER_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -185,13 +183,14 @@ async function requestHtml(url, base, cancelToken = '') {
       if (isChallengePage(html)) {
         throw siteError('站点返回的是安全验证页，软件直连拿不到作品页；请在「设置 → 自动抓取设置」里按说明安装浏览器扩展并在正常浏览器登录禁漫，或改用数据爬取复制导入', 403);
       }
+      netState.timeoutStreak = 0;
       return html;
     } catch (e) {
       if (isCanceled(cancelToken)) throw cancelError();
       lastErr = e;
       if (e.name === 'AbortError') {
         lastErr = siteError(`请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒）：站点不可达或网络不通`, 408);
-        notifyBlocked('timeout');
+        if (++netState.timeoutStreak >= 3) notifyBlocked('timeout'); // 单次超时可能只是抖动：连续 3 次才熔断整批
       }
       // 断网 / 代理（梯子）断开时 DNS 或连接会直接失败：这类错误重试也没用，
       // 立即按站点级失败抛出，让批量抓取马上停下，而不是每部都空等三遍重试。
@@ -202,11 +201,11 @@ async function requestHtml(url, base, cancelToken = '') {
       }
       // 明确被站点拒绝/页面不存在/网络硬失败时，重试没有意义。
       if ([403, 404, 429].includes(lastErr.status) || lastErr.noRetry) {
-        // 被 Cloudflare 这类反爬挡在门口：软件直连拿不到，改用软件内浏览器扩展取一次。
+        // 被 Cloudflare 这类反爬挡在门口：先用软件内浏览器扩展取一次，取到了就不熔断整批。
         if (lastErr.status === 403 || lastErr.status === 429) {
-          notifyBlocked('browser:' + lastErr.status);
           const viaBrowser = await browserHtml(url);
-          if (viaBrowser) return viaBrowser;
+          if (viaBrowser) { netState.timeoutStreak = 0; return viaBrowser; }
+          notifyBlocked('browser:' + lastErr.status);
           if (netState.lastBrowserError) {
             lastErr = siteError(`${lastErr.message}；浏览器扩展也没拿到：${netState.lastBrowserError}`, lastErr.status);
           }

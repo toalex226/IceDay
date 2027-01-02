@@ -85,7 +85,7 @@ body.nav-hover:not(.nav-open) .topbar{padding-left:54px}
 /* 卡片拖到左侧收藏夹时：拖拽态强制隐藏收藏夹项的删除 ×，避免悬停时误露出；落点虚线高亮仍由 .drop-target 负责 */
 body.card-dragging .nav-item.nav-sub .nav-del{display:none}
 .nav-item.drop-target{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--accent-soft);color:var(--accent)}
-/* 书库导航项：长按 0.1 秒才进入可拖动态，平时是箭头，不给「能随手拖」的暗示 */
+/* 书库导航项：长按才进入可拖动态，平时是箭头，不给「能随手拖」的暗示 */
 .nav-item.nav-sub{cursor:default}
 .nav-item[data-navfolder]{position:relative;cursor:default}
 body.nav-dragging .nav-item[data-navfolder]{cursor:grab}

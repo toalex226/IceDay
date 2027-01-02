@@ -102,7 +102,7 @@ async function importArchive(a, root, settings, skipDuplicates, opts = {}) {
       fetchErr = opts.onlineNotEnabled ? '未开启「默认启用在线元数据」，跳过自动抓取' : '本次导入已熔断联网，跳过抓取';
     } else {
       try {
-        remote = await fetchOnline(a.code, settings, { strict: true, force: true, onBlocked: opts.onBlocked });
+        remote = await fetchOnline(a.code, settings, { strict: true, force: true, onBlocked: opts.onBlocked, batch: true });
         if (!remote) throw new Error('未解析到作品信息');
       } catch (e) {
         fetchErr = e.message || '抓取失败';

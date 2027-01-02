@@ -74,8 +74,8 @@ module.exports = async function handleBackup(req, res, u, body) {
   /** 打开备份目录（仅桌面客户端可用，与导出目录行为一致）。 */
   if (p === '/api/backup/open' && method === 'POST') {
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
       const root = dataBackup.backupRoot();
       fs.mkdirSync(root, { recursive: true });
       await el.shell.openPath(root);

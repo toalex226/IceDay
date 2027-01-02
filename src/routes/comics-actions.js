@@ -1,7 +1,4 @@
-/* IceDay 后端路由 · comics-actions.js
- * 作品与收藏夹动作：移动、相似推荐、详情、删除、批量删除、取消收藏、回收站、书签、清空进度。
- * 由 src/api.js 按顺序调度；业务代码从原 handle() 原样迁出，统一从 api-shared 取共享能力。
- */
+/* IceDay 后端路由 · comics-actions.js：作品与收藏夹动作（移动/推荐/详情/删除/回收站/书签/清空进度等）。 */
 'use strict';
 
 const { bookmarksPayload, bundleCoverSources, publicComic } = require('../services/read-models');
@@ -14,6 +11,7 @@ const { listRecycle, purgeIds, recycleIds, restoreIds } = require('../recycle');
 const { recommend } = require('../recommend');
 const store = require('../store');
 const { canRead } = require('../recycle-path');
+const { pageGroupsFor } = require('../page-groups');
 
 module.exports = async function handleComicsActions(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
@@ -73,6 +71,8 @@ module.exports = async function handleComicsActions(req, res, u, body, rawBgUplo
     const c = store.comic(decodeURIComponent(detail[1]));
     if (!c) return sendJson(res, 404, { error: '作品不存在' });
     const out = publicComic(c, true);
+    const pg = pageGroupsFor(c);
+    if (pg) { out.pageGroups = pg.groups; out.logicalPageCount = pg.logicalCount; }
     // 合集封面是成员封面堆叠：把成员原图也回传，避免放大后每片都糊。
     // 与 publicComic 的 bundleCovers 同序（固定封面在最前，其余成员跳过来源分册补足）；
     // 成员原图直接取 publicComic(m).coverFullUrl：会先纠正被外部删掉/替换的成员封面，并带上封面指纹避免缓存旧图。

@@ -70,7 +70,7 @@ function deleteCollectionFlow(id) {
   if (c.builtin) return toast('默认收藏夹不能删除');
   return askConfirm('删除收藏夹', `<div style="font-size:13px;color:#666;line-height:1.9">删除收藏夹「${esc(c.name || '')}」后，其中的 ${c.count || 0} 部作品会移回默认收藏夹，作品与书评都会保留。</div>`, '删除收藏夹').then(async yes => {
     if (!yes) return;
-    try { const r = await api('/api/collections?id=' + encodeURIComponent(id), { method: 'DELETE' }); state.boot.collections = r.collections; await bootstrap(); if (state.view === 'collection' && state.collectionId === id) return go('favorites'); await render(); toast('收藏夹已删除'); }
+    try { const r = await api('/api/collections?id=' + encodeURIComponent(id), { method: 'DELETE' }); state.boot.collections = r.collections; await bootstrap(); if (state.view === 'collection' && state.collectionId === id) return go('favorites', {}, true); await render(); toast('收藏夹已删除'); }
     catch (e) { toast(e.message); }
   });
 }

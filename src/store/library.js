@@ -331,7 +331,7 @@ class StoreLibraryMixin {
       // 有 recycledPath 的是真回收站条目，不算失联（回收站数量由 listRecycle 单独提供）。
       if (c.lost) { if (!c.recycledPath) lost++; continue; }
       if (c.inBundleId) continue; // 合集成员已整合成一部，不重复计入作品/页数/收藏
-      if (c.inFailed) continue;   // 抓取失败件只挂在失败栏，不算书库里的可见作品
+      if (c.inFailed || c.inDuplicates) continue; // 失败件只在失败栏、重复件只在检视库，都不算书库可见作品
       comics++;
       pages += c.pageCount || 0;
       if (c.favorite) favorites++;

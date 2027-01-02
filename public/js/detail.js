@@ -1,7 +1,4 @@
-/* IceDay 前端 · detail.js
- * 作品详情页：书评展示与编辑、详情刷新、清空阅读进度。
- * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
- */
+/* IceDay 前端 · detail.js：作品详情页（书评、详情刷新、进度、清空进度）。 */
 'use strict';
 
 /* ---------------- detail ---------------- */
@@ -118,9 +115,10 @@ function viewDetail() {
   // 成员详情：显示所属合集，方便一键返回 / 看其他部。
   const inBundle = c.bundleInfo ? `<div class="bundle-member-bar">本作是合集「${esc(c.bundleInfo.title)}」的第 ${c.bundleInfo.order} / ${c.bundleInfo.total} 部
     <button class="btn small" data-bundlegoto="${esc(c.bundleInfo.id)}">打开合集</button></div>` : '';
-  // 阅读进度：普通作品记 0-based 页索引；合集由后端从各分册进度派生 bundleProgress（第几部 + 该部页数）。
-  const prog = Math.max(0, Number(c.progress) || 0);
-  const progTotal = Number(c.pageCount) || 0;
+  // 阅读进度：普通作品记 0-based 物理页索引，切片作品显示时映射为逻辑页；合集由后端派生 bundleProgress。
+  const progRaw = Math.max(0, Number(c.progress) || 0);
+  const prog = window.IceDaySlices.physicalToLogical(c, progRaw);
+  const progTotal = Number(c.logicalPageCount || c.pageCount) || 0;
   const bp = isBundle ? (c.bundleProgress || null) : null;
   const hasProgress = isBundle ? !!bp : (c.canRead && prog > 0 && progTotal > 0);
   const progPct = isBundle
@@ -158,7 +156,7 @@ function viewDetail() {
   // 高亮当前进度所在话并直接停在该页；顶部可输入话数前往。
   const chapters = Array.isArray(c.chapters) ? c.chapters : [];
   const curChapter = !isBundle && hasProgress && chapters.length > 1
-    ? chapters.findIndex(ch => prog >= ch.start && prog < ch.start + ch.count) : -1;
+    ? chapters.findIndex(ch => progRaw >= ch.start && progRaw < ch.start + ch.count) : -1;
   const chapterDigits = String(chapters.length).length;
   const chapterPages = Math.max(1, Math.ceil(chapters.length / CHAPTER_PAGE_SIZE));
   const startPage = curChapter >= 0 ? Math.floor(curChapter / CHAPTER_PAGE_SIZE) : 0;
@@ -202,7 +200,7 @@ function viewDetail() {
       })()
       : (c.coverUrl ? `<img src="${c.coverFullUrl || c.coverUrl}" alt="">` : '<div class="detail-nocover">无封面</div>')}
       ${resizeHandle}
-      <div class="cover-foot">${c.isBundle ? `${bundleItems.length} 部作品` : `${c.chapters?.length || 1} 个章节`} · 共 ${c.pageCount} 页
+      <div class="cover-foot">${c.isBundle ? `${bundleItems.length} 部作品` : `${c.chapters?.length || 1} 个章节`} · 共 ${c.logicalPageCount || c.pageCount} 页
       <div class="cover-tools"><button type="button" class="cover-tool" data-coverrotate="${c.id}" data-coverdir="left" title="逆时针旋转封面 90°（当前 ${cov.rot}°）">↺ 左转</button><button type="button" class="cover-tool" data-coverrotate="${c.id}" data-coverdir="right" title="顺时针旋转封面 90°（当前 ${cov.rot}°）">↻ 右转</button><button type="button" class="cover-tool ${cov.mirror ? 'on' : ''}" data-covermirror="${c.id}" title="左右镜像封面（当前${cov.mirror ? '已' : '未'}镜像）">⇋ 镜像</button><span class="cover-state">${cov.rot}°${cov.mirror ? ' · 已镜像' : ''}</span></div>
       </div>
     </div>

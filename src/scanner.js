@@ -66,7 +66,7 @@ function isIssueInfo(s) {
 function hasResidualBrackets(text) {
   const s = String(text || '');
   if (/[\[\]【】{}〔〕]/.test(s)) return true;
-  const rest = s.replace(/[（(]([^()（）]*)[)）]/g, (m, inner) => (isIssueInfo(inner) ? '' : m));
+  const rest = s.replace(/[（(]([^()（）]*)[)）]/g, (m, inner, off) => (isIssueInfo(inner) || (off > 0 && !/\s/.test(s[off - 1]) && !isNoiseSegment(inner)) ? '' : m));
   return /[\[\]【】()（）{}〔〕]/.test(rest);
 }
 
@@ -285,9 +285,9 @@ function stripLeadingIndexNumber(t) {
   return s;
 }
 
-/** 括号外文本：去编号、按空白词过滤噪音（R18 / C79 / 中国翻訳 / 汉化…）。 */
+/** 括号外文本：去编号、按空白词过滤噪音；保留圆括号（标题内紧贴正文的 (暫)/(Mcup) 已并入，是标题本身）。 */
 function cleanPlainPart(text, code) {
-  let t = String(text || '').replace(/[\[\]【】()（）{}〔〕]/g, ' ').replace(/\s+/g, ' ').trim();
+  let t = String(text || '').replace(/[\[\]【】{}〔〕]/g, ' ').replace(/\s+/g, ' ').trim();
   if (code) t = t.replace(new RegExp(escapeRe(code), 'gi'), ' ');
   const toks = t.split(' ').filter(tok => {
     const k = tok.replace(TITLE_TRIM_RE, '');
@@ -370,12 +370,17 @@ function pickTitlesFromName(raw, code, opts = {}) {
   for (let idx = 0; idx < segs.length; idx++) {
     const seg = segs[idx];
     if (seg.type === 'text') {
-      const t = cleanPlainPart(seg.text, c);
-      // 括号外的整段文本若正好等于作者名（如「NovemberRain 【警告】作品名」），它是作者不是作品名。
-      if (t && aKeys.length && aKeys.includes(simNameKey(t))) {
-        authorMatched = true;
-        continue;
+      // 标题内紧贴正文的圆括号（偶像部!(暫) 無修正改版 / 爆乳（Mcup）ギャル…）属于标题本身：连括号与紧随正文并入同一候选，不拆成两个候选取最长。
+      let rawText = seg.text, next = idx + 1;
+      while (segs[next] && segs[next].type === 'block' && /^[（(]/.test(segs[next].raw || '') && !isNoiseSegment(segs[next].text)
+        && !/\s$/.test(rawText) && !isNoiseSegment(rawText.trim(), false) && !(c && String(segs[next].text).includes(c)) && !(aKeys.length && textMatchesAuthor(segs[next].text, aKeys))) {
+        rawText += segs[next].raw; next++;
+        if (segs[next] && segs[next].type === 'text' && (!(KANA_RE.test(rawText) && !KANA_RE.test(segs[next].text)) || segs[next].text.trim().length <= 2)) { rawText += segs[next].text; next++; } else break;
       }
+      if (next > idx + 1) idx = next - 1;
+      const t = cleanPlainPart(rawText, c);
+      // 括号外的整段文本若正好等于作者名（如「NovemberRain 【警告】作品名」），它是作者不是作品名。
+      if (t && aKeys.length && aKeys.includes(simNameKey(t))) { authorMatched = true; continue; }
       // 整段只剩数字（如括号后紧贴的「9519」编号）不算标题；标题里的「2」「2015」是词元，不受影响。
       if (t && t.length >= 2 && !/^\d+$/.test(t) && !isNoiseSegment(t, false)) plain.push({ text: t, idx });
       continue;
@@ -387,10 +392,7 @@ function pickTitlesFromName(raw, code, opts = {}) {
     // 外层命中用「括号前文本」比对，避免「鬱村(鬱)」这种外简内异写法（郁村 vs 鬱村）漏判。
     const outerText = content.split(/[（(]/)[0].trim();
     if (aKeys.length && (textMatchesAuthor(content, aKeys) || (outerText.length >= 2 && textMatchesAuthor(outerText, aKeys))
-      || inners.some(x => textMatchesAuthor(x, aKeys)))) {
-      authorMatched = true;
-      continue;
-    }
+      || inners.some(x => textMatchesAuthor(x, aKeys)))) { authorMatched = true; continue; }
     if (inners.length) {
       // 「作品名(刊物期号)」结构：如「[ヨゴレタカノジョ(COMIC X-EROS #37)]」，
       // 刊物期号属于作品名的一部分，整段（连同期号括号）作为标题候选，不是「社团 (作者)」作者段。
@@ -420,8 +422,7 @@ function pickTitlesFromName(raw, code, opts = {}) {
     // 宁可放弃命名（保留原目录名/原标题），也不要猜错。
     if (opts && opts.strict) {
       const uniqTitles = [...new Set(blockTitles)];
-      if (uniqTitles.length !== 1) return { title: '', altTitle: '' };
-      if (!authorMatched) return { title: '', altTitle: '' };
+      if (uniqTitles.length !== 1 || !authorMatched) return { title: '', altTitle: '' };
       return { title: uniqTitles[0], altTitle: '' };
     }
     return { title: pickLongest(blockTitles), altTitle: '' };

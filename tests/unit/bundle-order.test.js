@@ -5,8 +5,8 @@
  *  - 合集在书库的位置锚定（addedAt 取锚点作品）与默认行为不变；
  *  - 合集详情 bundleItems 顺序与保存一致；
  *  - 编辑合集调换顺序生效；
- *  - 长按拖动合并统一「被拖动的那块叠在上面、排在前面」：普通→普通 [被拖, 目标] 且位置仍锚定书库最靠前那部；
- *    普通→合集 [被拖, ...目标成员]；合集→普通 [...被拖成员, 目标]；合集→合集 [...被拖成员, ...目标成员]。
+ *  - 长按拖动合并统一「被拖动的那块叠在上面、排在前面」：普通→普通 [被拖, 目标]、合集名取被拖动作品，书库位置落在目标（被叠上去）作品处；
+ *    普通→合集 [被拖, ...目标成员]（目标位置不变）；合集→普通 [...被拖成员, 目标]（位置落在目标作品处）；合集→合集 [...被拖成员, ...目标成员]（目标位置不变）。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -59,13 +59,15 @@ test('BO-03 编辑合集调换顺序后保存生效', async () => {
   assert.deepEqual(detail.json.bundleItems.map(m => m.id), reordered);
 });
 
-test('BO-04 拖动合并「普通→普通」：被拖动作品排在首位，合集位置仍锚定较新加入那部', async () => {
-  // 夹具 addedAt：A < C；拖动 A 放到 C 上松手 → 成员顺序 [A, C]；合集位置仍锚定 C
+test('BO-04 拖动合并「普通→普通」：被拖动作品排在首位且合集名取被拖动作品，合集位置落在目标作品处', async () => {
+  // 夹具 addedAt：A < C；拖动 A 放到 C 上松手 → 成员顺序 [A, C]，合集名取 A（被拖动），位置取目标 C 的 addedAt
   const r = await sb2.api('POST', '/api/bundles/merge', { sourceId: 't-normal-a', targetId: 't-normal-c' });
   assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.bundle.title, '正常作品A', '接口返回的新合集名应取被拖动的作品 A');
   const b = diskBundle(sb2, r.json.bundle.id);
   assert.ok(b && b.isBundle);
   assert.deepEqual(b.bundleIds, ['t-normal-a', 't-normal-c']);
+  assert.equal(b.title, '正常作品A', '新合集名取被拖动的作品 A，不是目标 C');
   assert.equal(b.addedAt, sb2.fixtures.C.addedAt);
   mergedId = b.id;
 });
@@ -87,6 +89,7 @@ test('BO-06 拖动合并「合集→普通」：被拖合集成员排在目标�
   assert.ok(b && b.isBundle);
   assert.equal(b.title, '三成员合集', '新合集标题沿用被拖合集原名');
   assert.deepEqual(b.bundleIds, ['tb1-m1', 'tb1-m2', 'tb1-m3', 't-failed']);
+  assert.equal(b.addedAt, sb2.fixtures.FAIL.addedAt, '新合集位置落在目标作品 t-failed 处，不跳到最前');
   assert.equal(diskBundle(sb2, 't-bundle-1'), undefined, '源合集壳已解散');
 });
 
@@ -99,4 +102,38 @@ test('BO-07 拖动合并「合集→合集」：被拖合集成员整体排在�
   assert.deepEqual(b.bundleIds,
     ['t-normal-a', 't-normal-c', 't-fav-f', 'tsel-m1', 'tsel-m2', 'tsel-m3']);
   assert.equal(diskBundle(sb2, mergedId), undefined, '被拖合集壳已解散');
+});
+
+test('BO-08 复现：较新作品拖到较旧作品上 → 合集落在目标位置；再把合集拖到另一目标 → 仍落在新目标位置', async () => {
+  // 夹具 addedAt：A（最旧）< C < F（较新）。用户步骤：a b c d 中把较靠前的 F 拖到较靠后的 A，再把结果拖到 C。
+  const s = createSandbox();
+  await s.start();
+  try {
+    const r1 = await s.api('POST', '/api/bundles/merge', { sourceId: 't-fav-f', targetId: 't-normal-a' });
+    assert.equal(r1.status, 200, JSON.stringify(r1.json));
+    const x = diskBundle(s, r1.json.bundle.id);
+    assert.ok(x && x.isBundle);
+    assert.equal(x.title, '收藏作品F', '合集名仍取被拖动作品');
+    assert.deepEqual(x.bundleIds, ['t-fav-f', 't-normal-a']);
+    assert.equal(x.addedAt, s.fixtures.A.addedAt, '普通→普通：位置取目标 A，而非较新的源 F');
+    const l1 = (await s.api('GET', '/api/comics')).json.items.map(c => c.id);
+    assert.equal(l1[l1.length - 1], x.id, '合集落在目标 A 原位（可见列表最末），不留在源 F 的位置');
+    assert.notEqual(l1[0], x.id, '合集不应跑到书库最前');
+
+    const r2 = await s.api('POST', '/api/bundles/merge', { sourceId: x.id, targetId: 't-normal-c' });
+    assert.equal(r2.status, 200, JSON.stringify(r2.json));
+    const y = diskBundle(s, r2.json.bundle.id);
+    assert.ok(y && y.isBundle);
+    assert.equal(y.title, '收藏作品F', '合集→普通：标题沿用被拖合集原名');
+    assert.deepEqual(y.bundleIds, ['t-fav-f', 't-normal-a', 't-normal-c']);
+    assert.equal(y.addedAt, s.fixtures.C.addedAt, '合集→普通：位置取目标 C，不再 nowISO 跳到最前');
+    assert.equal(diskBundle(s, x.id), undefined, '旧合集壳已解散');
+    const l2 = (await s.api('GET', '/api/comics')).json.items.map(c => c.id);
+    assert.equal(l2[l2.length - 1], y.id, '新合集落在目标 C 原位（A/C/F 全部隐藏后仅剩它最旧）');
+    assert.notEqual(l2[0], y.id, '新合集不得跳到书库最前');
+    assert.ok(!l2.includes('t-normal-c') && !l2.includes('t-normal-a') && !l2.includes('t-fav-f'), '成员不单独显示');
+  } finally {
+    try { await s.stop(); } catch (_) {}
+    s.cleanup();
+  }
 });

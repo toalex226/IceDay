@@ -36,8 +36,8 @@ module.exports = async function handleExports(req, res, u, body, rawBgUpload) {
   /** 打开 exports/ 目录；带 name 时在文件夹中选中该文件（仅桌面客户端可用）。 */
   if (p === '/api/exports/open' && method === 'POST') {
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
       fs.mkdirSync(wp.EXPORTS_DIR, { recursive: true });
       const name = String(body.name || '').trim();
       if (name) {

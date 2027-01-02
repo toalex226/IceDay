@@ -1,9 +1,26 @@
 # 更新日志
 
-IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.51**；v0.31 及以后各版发布于 2026-12-08 至 2027-01-01。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
+IceDay 的全部版本改动记录，按版本倒序排列。当前版本 **v0.52**；v0.31 及以后各版发布于 2026-12-08 至 2027-01-02。项目自 v0.31 起由 ChasteStorage 更名为 **IceDay**，GitHub 仓库同步改名，旧地址自动重定向，历史 tag / Release 全部保留。
 本地 git tag 与 GitHub 上的 tag / Release 一一对应，详细功能说明见 [README.md](README.md)。
 
-## v0.51 — 动态根目录定位 · 抓取插件总门禁 · 详情/个人中心/顶栏排版修复 · 标题噪声防误杀
+## v0.52 — 阅读器切片逻辑页合并 · 抓取标签完整性 · 返回栈失踪回退 · 拖动合并位置与自动抓取统一
+
+> 收拢 v0.51 之后的修复与增强（2027-01-02）：竖向切片作品在阅读器拼回整页显示，修复抓取过早判就绪与单次超时误熔断导致的标签缺失，浏览栈上一页失踪时回退到更早有效页，拖动合并合集落在目标卡片位置，详情/批量/自动抓取统一 batch 语义，并补全标题括号降噪、Ehentai 与禁漫协同等。
+
+- **阅读器显示层逻辑页合并（竖向切片作品）**：
+  - 新增 `src/page-groups.js` 只读识别：相邻同宽页满足「高块（高 ≥2200、高宽比 0.85~1.7）+ 余条（≤高块 45%，拼回高宽比 0.85~1.9）」配对，≥3 对且被切页 ≥60% 才认定整部切片，支持多宽度批次；按目录签名 + 页数 + 首尾页 size/mtime 内存缓存，不落盘、不改 `library.json`、不重编码图片。
+  - 详情接口附 `pageGroups` 与 `logicalPageCount`，书签接口附 `logicalPage` 与 `logicalPageCount`；页数、进度、书签、章节高亮按逻辑页展示，写入仍以组内首片物理页存储并幂等映射。
+  - 新增 `public/js/reader-slices.js`（`window.IceDaySlices`）：单页/双页把同组切片无缝竖向叠放在 `.rp-slice` 中整体参与缩放与适应宽度；向下阅读每逻辑页一个 `.rgroup`、组内 0 间距跨组 12px；`reader.js` 进度写首片、`reader-bookmarks.js` 按逻辑页过滤且已有书签按 id 只改原因、`reader-ctx.js` 定位与设封面传首片、`reader-crop.js` 跳过切片防裁掉接缝、`reader-ui.js` 打开/竖排/单双页接入新模块；`reader.css` 新增 `.rp-slice`/`.rpage.sliced` 规则，`index.html` 与 `modules.json` 注册。实测真实书库样本识别 10~108 逻辑页、普通作品返回 null，单部首次识别 18~192ms。
+- **抓取标签完整性与熔断修正**：
+  - 两个扩展 `extension*/bridge.js`（manifest 升 1.0.3）新增标签区块要求 `TAG_MARK_RE`，标签未出现时须页面 complete 且稳定 1.2s 标记 settled 才放行，直连缺标签返回 null 交后台标签重取；`src/metadata/online.js` 新增 `hasRealTags` 与 `supplement`，缺作者或无有效标签时补取扩展详情并合并；`src/metadata/http.js` 单次超时不熔断、连续 3 次超时才熔断，403/429 先走兜底取页、成功清零失败才熔断。
+- **抓取调用统一 batch 语义**：`enrich`（刷新/添加/导入）与 `importArchive`（压缩包导入）补 `batch:true`；详情页 `JMComic-Tag-Skill/backend.js`、重复检视 `plugins/duplicate-review/backend.js` 与批量站点探针 `batch.js` 同步改为 `batch:true`（去掉死选项 `retry:true`）；批量抓取通道新增 `scope:'ids'` 按指定 id 精确重抓，失败不写入失败库。
+- **Ehentai 与禁漫双启用协同**：`plugins/Ehentai-Tag/backend.js` 新增 `codeMatchAllowed`，同时启用 JM 与 Ehentai 时取消「自带禁漫号 / 上级目录带禁漫号」结构跳过并清除旧 `ehSkipped` 标记，仅启用 Ehentai 时保持原跳过。
+- **标题内嵌圆括号降噪**：`src/scanner.js` 的 `pickTitlesFromName` 正文并入紧贴正文（前无空白）、非噪音、非作者、非纯数字的圆括号块，`hasResidualBrackets` 同步把这类括号视为标题本身，严格模式与打包解析口径统一（如 `偶像部!(暫) 無修正改版` 不再被截成 `無修正改版`）。
+- **拖动合并合集修复**：`bundles-service.js#mergeByDrop` 普通→普通新合集标题与副标题取被拖作品；普通→普通与合集→普通新建合集的位置锚定目标作品的 `addedAt`，不再留在源作品位置或跳到书库最前。
+- **浏览栈失踪回退**：`public/js/routing.js` 新增 `backAlive`/`pruneDeadBack`，`goBack` 逐级跳过已消失的作品/合集/收藏夹/书库并回首页兜底；自动解散合集、删除收藏夹/作品四处跳转不再压入死页；bootstrap 剪枝失效返回记录。
+- **长按拖动阈值统一**：`public/js/drag.js` 抽出 `LONG_PRESS_MS = 30`，7 处长按（书库/历史/失败/检视/书签卡片 + 标签排序与拖出 + 收藏夹与书库导航排序）统一为 30ms，文案去掉「0.1 秒」。
+- **重复件统计与非桌面错误修复**：`Store.stats()` 排除 `inDuplicates`，左栏徽标与页数/收藏不再多计重复检视库条目；7 个路由 10 处打开目录/定位改为 `process.versions.electron ? require('electron') : null` 并统一守卫，浏览器直连模式不再把 `Cannot find module 'electron'` 报给前端；`/api/history` 改用 `visibleComics()` 取池。
+- **自动化测试**：新增 `auto-fetch-unify`、`stats-duplicates-desktop-guard`、`title-denoise-inline-paren`、`batch-ids-scope`、`long-press-unify`、`ehentai-code-skip-coop`、`fetch-tag-completeness`、`backstack-missing-fallback`、`page-groups`、`reader-slices` 共 10 个单测文件并补充 `bundle-order` BO-08 等，全量测试 **196 / 196 通过**。
 
 > 稳定性与实测问题修复（2027-01-01）：全仓库消除硬编码目录层级、明确未启用抓取插件时不归类失败库与不轮询 404，并修复多处实测界面与扫描解析问题。
 

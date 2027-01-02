@@ -1,6 +1,4 @@
-/* IceDay 后端 · services/read-models.js
- * 读模型投影：bootstrap / 首页 / 列表 / 搜索 / 详情 / 合集封面来源 / 书签 / 导航计数。
- */
+/* IceDay 后端 · services/read-models.js：读模型投影（bootstrap/列表/搜索/详情/合集封面/书签/导航计数）。 */
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -19,11 +17,9 @@ const { visibleComics, bundleMembers, bundleReadingProgress, inAnyBundle } = req
 const { libraryDirsOf, pathInRoot } = require('../bundle-library');
 const { fileUrl } = require('./file-url');
 const { readableDirOf, inRecycle, localPathOf, effectiveCoverOf } = require('../recycle-path');
+const { pageGroupsOfDir, logicalIndexOf } = require('../page-groups');
 
-/**
- * bootstrap 派生数据缓存：facets / 书库计数 / 收藏夹计数 / 书签快照只在数据版本变化时重算。
- * 磁盘实时项（书库是否存在、回收站数量、缺失书库数）每次请求重新读取，保证刷新后立刻反映。
- */
+/* bootstrap 派生缓存：facets/书库计数/收藏夹计数/书签快照只在数据版本变化时重算；磁盘实时项每次重读。 */
 let bootCache = { rev: -1, payload: null };
 
 function bootstrapPayload() {
@@ -406,6 +402,8 @@ function bookmarksPayload(withPageImage = false) {
     if (withPageImage && c && dir) {
       let pages = pageCache.get(c.id);
       if (pages === undefined) { pages = collectPages(dir).pages || []; pageCache.set(c.id, pages); }
+      const pg = pageGroupsOfDir(dir, pages);
+      if (pg) { out.logicalPage = logicalIndexOf(pg, b.page); out.logicalPageCount = pg.logicalCount; if (out.comic) out.comic.logicalPageCount = pg.logicalCount; }
       const abs = pages[b.page];
       if (abs && isImage(abs) && isAllowed(abs) && fs.existsSync(abs)) out.pageUrl = fileUrl(abs);
     }

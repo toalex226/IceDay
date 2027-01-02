@@ -79,8 +79,8 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
     const root = normalizePath(body.path);
     if (!folderEntry(root)) return sendJson(res, 404, { error: '书库不存在' });
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
       await el.shell.showItemInFolder(root);
       return sendJson(res, 200, { ok: true, path: root });
     } catch (e) { return sendJson(res, 400, { error: '打开文件夹失败：' + (e.message || '') }); }
@@ -96,8 +96,8 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
     if (isReservedAppPath(target)) return sendJson(res, 400, { error: '不能打开软件程序目录' });
     if (!fs.existsSync(target)) return sendJson(res, 404, { error: '本地文件夹不存在' });
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
       await el.shell.showItemInFolder(target);
       return sendJson(res, 200, { ok: true, path: target });
     } catch (e) { return sendJson(res, 400, { error: '打开文件夹失败：' + (e.message || '') }); }
@@ -119,8 +119,8 @@ module.exports = async function handleLibraryNav(req, res, u, body, rawBgUpload)
     if (!isUnder(target, dir)) return sendJson(res, 400, { error: '该页不在作品目录内' });
     if (!fs.existsSync(target)) return sendJson(res, 404, { error: '本地图片文件不存在' });
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件位置' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件位置' });
       await el.shell.showItemInFolder(target);
       return sendJson(res, 200, { ok: true, path: target });
     } catch (e) { return sendJson(res, 400, { error: '打开该页本地路径失败：' + (e.message || '') }); }

@@ -150,7 +150,7 @@ function clearAutoCrop(img) {
 }
 /** 对单张阅读器图片应用 / 撤销裁剪；由图片 load 与设置变更共同驱动。 */
 function applyAutoCrop(img) {
-  if (!img || img.tagName !== 'IMG' || !img.closest('#reader')) return;
+  if (!img || img.tagName !== 'IMG' || !img.closest('#reader') || img.closest('.rp-slice,.rpage.sliced')) return clearAutoCrop(img);
   if (!cropConf().on || !reader || !img.naturalWidth) return clearAutoCrop(img);
   const url = img.currentSrc || img.src;
   if (!cropBoxCache.has(url)) {

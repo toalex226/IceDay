@@ -82,8 +82,8 @@ module.exports = async function handleUpdate(req, res, u, body) {
     const fp = updateJob && updateJob.result && updateJob.result.ok ? updateJob.result.filePath : '';
     if (!fp) return sendJson(res, 400, { error: '还没有已下载并通过校验的安装包' });
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件夹' });
       if (el.shell.showItemInFolder) el.shell.showItemInFolder(fp);
       else await el.shell.openPath(path.dirname(fp));
       return sendJson(res, 200, { ok: true });

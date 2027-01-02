@@ -261,7 +261,7 @@ async function saveBundle() {
     closeModal(); state.bundleDraft = null;
     await bootstrap();
     toast(r.message || '已解散合集，作品已回到书库');
-    if (state.view === 'detail' && state.comicId === d.editId) go('library');
+    if (state.view === 'detail' && state.comicId === d.editId) go('library', {}, true);
     return;
   }
   if (d.ids.length < 2) return toast('至少需要 2 部作品才能制作合集');
@@ -293,7 +293,7 @@ async function dissolveCurrentBundle() {
     const r = await api('/api/bundles/dissolve', { method: 'POST', body: { id: c.id } });
     await bootstrap();
     toast(r.message);
-    go('library');
+    go('library', {}, true);
   } catch (e) { toast(e.message); }
 }
 async function bundleFromSelection() {

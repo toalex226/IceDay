@@ -25,12 +25,9 @@ function buildReaderStage() {
   // 向下阅读固定按阅读区宽度铺开长卷（适应宽度），无需再切换「适应宽度 / 适应屏幕」
   const fitBtn = $('#rFit'); if (fitBtn) fitBtn.hidden = vert;
   if (vert) {
-    const urls = reader.comic.pageUrls, groups = [];
-    // 向下固定单页（连续长卷）：一页一个 .rgroup，高度随图片原比例展开
-    for (let g = 0; g < urls.length; g++) {
-      groups.push(`<div class="rgroup" data-group="${g}"><div class="rpage"><img src="${esc(urls[g])}" alt="" data-page="${g}" loading="${Math.abs(g - scr.group) <= 1 ? 'eager' : 'lazy'}" decoding="async"></div></div>`);
-    }
-    st.innerHTML = `<div class="rzoom-layer" id="rZoomLayer"><div class="reader-scroll" id="rScroll"><div class="reader-pages col scroll one" id="rPages">${groups.join('')}</div></div></div>`;
+    // 向下固定单页（连续长卷）：一页一个 .rgroup，切片页同组叠放（组内 0 间距、跨组仍 12px）
+    const groups = window.IceDaySlices.scrollGroupsHtml(reader.comic, scr.group);
+    st.innerHTML = `<div class="rzoom-layer" id="rZoomLayer"><div class="reader-scroll" id="rScroll"><div class="reader-pages col scroll one" id="rPages">${groups}</div></div></div>`;
     const sc = scrollEl();
     sc.onscroll = () => { if (!scr.driving && !hold.raf) cancelScrollAnim(); syncVisibleGroup(); };
     sc.onpointerdown = () => { if (scr.raf) cancelScrollAnim(); }; // 用户拖动滚动条/点击时由用户接管滚动，停掉自动过渡
@@ -118,8 +115,8 @@ async function openReader(id, page = null, opts = {}) {
       }
     } catch (_) { /* 合集读不到就按单本阅读 */ }
   }
-  // 阅读器请求带上 read=1：超大页由后端降采样缓存，避免每页下载/解码几十 MB 原图。
-  c.pageUrls = c.pageUrls.map(u => u + (u.includes('?') ? '&' : '?') + 'read=1');
+  // 阅读器请求带上 read=1（超大页降采样缓存）；识别到竖切分片时同时压成逻辑页并保留每页切片组。
+  window.IceDaySlices.apply(c);
   reader = { comic: c, index: 0 };
   readTrackStart(); // 阅读统计：本次阅读会话开始计时
   readTrack.lastPage = -1; // 换部作品时重置翻页基准：切书不算翻页
@@ -172,6 +169,9 @@ async function openReader(id, page = null, opts = {}) {
   if (start < 0) {
     const step = habitStep(), n = c.pageUrls.length;
     start = Math.max(0, Math.floor((n - 1) / step) * step);
+  } else {
+    // 进度/章节起点/书签存的是物理页，映射到所在逻辑页组
+    start = window.IceDaySlices.physicalToLogical(c, start);
   }
   // show() 内部 groupStart 会把越界页数钳到最后一屏，页数变了也不会跳空。
   show(start, false, true);
@@ -251,19 +251,6 @@ function openReaderBgMenu(btn, force = false) {
   return m;
   }, force);
 }
-function flipPageImgs(order, urls) {
-  return order.map(k => {
-    const im = new Image();
-    im.alt = '';
-    im.dataset.page = String(k);
-    im.src = urls[k];
-    return im;
-  });
-}
-function sameFlipImgs(box, order) {
-  const cur = [...box.querySelectorAll('img[data-page]')].map(im => im.dataset.page);
-  return cur.length === order.length && cur.every((v, i) => v === String(order[i]));
-}
 function show(i, fromAuto = false, instant = false) {
   if (!reader) return;
   closeReaderCtxMenu();
@@ -274,30 +261,27 @@ function show(i, fromAuto = false, instant = false) {
     if (!fromAuto) interruptAutoRead();
     return;
   }
-  const urls = reader.comic.pageUrls, h = habit(), step = habitStep();
+  const urls = reader.comic.pageUrls, h = habit(), step = habitStep(), S = window.IceDaySlices;
   // 同步更新 reader.index：一次滚轮手势可能连续 flip 两次，必须基于最新页计算
   reader.index = groupStart(i);
   const pages = step === 1 ? [reader.index] : [reader.index, reader.index + 1].filter(k => k < urls.length);
   // 从右到左时第一页在右边，因此双页的 DOM 顺序反转
   const order = h.direction === 'rtl' && step === 2 ? [...pages].reverse() : pages;
   const box = $('#rPages');
-  const apply = readyImgs => {
+  const commitRow = readyNodes => {
     if (token !== flipDecodeToken || !reader || !box || !box.isConnected || $('#rPages') !== box) return;
     // 目标页与当前显示一致时不重建 DOM，避免首尾页越界重绘闪烁
-    if (!sameFlipImgs(box, order)) box.replaceChildren(...(readyImgs || flipPageImgs(order, urls)));
+    if (!S.sameRowPages(box, order)) box.replaceChildren(...(readyNodes || S.buildRowNodes(reader.comic, order).nodes));
     $('#rStage').scrollTop = 0;
-    for (let k = reader.index + step; k < Math.min(urls.length, reader.index + step * 2); k++) { const x = new Image(); x.src = urls[k]; }
-    for (let k = Math.max(0, reader.index - step); k < reader.index; k++) { const x = new Image(); x.src = urls[k]; }
+    S.preloadNeighbors(reader.comic, reader.index, step);
   };
   if (instant) {
     // 进度条拖动 / 全屏重定位要求即时响应，不等待解码
-    if (box) box.innerHTML = order.map(k => `<img src="${esc(urls[k])}" alt="" data-page="${k}">`).join('');
-    apply(null);
+    if (box) box.innerHTML = S.rowPagesHtml(reader.comic, order);
+    commitRow(null);
   } else {
-    const imgs = flipPageImgs(order, urls);
-    Promise.all(imgs.map(im => im.decode
-      ? im.decode().catch(() => {}) // 404/损坏时回退到直接显示，不卡在旧页
-      : new Promise(res => { im.onload = res; im.onerror = res; }))).then(() => apply(imgs));
+    const built = S.buildRowNodes(reader.comic, order);
+    built.ready.then(() => commitRow(built.nodes));
   }
   updatePageInfo(reader.index); flushProgress();
   if (!fromAuto) interruptAutoRead();

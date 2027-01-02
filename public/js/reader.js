@@ -360,7 +360,7 @@ function maybeProgress(page, force = false) {
   if (lastProgressPage === page) return Promise.resolve();
   lastProgressPage = page;
   // 返回 Promise：阅读退出后要等这一页落盘，再刷新详情，避免读到旧进度。
-  return api('/api/comics/' + reader.comic.id + '/progress', { method: 'POST', body: { page } }).catch(() => {});
+  return api('/api/comics/' + reader.comic.id + '/progress', { method: 'POST', body: { page: window.IceDaySlices.anchorOf(reader.comic, page) } }).catch(() => {});
 }
 /* ---- 阅读进度条：拖动 / 点击翻页，拖动时实时换页但不逐页落盘 ---- */
 const seekDrag = { on: false, group: -1 };

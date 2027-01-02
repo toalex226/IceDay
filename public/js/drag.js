@@ -3,7 +3,7 @@
  * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
  */
 'use strict';
-
+const LONG_PRESS_MS = 30; // 所有长按拖动进入阈值统一取书库卡片的 30ms
 /* ---------------- 长按卡片拖到侧栏收藏夹 ---------------- */
 let cardDrag = null;
 function startCardDrag(d) {
@@ -72,28 +72,28 @@ let tagPinDrag = null; // 详情页标签长按拖到左栏「我的标签」
 let tagSortDrag = null; // 左栏「我的标签」内部长按拖动排序
 document.addEventListener('mousedown', e => {
   if (e.button !== 0 || state.selectMode) return;
-  // 左栏「我的标签」芯片：长按 0.1 秒拖动排序（避开 × 删除按钮）。
+  // 左栏「我的标签」芯片：长按拖动排序（避开 × 删除按钮）。
   const tagChip = e.target.closest('#tagList .tag-chip[data-tagkey]');
   if (tagChip && !e.target.closest('.x')) {
     const d = { key: tagChip.dataset.tagkey, x: e.clientX, y: e.clientY, active: false, over: '', after: false, moved: false };
-    d.timer = setTimeout(() => startTagSortDrag(d), 100);
+    d.timer = setTimeout(() => startTagSortDrag(d), LONG_PRESS_MS);
     tagSortDrag = d;
     return;
   }
-  // 详情页标签：长按 0.1 秒后可拖到左栏做快捷入口（避开删除 × 与编辑态勾选 chip）。
+  // 详情页标签：长按后可拖到左栏做快捷入口（避开删除 × 与编辑态勾选 chip）。
   const chip = e.target.closest('.chip[data-searchtag]');
   if (chip && !e.target.closest('.chip-del,.chip-edit,.chip.pick')) {
     const d = { tag: chip.dataset.searchtag, field: chip.dataset.kind || 'tags', x: e.clientX, y: e.clientY, active: false, over: false, moved: false };
-    d.timer = setTimeout(() => startTagPinDrag(d), 100);
+    d.timer = setTimeout(() => startTagPinDrag(d), LONG_PRESS_MS);
     tagPinDrag = d;
     return;
   }
-  // 左栏收藏夹条目：长按 0.1 秒拖动排序（避开条目里的删除 ×）。
+  // 左栏收藏夹条目：长按拖动排序（避开条目里的删除 ×）。
   const collEl = e.target.closest('.nav-subs-favorites [data-collection]');
   if (collEl && !e.target.closest('.nav-del')) {
     if (e.target.closest('#overlay,#reader,.recycle-row,.delete-bar')) return;
     const d = { id: collEl.dataset.collection, x: e.clientX, y: e.clientY, active: false, over: '', after: false, moved: false };
-    d.timer = setTimeout(() => startCollDrag(d), 100);
+    d.timer = setTimeout(() => startCollDrag(d), LONG_PRESS_MS);
     collDrag = d;
     return;
   }
@@ -102,7 +102,7 @@ document.addEventListener('mousedown', e => {
   if (nav) {
     if (e.target.closest('#overlay,#reader,.recycle-row,.delete-bar')) return;
     const d = { path: nav.dataset.navfolder, x: e.clientX, y: e.clientY, active: false, over: '', after: false, moved: false };
-    d.timer = setTimeout(() => startNavDrag(d), 100);
+    d.timer = setTimeout(() => startNavDrag(d), LONG_PRESS_MS);
     navDrag = d;
     return;
   }
@@ -116,7 +116,7 @@ document.addEventListener('mousedown', e => {
     const bc = bm?.comic;
     if (!bm || !bc || bc.lost) return;
     const d = { kind: 'bookmark', bmId, bmComic: bc, id: bm.comicId, x: e.clientX, y: e.clientY, active: false, target: '', mergeTarget: '' };
-    d.timer = setTimeout(() => startCardDrag(d), 30);
+    d.timer = setTimeout(() => startCardDrag(d), LONG_PRESS_MS);
     cardDrag = d;
     return;
   }
@@ -128,14 +128,14 @@ document.addEventListener('mousedown', e => {
     const c = knownComic(id);
     if (c?.lost) return;
     const d = { id, x: e.clientX, y: e.clientY, active: false, target: '', mergeTarget: '', noMerge: true };
-    d.timer = setTimeout(() => startCardDrag(d), 30);
+    d.timer = setTimeout(() => startCardDrag(d), LONG_PRESS_MS);
     cardDrag = d;
     return;
   }
   const card = e.target.closest('.card[data-read]');
   if (!card) return;
   const d = { id: card.dataset.read, x: e.clientX, y: e.clientY, active: false, target: '', mergeTarget: '' };
-  d.timer = setTimeout(() => startCardDrag(d), 30);
+  d.timer = setTimeout(() => startCardDrag(d), LONG_PRESS_MS);
   cardDrag = d;
 });
 document.addEventListener('mousemove', e => {
@@ -183,7 +183,7 @@ document.addEventListener('mouseup', () => {
   document.querySelectorAll('.card.merge-target').forEach(x => x.classList.remove('merge-target'));
   const target = d.target;
   const mergeTarget = d.mergeTarget || '';
-  // 0.1 秒很短：若只是按住后原地松手（没真正拖动），仍按普通点击处理，避免吃掉「打开阅读」
+  // 长按阈值很短：若只是按住后原地松手（没真正拖动），仍按普通点击处理，避免吃掉「打开阅读」
   if (!d.moved && !target && !mergeTarget) { suppressClick = false; return; }
   setTimeout(() => { suppressClick = false; }, 90);
   if (target) applyCardDrag(d.id, target, d.kind === 'bookmark' ? d.bmComic : null);
@@ -192,7 +192,7 @@ document.addEventListener('mouseup', () => {
 document.addEventListener('dragstart', e => { if (cardDrag || navDrag || collDrag || tagSortDrag) e.preventDefault(); });
 window.addEventListener('blur', () => { cancelCardDrag(); cancelNavDrag(); cancelCollDrag(); cancelTagSortDrag(); });
 
-/* ---------- 左侧书库导航项：长按 0.1 秒拖动排序 ---------- */
+/* ---------- 左侧书库导航项：长按拖动排序 ---------- */
 function clearNavDropMarks() {
   document.querySelectorAll('[data-navfolder].drop-before,[data-navfolder].drop-after')
     .forEach(el => el.classList.remove('drop-before', 'drop-after'));
@@ -267,7 +267,7 @@ document.addEventListener('mousemove', e => {
   const d = navDrag;
   if (!d) return;
   if (!d.active) {
-    // 0.1 秒内就大幅移动：视为普通点击/划过，取消拖拽
+    // 长按未满就大幅移动：视为普通点击/划过，取消拖拽
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 14) { clearTimeout(d.timer); navDrag = null; }
     return;
   }
@@ -300,7 +300,7 @@ document.addEventListener('mouseup', () => {
   const d = navDrag;
   if (!d) return;
   clearTimeout(d.timer); navDrag = null;
-  if (!d.active) return; // 0.1 秒内松手：按普通点击处理
+  if (!d.active) return; // 长按未满松手：按普通点击处理
   endNavDragVisuals(d);
   // 长按后原地松手（没真正拖动）：仍按普通点击打开书库
   if (!d.moved && !d.over) { suppressClick = false; return; }
@@ -308,7 +308,7 @@ document.addEventListener('mouseup', () => {
   if (d.over) applyNavDrag(d);
 });
 
-/* ---------- 左侧收藏夹条目：长按 0.1 秒拖动排序 ---------- */
+/* ---------- 左侧收藏夹条目：长按拖动排序 ---------- */
 function clearCollDropMarks() {
   document.querySelectorAll('.nav-subs-favorites [data-collection].drop-before,.nav-subs-favorites [data-collection].drop-after')
     .forEach(el => el.classList.remove('drop-before', 'drop-after'));
@@ -518,7 +518,7 @@ document.addEventListener('mouseup', async () => {
 window.addEventListener('blur', cancelTagPinDrag);
 document.addEventListener('dragstart', e => { if (tagPinDrag?.active) e.preventDefault(); });
 
-/* ---------- 左栏「我的标签」：长按 0.1 秒拖动排序 ---------- */
+/* ---------- 左栏「我的标签」：长按拖动排序 ---------- */
 function clearTagSortMarks() {
   document.querySelectorAll('#tagList .tag-chip.drop-before,#tagList .tag-chip.drop-after')
     .forEach(el => el.classList.remove('drop-before', 'drop-after'));

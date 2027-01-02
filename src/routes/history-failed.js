@@ -9,20 +9,20 @@ const { HISTORY_PAGE_SIZE, clampHistoryPages, publicComic } = require('../servic
 const path = require('path');
 const { sendJson } = require('../util');
 const store = require('../store');
+const { visibleComics } = require('../services/bundles-service');
 
 module.exports = async function handleHistoryFailed(req, res, u, body, rawBgUpload) {
   const p = u.pathname;
   const method = req.method.toUpperCase();
-
 
   /* ---------- 阅读历史：最近读过的作品，按最后阅读时间倒序 ---------- */
   if (p === '/api/history' && method === 'GET') {
     // 历史只做内存过滤 + publicComic（不扫目录、不取 pageUrls），最多 3 页（192 本）不影响启动或翻页速度。
     const pages = clampHistoryPages(store.settings.historyPages);
     const limit = pages * HISTORY_PAGE_SIZE;
-    const items = (store.data.comics || [])
-      // 失联作品打不开（文件夹已进回收站），留着只会点进「无法阅读」；合集成员详情会跳合集，也会割裂。
-      .filter(c => c.lastRead && !c.inBundleId && !c.lost)
+    const items = visibleComics()
+      // 失联作品打不开（文件夹已进回收站）；合集成员/失败件/重复件已由 visibleComics() 统一排除。
+      .filter(c => c.lastRead && !c.lost)
       .sort((a, b) => String(b.lastRead).localeCompare(String(a.lastRead)))
       .slice(0, limit)
       .map(c => publicComic(c));
@@ -35,8 +35,8 @@ module.exports = async function handleHistoryFailed(req, res, u, body, rawBgUplo
   if (p === '/api/failed/restore' && method === 'POST') return sendJson(res, 200, restoreFailed(body.ids, { dismiss: true }));
   if (p === '/api/failed/open' && method === 'POST') {
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件' });
       const file = writeFailureList();
       if (el.shell.showItemInFolder) el.shell.showItemInFolder(file);
       else await el.shell.openPath(path.dirname(file));
@@ -45,8 +45,8 @@ module.exports = async function handleHistoryFailed(req, res, u, body, rawBgUplo
   }
   if (p === '/api/failed/open-list' && method === 'POST') {
     try {
-      const el = require('electron');
-      if (!el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell) return sendJson(res, 400, { error: '仅桌面客户端可打开文件' });
       const file = writeFailureList();
       await el.shell.openPath(file);
       return sendJson(res, 200, { ok: true, path: file });

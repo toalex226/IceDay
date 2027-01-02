@@ -206,7 +206,7 @@ async function purgeRecycle(ids) {
     const r = await api('/api/recycle/purge', { method: 'POST', body: all ? {} : { ids } });
     await bootstrap();
     // 在回收站条目的详情页里彻底删除后回到回收站列表，不停留在已被删除的详情。
-    if (state.view === 'detail' && ids && ids.includes(state.comicId)) await go('recycle');
+    if (state.view === 'detail' && ids && ids.includes(state.comicId)) await go('recycle', {}, true);
     else await render();
     toast(`已彻底删除 ${r.removed} 个条目` + (r.failed?.length ? `，${r.failed.length} 个失败` : ''));
   } catch (e) { toast(e.message); }

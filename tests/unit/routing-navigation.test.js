@@ -106,6 +106,9 @@ test('R-02 列表 / 文件夹 / 收藏夹 / 标签页就地搜索 → 详情 →
   ];
   for (const tc of cases) {
     const c = loadRouting();
+    // goBack 会校验目标收藏夹/书库是否仍存在（真实运行时 boot 始终带这两个列表），夹具补齐对应条目。
+    c.state.boot.collections = [{ id: 'col-1', name: '收藏夹' }];
+    c.state.boot.folders = [{ path: 'D:/lib/合集', name: '合集' }];
     Object.assign(c.state, tc.src);
     c.state.page = tc.src.page;
     await c.go('detail', { comicId: 'c-detail' });

@@ -33,6 +33,18 @@
 .reader-stage.fit:not(.down) .reader-pages{height:auto;align-items:flex-start}
 .reader-stage.fit:not(.down) .reader-pages img{width:100%;height:auto;max-height:none}
 .reader-stage.fit:not(.down) .reader-pages.row.two img{width:calc(50% - 4px);height:auto;max-width:calc(50% - 4px);flex:0 0 auto}
+/* 竖切分片合并：同组切片竖向无缝叠放成一个逻辑页（只改显示，不动磁盘文件） */
+.rp-slice{display:flex;flex-direction:column;justify-content:center;height:100%;width:auto;max-width:100%;aspect-ratio:var(--ar,1);flex:0 1 auto;min-width:0;filter:drop-shadow(0 0 12px rgba(0,0,0,.5))}
+.rp-slice img{display:block;width:100%;height:auto;max-width:100%;max-height:none;object-fit:fill;box-shadow:none;flex:none;margin:0}
+.rp-slice img+img{margin-top:-1px}
+.reader-pages.row.two .rp-slice{height:100%;width:auto;max-width:100%;flex:0 1 auto;min-width:0}
+.reader-pages.row.two .rp-slice img{height:auto;width:100%;max-width:100%;max-height:none;flex:none;min-width:0}
+.reader-stage.fit:not(.down) .rp-slice{height:auto;width:100%;max-width:100%;flex:0 0 auto;aspect-ratio:auto}
+.reader-stage.fit:not(.down) .reader-pages.row.two .rp-slice{width:calc(50% - 4px);max-width:calc(50% - 4px);flex:0 0 auto}
+.reader-stage.fit:not(.down) .reader-pages.row.two .rp-slice img{width:100%;max-width:100%;height:auto;flex:none}
+.rgroup .rpage.sliced{display:block;width:100%;min-height:0;height:auto;aspect-ratio:var(--ar,1);box-shadow:0 0 24px rgba(0,0,0,.5)}
+.rgroup .rpage.sliced img{display:block;width:100%;height:auto;max-width:none;max-height:none;box-shadow:none;object-fit:fill;margin:0}
+.rgroup .rpage.sliced img+img{margin-top:-1px}
 .reader-hit{position:absolute;cursor:pointer;z-index:2}
 .reader-hit.left,.reader-hit.right{top:0;bottom:0;width:50%}
 .reader-hit.left{left:0}.reader-hit.right{right:0}

@@ -61,7 +61,7 @@ async function readerCtxAction(act, pageIndex) {
   if (act === 'reveal') {
     const id = reader.comic.id;
     try {
-      const r = await api('/api/comics/reveal-page', { method: 'POST', body: { id, page: pageIndex } });
+      const r = await api('/api/comics/reveal-page', { method: 'POST', body: { id, page: window.IceDaySlices.anchorOf(reader.comic, pageIndex) } });
       const name = r?.path ? String(r.path).split(/[\\/]/).pop() : '';
       toast('已在文件管理器中定位到该页' + (name ? '：' + name : ''));
     } catch (e) { toast(e.message || '打开该页本地路径失败'); }
@@ -76,7 +76,7 @@ async function readerSetCover(pageIndex) {
   const id = reader.comic.id;
   readerCoverBusy = true;
   try {
-    const r = await api('/api/comics/' + encodeURIComponent(id) + '/cover', { method: 'POST', body: { page: pageIndex } });
+    const r = await api('/api/comics/' + encodeURIComponent(id) + '/cover', { method: 'POST', body: { page: window.IceDaySlices.anchorOf(reader.comic, pageIndex) } });
     // 旧后端不认识 page：只会回 rotate/mirror/width 而没有 comic，不能假成功。
     if (!r || !r.comic) throw new Error('需要重启客户端后生效');
     if (r.unchanged) { toast('这一页已经是作品封面'); return; }
@@ -110,7 +110,7 @@ async function readerSetBundleCover(pageIndex) {
   readerBundleCoverBusy = true;
   try {
     const r = await api('/api/comics/' + encodeURIComponent(bundleId) + '/cover',
-      { method: 'POST', body: { page: pageIndex, memberId: c.id } });
+      { method: 'POST', body: { page: window.IceDaySlices.anchorOf(reader.comic, pageIndex), memberId: c.id } });
     if (!r || !r.comic) throw new Error('需要重启客户端后生效');
     if (r.unchanged) { toast('这一页已经是合集封面'); return; }
     readerApplyBundleCoverChange(bundleId, r.comic);

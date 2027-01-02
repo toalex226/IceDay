@@ -56,8 +56,8 @@ module.exports = async function handleIntegrations(req, res, u, body, rawBgUploa
     const dir = path.join(APP_ROOT, kind === 'chrome' ? 'extension' : 'extension-firefox');
     if (!fs.existsSync(dir)) return sendJson(res, 404, { error: '扩展目录不存在：' + dir });
     try {
-      const el = require('electron');
-      if (!el.shell || !el.shell.openPath) return sendJson(res, 200, { ok: false, path: dir, error: '仅桌面客户端可打开文件夹，请手动打开该目录' });
+      const el = process.versions.electron ? require('electron') : null;
+      if (!el || !el.shell || !el.shell.openPath) return sendJson(res, 200, { ok: false, path: dir, error: '仅桌面客户端可打开文件夹，请手动打开该目录' });
       await el.shell.openPath(dir);
       return sendJson(res, 200, { ok: true, path: dir });
     } catch (e) {

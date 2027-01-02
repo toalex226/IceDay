@@ -1,9 +1,14 @@
 {
   "manifest_version": 3,
   "name": "IceDay 抓取桥接",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "JMComic-Tag-Skill 插件补充件（Chrome / Edge 抓取桥接扩展）：把你已登录的正常 Chrome 里的禁漫页面 HTML 交给本机 IceDay，不读取或传输 Cookie 值。",
-  "permissions": ["tabs", "scripting", "cookies", "storage"],
+  "permissions": [
+    "tabs",
+    "scripting",
+    "cookies",
+    "storage"
+  ],
   "host_permissions": [
     "http://127.0.0.1/*",
     "https://18comic.vip/*",
@@ -17,7 +22,11 @@
     "https://jmcomic.cloud/*",
     "https://*.jmcomic.cloud/*"
   ],
-  "background": { "service_worker": "sw.js" },
+  "background": {
+    "service_worker": "sw.js"
+  },
   "options_page": "bridge.html",
-  "action": { "default_title": "打开 IceDay 抓取桥接页" }
+  "action": {
+    "default_title": "打开 IceDay 抓取桥接页"
+  }
 }

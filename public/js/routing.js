@@ -1,13 +1,9 @@
 /* IceDay 前端 · routing.js
- * 应用外壳：bootstrap、hash 路由、返回栈、详情草稿离开确认、左侧导航与标签渲染。
- * 加载顺序见 public/index.html；本项目不使用打包器，脚本按顺序共享全局声明。
+ * 应用外壳（bootstrap/hash 路由/返回栈/详情草稿离开确认/左侧导航与标签渲染）；加载顺序见 public/index.html，脚本按顺序共享全局声明。
  */
 'use strict';
 
-/**
- * 搜索框里显示的文字：当前页有就地搜索词时显示搜索词；标签视图没有搜索词时显示标签本身。
- * 点标签后看起来与手动输入这个词搜索完全一样；实际过滤仍由 tag / tagField 决定。
- */
+/** 搜索框显示文字：有就地搜索词时显示搜索词；标签视图没有搜索词时显示标签本身（点标签与手动搜索外观一致，过滤仍由 tag/tagField 决定）。 */
 function searchBoxText() {
   if (state.q) return state.q;
   return state.view === 'tag' ? (state.tag || '') : '';
@@ -52,8 +48,7 @@ function parseSearchHash(arg) {
 
 /* ---------------- bootstrap / navigation ---------------- */
 async function bootstrap(keepScroll = false) {
-  // 设置页保存后要整页重渲染（列数、选项都要跟着变），但滚动位置得留在原处，
-  // 否则正在调代理或站点地址时会突然被弹回页首。
+  // 设置页保存后要整页重渲染（列数/选项要跟着变），滚动位置得留在原处，否则调代理或站点地址时会被弹回页首。
   const keep = keepScroll ? ($('#content')?.scrollTop || 0) : 0;
   state.boot = await api('/api/bootstrap');
   // 冷启动时后端可能还存着上一次退出时的窗口档位，先按当前真实窗口校正一次。
@@ -69,7 +64,7 @@ async function bootstrap(keepScroll = false) {
   await window.IceDayScreenLock?.init?.();
   window.IceDayBreathBloom?.init?.();
   applyTopAvatar(state.boot.user);
-  applyPerRow(); applyDisplayPreset(); applyNavMode(); applyHash(true); renderNav(); renderTags();
+  applyPerRow(); applyDisplayPreset(); applyNavMode(); applyHash(true); await pruneDeadBack(); renderNav(); renderTags();
   renderedWindowKey = autoWindowKey();
   await render();
   if (keep) {
@@ -82,9 +77,7 @@ async function bootstrap(keepScroll = false) {
     }
   }
 }
-/** 只刷新启动快照里的派生数据（左栏快捷标签、标签库候选、统计徽标），不动导航栈/历史/页码。
- *  作品标签增删改后必须调一次：详情本身会由 render() 重拉，但 state.boot.facets/shelfTags
- *  是打开软件时的旧快照，不刷新就只能退出重进才在标签库里看到新标签。 */
+/** 只刷新启动快照派生数据（快捷标签/标签库候选/统计徽标），不动导航栈；标签增删改后必须调一次，否则 state.boot.facets/shelfTags 停留在旧快照。 */
 async function refreshBootMeta() {
   state.boot = await api('/api/bootstrap');
   applyPerRow(); renderNav(); renderTags();
@@ -101,8 +94,7 @@ function applyHash(keepPage = false) {
     const id = arg || '';
     if (state.view !== 'detail' || state.comicId !== id) pushBack();
   } else if (state.view === 'detail') {
-    // 浏览器 hash 后退离开详情：只有返回栈顶正好就是目标界面时才消费它（恢复滚动位置），
-    // 否则保留来源记录，避免外部直接改 hash 把返回栈弹坏。
+    // 浏览器 hash 后退离开详情：只有返回栈顶正好是目标界面才消费（恢复滚动），否则保留来源避免外部改 hash 弹坏返回栈。
     const target = { q: '', searchField: '', folderPath: '', collectionId: '', tag: '', tagField: 'tags' };
     if (v === 'tag') Object.assign(target, parseTagHash(arg));
     else if (v === 'search') Object.assign(target, parseSearchHash(arg));
@@ -127,8 +119,7 @@ function applyHash(keepPage = false) {
 /** 记录一次「前进」导航之前的界面状态，含列表滚动位置，供「返回上一页」逐级回退。 */
 function captureBack() {
   const key = viewKey();
-  // 优先用滚动事件记下的位置：点卡片那一刻 DOM 可能已被菜单/焦点逻辑改动，
-  // 单纯读 scrollTop 偶尔会拿到 0，返回就“闪回顶部”。
+  // 优先用滚动事件记下的位置：点卡片时 DOM 可能已被菜单/焦点改动，直接读 scrollTop 偶尔拿到 0 导致返回闪回顶部。
   const saved = Number(state.scrollMemory[key]) || 0;
   return {
     view: state.view, comicId: state.comicId, tag: state.tag, tagField: state.tagField, q: state.q, searchField: state.searchField || '', sort: state.sort,
@@ -140,9 +131,28 @@ function pushBack() {
   state.backStack.push(captureBack());
   if (state.backStack.length > 30) state.backStack.shift();
 }
-/** 「返回上一页」：回到浏览历史里的上一个界面（含搜索词、排序、分组、页码与滚动位置）。 */
-function goBack() {
-  const b = state.backStack.pop();
+/** 返回栈某一页的目标是否还存在：作品被删/移入回收站、合集解散、收藏夹或书库被删都算失踪；网络错误不误判为失踪。 */
+async function backAlive(b) {
+  if (!b) return false;
+  if (b.view === 'detail') {
+    if (!b.comicId) return false;
+    try { const c = await api('/api/comics/' + encodeURIComponent(b.comicId)); return !!c && !c.recycledPath; }
+    catch (e) { return !/不存在/.test(String(e && e.message || '')); }
+  }
+  if (b.view === 'collection') return (state.boot?.collections || []).some(c => c.id === b.collectionId);
+  if (b.view === 'folder') return (state.boot?.folders || []).some(f => f.path === b.folderPath);
+  return true;
+}
+/** 剔除返回栈里指向已消失页面的记录，让「返回上一页」的标签与落点指向仍存在的页面。 */
+async function pruneDeadBack() {
+  if (!state.backStack.length) return;
+  const alive = await Promise.all(state.backStack.map(backAlive));
+  state.backStack = state.backStack.filter((_, i) => alive[i]);
+}
+/** 「返回上一页」：回到浏览历史里的上一个界面（含搜索词、排序、分组、页码与滚动位置）；上一页已失踪时继续往更早的页面回退。 */
+async function goBack() {
+  let b = state.backStack.pop();
+  while (b && !(await backAlive(b))) b = state.backStack.pop(); // 作品被删/合集解散/收藏夹或书库被删：跳过失踪页回退到上上一页
   if (!b) return go('home', {}, true);
   state.restoreScroll = b.scrollTop || 0;
   return go(b.view, {
@@ -179,9 +189,7 @@ function offerRecReturn(info) {
   state.recReturn = info;
   recReturnTimer = setTimeout(clearRecReturn, 12000); // 无视提示也会自动消失
 }
-/** 切到某部作品详情（不走 go()：绕开书评草稿守卫）。
- *  若当前正停在另一部作品的详情上（例如从推荐里读完回来），记下来源，
- *  这样详情页唯一的「返回」还能回到上一本。 */
+/** 切到某部作品详情（不走 go() 绕开书评草稿守卫）；当前正停在另一部详情时记下来源，让详情页的「返回」能回到上一本。 */
 function showRecDetail(id) {
   clearRecReturn();
   discardDetailDraft();
@@ -204,9 +212,7 @@ async function openRecommended(id) {
     toast(e.message);
   }
 }
-/** 清掉本次进详情留下的临时状态：未发表的书评草稿。
- *  必须连 DOM 里的 textarea 一起清空：render() 会从 DOM 收拢草稿，
- *  只清 state 的话，紧接着的重绘又会把旧文字收回来（串到下一部作品 / 已发表却提示未发表）。 */
+/** 清掉本次进详情留下的临时状态（未发表书评草稿）；必须连 DOM 里的 textarea 一起清空，否则 render() 从 DOM 收拢草稿时会把旧文字收回来。 */
 function discardDetailDraft() {
   const box = $('#reviewText');
   if (box) box.value = '';
@@ -249,8 +255,7 @@ function viewKey(v = state.view) {
   if (v === 'search') return 'search:' + (state.searchField || '') + ':' + state.q;
   return v + q;
 }
-/** 目标界面是否就是当前界面：用来挡掉「连点两次首页 / 连点两次同一个书库」这类重复导航。
- *  重复导航既不压历史栈（否则顶部会冒出「返回上一页」），也不重绘。 */
+/** 目标界面是否就是当前界面：挡掉连点两次首页/同一书库的重复导航（既不压栈也不重绘）。 */
 function isSameView(view, extra = {}) {
   if (state.view !== view) return false;
   const eq = (a, b) => String(a ?? '') === String(b ?? '');
@@ -290,20 +295,14 @@ async function go(view, extra = {}, noHistory = false) {
   }
   if (prev === 'settings' && view !== 'settings' && !(await confirmLeaveSettings())) return;
   if (pagedView() && prev !== view) state.pageMemory[viewKey(prev)] = state.page;
-  // 严格后进先出：每次「前进」导航都把当前界面压栈，返回时只弹栈顶。
-  // 不再做「目标是历史里访问过的界面就截断栈」的去重——那会丢掉中间经过的作者页/搜索页/详情，
-  // 表现为 首页→A→作者页→B 点返回直接掉回首页。重复导航已由上面的 isSameView 挡掉。
+  // 严格后进先出：每次「前进」都把当前界面压栈，返回时只弹栈顶；不做截断去重（否则 首页→A→作者页→B 点返回会直接掉回首页）。
   if (!noHistory) pushBack();
   // 详情阶段保留来源列表的页码，返回（含浏览器后退）时能回到原来那一页
   if (view !== 'detail' && !('page' in extra)) state.page = 1;
-  // 搜索关键词只属于「搜索结果」：主动切到别的界面就清掉，
-  // 否则页头会一直挂着「关键词「xx」」，旧关键词还会被带进新页面的过滤条件。
-  // 返回上一页 / 恢复来源时 extra 会显式带 q，这里不清。
+  // 搜索关键词只属于「搜索结果」：主动切到别的界面就清掉（返回/恢复来源时 extra 显式带 q，不清）。
   if (!('q' in extra)) state.q = '';
   if (!('searchField' in extra)) state.searchField = '';
-  // 合集分册详情放行标记：绑定「当前正在看的那部分册 id」，而不是渲染一次就消费掉的一次性开关。
-  // 从合集点分册（fromBundle:true）或同一分册就地刷新（保存/旋转/清进度等 go 回同一 id）时保留，
-  // 切到其他界面或其他作品详情时清空；否则成员重定向会把正在编辑的分册弹回合集。
+  // 合集分册详情放行标记：绑定当前分册 id（从合集点分册或同一分册就地刷新时保留，切走清空），否则成员重定向会把正在编辑的分册弹回合集。
   const prevMemberId = state.bundleMemberId === state.comicId ? state.bundleMemberId : '';
   const sameDetail = view === 'detail' && prev === 'detail' && extra.comicId === state.comicId;
   delete state.fromBundle;
@@ -375,7 +374,7 @@ function renderNav() {
     const lv = top ? 1 : 2;
     // 检视库数量随移入/移回/删除实时变化，读 stats 而非 boot 快照里缓存的 count。
     const count = f.isDuplicates && Number.isFinite(b.stats.dupCount) ? b.stats.dupCount : f.count;
-    return `<button class="nav-item ${top ? 'nav-topfolder' : 'nav-sub'} ${state.view === 'folder' && state.folderPath === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" data-navfolder="${esc(f.path)}" data-navlevel="${lv}" title="${esc(f.path)} · 长按 0.1 秒拖动调整顺序/层级 · 右键查看属性">${ic.folder}<span>${esc(f.name)}</span><span class="badge">${count}</span></button>`;
+    return `<button class="nav-item ${top ? 'nav-topfolder' : 'nav-sub'} ${state.view === 'folder' && state.folderPath === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" data-navfolder="${esc(f.path)}" data-navlevel="${lv}" title="${esc(f.path)} · 长按拖动调整顺序/层级 · 右键查看属性">${ic.folder}<span>${esc(f.name)}</span><span class="badge">${count}</span></button>`;
   };
   // 已停用的书库不显示（作品只在显示层屏蔽，设置页仍可重新启用）。
   // 重复检视库是程序管理的文件夹，固定在左下角，不参与主导航的书库排序/拖拽。
@@ -384,7 +383,7 @@ function renderNav() {
   const tops = activeFolders.filter(f => (f.level || 2) === 1);
   const folderItems = subs2.map(f => folderRow(f, false)).join('');
   const collItems = collections.map(c =>
-    `<button class="nav-item nav-sub ${state.view === 'collection' && state.collectionId === c.id ? 'active' : ''}" data-collection="${esc(c.id)}" title="${esc(c.name)} · 右键重命名/删除 · 长按 0.1 秒拖动排序">${ic.fav}<span>${esc(c.name)}</span><span class="badge">${c.count}</span>` +
+    `<button class="nav-item nav-sub ${state.view === 'collection' && state.collectionId === c.id ? 'active' : ''}" data-collection="${esc(c.id)}" title="${esc(c.name)} · 右键重命名/删除 · 长按拖动排序">${ic.fav}<span>${esc(c.name)}</span><span class="badge">${c.count}</span>` +
     (c.builtin ? '' : `<span class="nav-del" data-delcollection="${esc(c.id)}" title="删除收藏夹">×</span>`) + '</button>').join('');
   $('#navMain').innerHTML =
     big('home', '首页', ic.home, '') +

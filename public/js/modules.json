@@ -168,7 +168,7 @@
       ]
     },
     "detail.js": {
-      "lines": 522,
+      "lines": 520,
       "exports": [
         "clearReadProgress",
         "refreshDetail",
@@ -357,8 +357,12 @@
         "closeReaderCtxMenu"
       ]
     },
+    "reader-slices.js": {
+      "lines": 149,
+      "exports": []
+    },
     "reader-ui.js": {
-      "lines": 379,
+      "lines": 363,
       "exports": [
         "applyComicHabit",
         "closeReader",

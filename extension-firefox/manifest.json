@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "IceDay 抓取桥接",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "JMComic-Tag-Skill 插件补充件（Firefox 抓取桥接扩展）：把你已登录的正常 Firefox 里的禁漫页面 HTML 交给本机 IceDay，不读取或传输 Cookie 值。",
   "browser_specific_settings": {
     "gecko": {
@@ -25,7 +25,17 @@
     "https://jmcomic.cloud/*",
     "https://*.jmcomic.cloud/*"
   ],
-  "background": { "scripts": ["sw.js"], "persistent": true },
-  "options_ui": { "page": "bridge.html", "open_in_tab": true },
-  "browser_action": { "default_title": "打开 IceDay 抓取桥接页" }
+  "background": {
+    "scripts": [
+      "sw.js"
+    ],
+    "persistent": true
+  },
+  "options_ui": {
+    "page": "bridge.html",
+    "open_in_tab": true
+  },
+  "browser_action": {
+    "default_title": "打开 IceDay 抓取桥接页"
+  }
 }
